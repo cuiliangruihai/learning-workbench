@@ -4,7 +4,7 @@
 
 ## 启动
 
-需要 Node.js 18.17 或更新版本。项目无第三方运行依赖。
+项目无第三方运行依赖。开发工具需要 Node.js 22.22.1 或更新的 22.x，或 Node.js 24 及以上；`.nvmrc` 指定 Node.js 22。
 
 ```sh
 cd /Users/reha/code/projects/learning-workbench
@@ -28,22 +28,22 @@ npm start
 
 接入的现有项目：
 
-| 项目 | 本机目录 |
-| --- | --- |
-| 英语 | `/Users/reha/code/projects/learn-english` |
-| 数学 | `/Users/reha/code/projects/math` |
-| 计算机 | `/Users/reha/code/projects/学习系统` |
+| 项目   | 本机目录                                  |
+| ------ | ----------------------------------------- |
+| 英语   | `/Users/reha/code/projects/learn-english` |
+| 数学   | `/Users/reha/code/projects/math`          |
+| 计算机 | `/Users/reha/code/projects/学习系统`      |
 
 ## 英语今日任务
 
 工作台调用现有只读汇总接口：`GET /api/practice/today?include_tasks=false`。
 
-| 显示项 | 接口字段 / 口径 |
-| --- | --- |
-| 待练 | `review_count`：尚待练习的任务总量，包含新学与复习 |
-| 计划新学 | `new_item_count`：今日计划新学量，含已完成任务 |
-| 计划复习 | `review_item_count`：今日计划复习量，含已完成任务 |
-| 逾期复习 | `overdue_review_count` |
+| 显示项     | 接口字段 / 口径                                                  |
+| ---------- | ---------------------------------------------------------------- |
+| 待练       | `review_count`：尚待练习的任务总量，包含新学与复习               |
+| 计划新学   | `new_item_count`：今日计划新学量，含已完成任务                   |
+| 计划复习   | `review_item_count`：今日计划复习量，含已完成任务                |
+| 逾期复习   | `overdue_review_count`                                           |
 | 今日完成度 | `plan_progress.today_items.completed / total`，按条目 × 技能计数 |
 
 下一步按钮始终打开英语首页。任务接口不可用时显示提示，不填充推测数据。英语网页和 API 分别检查；网页未运行时按钮禁用，API 可用时仍显示真实汇总。
@@ -58,7 +58,32 @@ npm start
 - `server/index.mjs`：静态文件与本机接口服务。
 - `CONTEXT.md`、`docs/adr/`：首版范围与决策。
 
-`npm run check` 检查 JavaScript 语法。此项目未添加自动化测试。
+## 开发检查
+
+首次开发时运行 `npm ci`，安装锁定版本的开发工具并启用 Husky。`npm start` 仍可直接启动，无需安装运行依赖。
+
+本机已有 Homebrew Node.js 22。若终端默认使用旧版本，运行命令前设置：
+
+```sh
+export PATH="/opt/homebrew/opt/node@22/bin:$PATH"
+```
+
+- `npm run check`：语法、ESLint 和 Prettier 格式检查。
+- `npm run format`：格式化代码与文档。
+
+提交前会格式化暂存文件、检查 JavaScript，并运行全量检查。GitHub Actions 在推送和拉取请求时运行相同检查。此项目尚无类型检查或自动化测试脚本。
+
+ESLint 配置参考[官方使用说明](https://eslint.org/docs/latest/use/getting-started)，版本支持状态见[官方列表](https://eslint.org/version-support/)。
+
+## 接入核对
+
+修改端口或新增连接行为前，先逐项目核对：
+
+- 浏览器实际网址与 API 地址；默认端口不能代替当前运行地址。
+- 学习数据所在位置，以及哪些数据按浏览器网址隔离。
+- 网址变化时是否需要迁移、备份或用户处理。
+
+三个项目的结果齐全后，再提出端口与接入方案。目录、现有存储限制和接口口径以本 README 对应章节为入口，变更时同步维护。
 
 ## 首版边界
 

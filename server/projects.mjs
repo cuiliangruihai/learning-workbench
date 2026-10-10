@@ -11,10 +11,18 @@ async function readLocal(url, { timeout = 4000, maxBytes = 512_000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(url, { signal: controller.signal, redirect: 'manual', headers: { accept: 'text/html, application/json' } });
+    const response = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'manual',
+      headers: { accept: 'text/html, application/json' },
+    });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(response.status >= 300 && response.status < 400 ? '网址发生重定向，请登记跳转后的本机地址。' : `服务返回 HTTP ${response.status}。`);
+      throw new Error(
+        response.status >= 300 && response.status < 400
+          ? '网址发生重定向，请登记跳转后的本机地址。'
+          : `服务返回 HTTP ${response.status}。`,
+      );
     }
     const chunks = [];
     let size = 0;
@@ -26,37 +34,70 @@ async function readLocal(url, { timeout = 4000, maxBytes = 512_000 } = {}) {
       }
       chunks.push(chunk);
     }
-    return { body: Buffer.concat(chunks).toString('utf8'), type: response.headers.get('content-type') || '' };
-  } finally { clearTimeout(timer); }
+    return {
+      body: Buffer.concat(chunks).toString('utf8'),
+      type: response.headers.get('content-type') || '',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function requestMessage(error) {
   if (error.name === 'AbortError') return '连接超时，请确认项目正在运行。';
-  if (error.message === 'fetch failed') return '无法连接，请先启动项目，或核对当前网址。';
+  if (error.message === 'fetch failed')
+    return '无法连接，请先启动项目，或核对当前网址。';
   return error.message;
 }
 
 export async function probeProject(id, url) {
-  if (!url) return { status: 'unconfigured', message: '填写项目运行网址后即可连接。' };
+  if (!url)
+    return { status: 'unconfigured', message: '填写项目运行网址后即可连接。' };
   try {
     const { body, type } = await readLocal(url);
-    const title = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1].replace(/\s+/g, ' ').trim() || '';
+    const title =
+      body
+        .match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]
+        .replace(/\s+/g, ' ')
+        .trim() || '';
     if (!type.includes('text/html') || !TITLES[id].test(title)) {
-      const other = Object.entries(TITLES).find(([key, pattern]) => key !== id && pattern.test(title));
+      const other = Object.entries(TITLES).find(
+        ([key, pattern]) => key !== id && pattern.test(title),
+      );
       return {
-        status: 'mismatch', detectedTitle: title.slice(0, 120),
-        message: other ? '这个网址正在运行另一个学习项目，请更新地址。' : '网址可访问，但未识别到此项目，请核对地址。',
+        status: 'mismatch',
+        detectedTitle: title.slice(0, 120),
+        message: other
+          ? '这个网址正在运行另一个学习项目，请更新地址。'
+          : '网址可访问，但未识别到此项目，请核对地址。',
       };
     }
-    return { status: 'available', message: '项目正在运行。', detectedTitle: title };
-  } catch (error) { return { status: 'offline', message: requestMessage(error) }; }
+    return {
+      status: 'available',
+      message: '项目正在运行。',
+      detectedTitle: title,
+    };
+  } catch (error) {
+    return { status: 'offline', message: requestMessage(error) };
+  }
 }
 
 export function normalizeToday(value) {
   const integer = (number) => Number.isSafeInteger(number) && number >= 0;
   const units = value?.plan_progress?.today_items;
-  if (!value || !['review_count', 'new_item_count', 'review_item_count', 'overdue_review_count'].every((key) => integer(value[key])) ||
-      !units || !integer(units.completed) || !integer(units.total) || units.completed > units.total) {
+  if (
+    !value ||
+    ![
+      'review_count',
+      'new_item_count',
+      'review_item_count',
+      'overdue_review_count',
+    ].every((key) => integer(value[key])) ||
+    !units ||
+    !integer(units.completed) ||
+    !integer(units.total) ||
+    units.completed > units.total
+  ) {
     throw new Error('英语接口返回的数据格式不匹配，请核对 API 服务地址。');
   }
   return {
@@ -66,22 +107,52 @@ export function normalizeToday(value) {
     overdue: value.overdue_review_count,
     completed: units.completed,
     total: units.total,
-    percent: units.total ? Math.round(units.completed / units.total * 100) : 0,
-    nextAction: value.review_count > 0 ? '继续今日练习' : units.total > 0 && units.completed === units.total ? '查看今日成果' : '安排学习计划',
+    percent: units.total
+      ? Math.round((units.completed / units.total) * 100)
+      : 0,
+    nextAction:
+      value.review_count > 0
+        ? '继续今日练习'
+        : units.total > 0 && units.completed === units.total
+          ? '查看今日成果'
+          : '安排学习计划',
   };
 }
 
 export async function englishToday(apiUrl) {
-  if (!apiUrl) return { status: 'unconfigured', message: '填写英语 API 服务地址以读取今日任务。', data: null };
+  if (!apiUrl)
+    return {
+      status: 'unconfigured',
+      message: '填写英语 API 服务地址以读取今日任务。',
+      data: null,
+    };
   try {
     localUrl(apiUrl, { api: true });
     const url = new URL('api/practice/today?include_tasks=false', apiUrl);
-    const { body, type } = await readLocal(url.href, { timeout: 15_000, maxBytes: 256_000 });
-    if (!type.includes('application/json')) throw new Error('此地址没有返回英语任务数据，请核对 API 服务地址。');
+    const { body, type } = await readLocal(url.href, {
+      timeout: 15_000,
+      maxBytes: 256_000,
+    });
+    if (!type.includes('application/json'))
+      throw new Error('此地址没有返回英语任务数据，请核对 API 服务地址。');
     let value;
-    try { value = JSON.parse(body); } catch { throw new Error('英语接口未返回有效数据。'); }
-    return { status: 'available', message: '今日任务已同步。', data: normalizeToday(value) };
-  } catch (error) { return { status: 'unavailable', message: requestMessage(error), data: null }; }
+    try {
+      value = JSON.parse(body);
+    } catch {
+      throw new Error('英语接口未返回有效数据。');
+    }
+    return {
+      status: 'available',
+      message: '今日任务已同步。',
+      data: normalizeToday(value),
+    };
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      message: requestMessage(error),
+      data: null,
+    };
+  }
 }
 
 export async function projectState(id, connection) {
@@ -89,5 +160,11 @@ export async function projectState(id, connection) {
     probeProject(id, connection.url),
     id === 'english' ? englishToday(connection.apiUrl) : Promise.resolve(null),
   ]);
-  return { id, url: connection.url, availability, today, checkedAt: new Date().toISOString() };
+  return {
+    id,
+    url: connection.url,
+    availability,
+    today,
+    checkedAt: new Date().toISOString(),
+  };
 }
