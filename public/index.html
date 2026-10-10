@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5ef">
+  <title>学习工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到学习项目</a>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="学习工作台首页"><span class="brand-mark" aria-hidden="true">学</span><span>学习工作台</span></a>
+    <nav aria-label="工作台导航"><a class="nav-active" href="#main"><span aria-hidden="true">▦</span> 我的学习</a></nav>
+  </aside>
+  <main id="main">
+    <header class="page-header"><div><p class="eyebrow" id="date">我的学习</p><h1 id="projects-title">我的学习</h1></div><button id="refresh" class="button button-quiet"><span aria-hidden="true">↻</span> 刷新</button></header>
+    <div id="global-error" class="global-error" role="alert" hidden></div>
+    <section aria-labelledby="projects-title">
+      <article class="project-card english-card" id="english-card" aria-labelledby="english-title">
+        <div class="card-heading"><div class="project-heading"><span class="subject-icon english-icon" aria-hidden="true">Aa</span><div><h3 id="english-title">英语学习</h3></div></div><div class="card-controls"><span class="status" id="english-status">检查中</span><button class="settings" data-settings="english" aria-label="设置英语学习地址">设置 <span aria-hidden="true">↗</span></button></div></div>
+        <div class="english-content"><div class="today-area"><div class="today-heading"><h4>今日任务</h4><span id="english-data-status" hidden></span></div><div id="today-content" aria-busy="true"><p class="loading-text">读取中…</p></div></div><div class="english-art" aria-hidden="true"><svg viewBox="0 0 260 230"><circle cx="130" cy="112" r="92" fill="#e6ece0"/><path d="M48 70 143 51 208 93 113 116Z" fill="#f6f4e8" stroke="#376954" stroke-width="2"/><path d="M48 70v99l65 39V116Z" fill="#d4e0cf" stroke="#376954" stroke-width="2"/><path d="M113 116 208 93v98l-95 17Z" fill="#fcfaf0" stroke="#376954" stroke-width="2"/><path d="m128 144 62-16m-62 32 48-12m-48 28 56-14M61 96l35 21m-35-4 35 21" stroke="#8da491" stroke-width="2"/><text x="116" y="94" fill="#376954" font-family="Georgia,serif" font-size="30" transform="rotate(-12 116 94)">Aa</text><path d="m202 38 4 11 11 4-11 4-4 11-4-11-11-4 11-4Z" fill="#b69b58"/><circle cx="45" cy="193" r="5" fill="#b69b58"/></svg></div></div>
+        <footer class="card-footer"><div class="connection-info"><p id="english-message">正在检查项目连接…</p><span class="address" id="english-address"></span></div><a class="button button-primary project-link" id="english-link" aria-disabled="true" target="_blank" rel="noopener noreferrer">打开英语首页 <span aria-hidden="true">↗</span></a></footer>
+      </article>
+      <div class="secondary-grid">
+        <article class="project-card secondary-card" id="math-card" aria-labelledby="math-title"><div class="card-heading"><div class="project-heading"><span class="subject-icon math-icon" aria-hidden="true">∑</span><div><h3 id="math-title">数学学习</h3></div></div><button class="settings" data-settings="math" aria-label="设置数学学习地址">设置 <span aria-hidden="true">↗</span></button></div><div class="secondary-body"><svg class="subject-art" viewBox="0 0 100 80" aria-hidden="true"><path d="M12 64h77M25 72V8" fill="none" stroke="#c0b395"/><path d="M17 51q25-67 64 1" fill="none" stroke="#a4884c" stroke-width="2"/><circle cx="50" cy="23" r="4" fill="#a4884c"/><path d="M50 23v41" stroke="#c0b395" stroke-dasharray="3 4"/></svg></div><span class="status" id="math-status">检查中</span><p class="availability-message" id="math-message">正在检查项目连接…</p><footer class="secondary-footer"><span class="address" id="math-address"></span><a class="text-link project-link" id="math-link" aria-disabled="true" target="_blank" rel="noopener noreferrer">打开 <span aria-hidden="true">↗</span></a></footer></article>
+        <article class="project-card secondary-card" id="computer-card" aria-labelledby="computer-title"><div class="card-heading"><div class="project-heading"><span class="subject-icon computer-icon" aria-hidden="true">&lt;/&gt;</span><div><h3 id="computer-title">计算机学习</h3></div></div><button class="settings" data-settings="computer" aria-label="设置计算机学习地址">设置 <span aria-hidden="true">↗</span></button></div><div class="secondary-body"><svg class="subject-art" viewBox="0 0 100 80" aria-hidden="true"><path d="M20 20h30v40h30M50 20h30M20 20v40h30" fill="none" stroke="#a8afc2" stroke-width="1.5"/><g fill="#edf0f7" stroke="#7d8ba9" stroke-width="1.5"><rect x="12" y="12" width="16" height="16" rx="4"/><rect x="42" y="12" width="16" height="16" rx="4"/><rect x="72" y="12" width="16" height="16" rx="4"/><rect x="42" y="52" width="16" height="16" rx="4"/><rect x="72" y="52" width="16" height="16" rx="4"/></g></svg></div><span class="status" id="computer-status">检查中</span><p class="availability-message" id="computer-message">正在检查项目连接…</p><footer class="secondary-footer"><span class="address" id="computer-address"></span><a class="text-link project-link" id="computer-link" aria-disabled="true" target="_blank" rel="noopener noreferrer">打开 <span aria-hidden="true">↗</span></a></footer></article>
+      </div>
+    </section>
+    <footer class="page-footer"><span id="last-checked">等待连接检查</span></footer>
+  </main>
+  <dialog id="connection-dialog" aria-labelledby="dialog-title"><form id="connection-form"><div class="dialog-heading"><div><h2 id="dialog-title">连接设置</h2></div><button type="button" id="close-dialog" class="close-button" aria-label="关闭设置">×</button></div><p class="dialog-description">填写项目当前网址。</p><label for="project-url">项目网址</label><input id="project-url" name="url" type="url" placeholder="http://127.0.0.1:5173/" autocomplete="off" spellcheck="false"><p class="field-help">留空断开连接。</p><div id="api-field" hidden><label for="api-url">英语 API 服务地址</label><input id="api-url" name="apiUrl" type="url" placeholder="http://127.0.0.1:5174/" autocomplete="off" spellcheck="false"></div><p class="origin-note">使用原网址，避免本地草稿或视频不可见。</p><p id="form-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" id="cancel-dialog" class="button button-quiet">取消</button><button type="submit" id="save-connection" class="button button-primary">保存</button></div></form></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
