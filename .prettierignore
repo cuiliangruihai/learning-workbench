@@ -2,3 +2,9 @@ node_modules/
 work/
 package-lock.json
 .husky/_/
+target/
+src-tauri/gen/
+web/dist/
+web/coverage/
+docs/history/
+crates/**/fixtures/

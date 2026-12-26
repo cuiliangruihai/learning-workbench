@@ -1,0 +1,154 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { trackEvent, type ProjectCheckTrigger } from "@/analytics";
+
+export const projectNames = { english: "英语", math: "数学", computer: "计算机" };
+export type ProjectId = keyof typeof projectNames;
+export const projectIds = Object.keys(projectNames) as ProjectId[];
+export interface Connections {
+  version: 1;
+  projects: Record<ProjectId, { url: string }> & { english: { apiUrl: string } };
+}
+
+export interface Project {
+  id: ProjectId;
+  url: string;
+  availability: {
+    status: "available" | "unconfigured" | "offline" | "mismatch" | "error";
+    message: string;
+  };
+  today: null | {
+    message: string;
+    data: null | {
+      pending: number;
+      completed: number;
+      total: number;
+      percent: number;
+      reviewCount: number;
+      newCount: number;
+      overdue: number;
+      nextAction: string;
+      skills: { key: string; label: string; count: number }[];
+    };
+  };
+}
+
+// The packaged macOS app reads project status from the local service.
+// Configuration writes stay on the same origin as the Node service.
+export const serviceOrigin = location.protocol === "tauri:" ? "http://127.0.0.1:5188" : "";
+
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const timeout = new AbortController();
+  const timer = window.setTimeout(() => timeout.abort(), 22000);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout.signal])
+    : timeout.signal;
+  try {
+    const response = await fetch(serviceOrigin + path, { ...options, signal });
+    const data = await response.json();
+    if (!response.ok) {
+      throw Object.assign(new Error(data.error || "请求失败，请重试。"), {
+        status: response.status,
+      });
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+const SLOW_CHECK_MS = 1500;
+const MANUAL_REFRESH_WINDOW_MS = 30_000;
+
+export function useProjects() {
+  const [states, setStates] = useState<Partial<Record<ProjectId, Project>>>({});
+  const [checking, setChecking] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  const lastStatus = useRef<Partial<Record<ProjectId, string>>>({});
+  const lastManualRefreshAtRef = useRef<number | null>(null);
+  const consecutiveRefreshCountRef = useRef(0);
+  const recordManualRefresh = useCallback((source: "home" | "english") => {
+    const now = performance.now();
+    const consecutive =
+      lastManualRefreshAtRef.current !== null &&
+      now - lastManualRefreshAtRef.current <= MANUAL_REFRESH_WINDOW_MS
+        ? consecutiveRefreshCountRef.current + 1
+        : 1;
+    lastManualRefreshAtRef.current = now;
+    consecutiveRefreshCountRef.current = consecutive;
+    trackEvent("project_refresh_clicked", {
+      source,
+      consecutive_count: consecutive,
+    });
+    return consecutive;
+  }, []);
+  const refresh = useCallback(async (reset = false, trigger: ProjectCheckTrigger = "auto") => {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    if (reset) {
+      setStates({});
+      lastStatus.current = {};
+    }
+    setChecking(true);
+    await Promise.all(
+      projectIds.map(async (id) => {
+        const startedAt = performance.now();
+        let project: Project;
+        try {
+          project = await request<Project>("/api/projects/" + id, { signal });
+        } catch {
+          if (signal.aborted) return;
+          project = {
+            id,
+            url: "",
+            availability: { status: "error", message: "请启动学习工作台服务后重试。" },
+            today: null,
+          };
+        }
+        if (signal.aborted) return;
+        const latencyMs = Math.round(performance.now() - startedAt);
+        const status = project.availability.status;
+        const prevStatus = lastStatus.current[id];
+        lastStatus.current[id] = status;
+        const isIssue = status === "offline" || status === "mismatch" || status === "error";
+        const slow = latencyMs >= SLOW_CHECK_MS;
+        const statusChanged = prevStatus !== undefined && prevStatus !== status;
+        const shouldReport =
+          slow ||
+          (isIssue &&
+            (prevStatus === undefined ||
+              statusChanged ||
+              trigger === "manual" ||
+              trigger === "settings_saved"));
+        if (shouldReport) {
+          trackEvent("project_check_issue", {
+            project_id: id,
+            status,
+            api_status: project.today ? (project.today.data ? "available" : "unavailable") : "none",
+            latency_ms: latencyMs,
+            slow,
+            trigger,
+          });
+        }
+        setStates((prev) => ({ ...prev, [id]: project }));
+      }),
+    );
+    if (!signal.aborted) setChecking(false);
+  }, []);
+  useEffect(() => {
+    void refresh(false, "initial");
+    const check = () => {
+      if (!document.hidden) void refresh(false, "auto");
+    };
+    const timer = window.setInterval(check, 60000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      active.current?.abort();
+    };
+  }, [refresh]);
+  return { states, checking, refresh, recordManualRefresh };
+}
+export type Projects = ReturnType<typeof useProjects>;

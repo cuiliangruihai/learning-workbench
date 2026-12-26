@@ -1,0 +1,133 @@
+.mw-project-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.mw-project-link,
+.mw-project-settings {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--mw-text);
+  text-decoration: none;
+  font: inherit;
+}
+.mw-project-link {
+  padding: 12px var(--home-row-px);
+  font-size: 14px;
+}
+.mw-project-link + .mw-project-link {
+  border-left: 1px solid var(--home-divider);
+}
+.mw-project-link[href]:hover {
+  background: var(--home-row-hover);
+}
+.mw-project-link > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.mw-project-link strong {
+  font-weight: 550;
+}
+.mw-project-link small,
+.mw-project-link svg {
+  color: var(--mw-text-muted);
+}
+.mw-project-link[href] small,
+.mw-project-link[href] svg {
+  color: var(--home-sage);
+}
+.mw-project-link svg:last-child {
+  margin-left: auto;
+}
+.mw-project-settings {
+  font-size: 12px;
+  gap: 5px;
+  color: var(--mw-text-muted);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.mw-project-settings:hover {
+  color: var(--mw-text);
+}
+.mw-connections {
+  width: min(420px, 90vw);
+  padding: 24px;
+  background: var(--mw-surface);
+  color: var(--mw-text);
+  border: 1px solid var(--mw-border);
+  border-radius: 16px;
+  box-shadow: var(--mw-shadow-modal);
+}
+.mw-connections::backdrop {
+  background: rgba(28, 26, 23, 0.35);
+}
+.mw-connections h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.mw-connections p {
+  color: var(--mw-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.mw-connections [role="alert"] {
+  color: var(--home-danger);
+}
+.mw-connections label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  margin: 14px 0 0;
+}
+.mw-connections input {
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--mw-border-strong);
+  border-radius: 8px;
+  background: var(--mw-bg);
+  color: inherit;
+  font: inherit;
+}
+.mw-connections footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+.mw-home button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.mw-english-todo-card progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--home-sage);
+}
+.mw-english-message {
+  padding: 14px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--mw-text-muted);
+}
+@container home (max-width:500px) {
+  .mw-project-link {
+    padding: 10px;
+    gap: 5px;
+  }
+  .mw-project-link > span {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .mw-project-link svg:last-child {
+    display: none;
+  }
+  .mw-todo-section-head {
+    flex-wrap: wrap;
+  }
+  .mw-todo-row-english .mw-todo-row-body {
+    flex-wrap: wrap;
+  }
+}

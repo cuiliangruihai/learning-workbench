@@ -1,0 +1,130 @@
+use super::{with_commands, AppState};
+use serde_json::{json, Value};
+use std::fs;
+use tauri::{
+    ipc::{CallbackFn, InvokeBody},
+    test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
+    webview::InvokeRequest,
+    Manager, WebviewWindowBuilder,
+};
+
+#[test]
+fn desktop_commands_round_trip_through_the_registered_handler() {
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    fs::create_dir_all(vault.join("check")).unwrap();
+    fs::create_dir_all(vault.join("knowledge")).unwrap();
+    fs::write(vault.join("check/apple.svg"), "<svg/>").unwrap();
+    // The fixture has an existing block ID, so its schedule file must already exist.
+    let store = mw_vault::VaultStore::new(vault.clone()).unwrap();
+    mw_learn::sr_md_store::SrMdStore::load(&store, None).unwrap();
+    let state = AppState {
+        cache_root: tmp.path().join("cache"),
+        ..AppState::new()
+    };
+    // Skip native menus and production setup (which opens the user's default vault).
+    let app = with_commands(mock_builder())
+        .manage(state)
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let mut requests: Value =
+        serde_json::from_str(include_str!("../../web/tests/desktop-commands.json")).unwrap();
+    assert_eq!(requests["open_vault"]["vaultPath"], "$TEMP_VAULT");
+    requests["open_vault"]["vaultPath"] = json!(vault);
+    let send = |cmd: &str, args: Value| {
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(args),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let call = |cmd: &str| {
+        let args = requests
+            .get(cmd)
+            .unwrap_or_else(|| panic!("missing fixture: {cmd}"));
+        send(cmd, args.clone()).unwrap_or_else(|err| panic!("{cmd}: {err}"))
+    };
+
+    let default_path = call("get_default_vault_path");
+    assert!(default_path.is_null() || default_path.is_string());
+    assert_eq!(
+        send("get_vault_stats", requests["get_vault_stats"].clone()).unwrap_err(),
+        "not found: no vault is currently open"
+    );
+    let initial = call("open_vault")["markdownFiles"].as_u64().unwrap();
+    assert_eq!(call("create_note")["content"], "初稿");
+    let saved = call("write_note");
+    let path = "check/draft.md";
+    assert_eq!(saved["meta"]["path"], path);
+    assert!(saved["mtimeMs"].is_number());
+    assert_eq!(saved["content"], requests["write_note"]["content"]);
+    assert_eq!(
+        fs::read_to_string(vault.join(path)).unwrap(),
+        saved["content"]
+    );
+    assert!(send("write_note", json!({"path":path}))
+        .unwrap_err()
+        .to_string()
+        .contains("content"));
+    assert_eq!(call("read_note")["content"], saved["content"]);
+    assert_eq!(call("get_vault_stats")["markdownFiles"], initial + 1);
+    assert!(call("list_all_notes")
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note["path"] == path));
+    assert!(call("list_folder")
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["path"] == path));
+    assert_eq!(call("search_notes")[0]["path"], path);
+    assert!(call("get_all_properties").is_array());
+    assert_eq!(call("get_backlinks"), json!([]));
+    assert_eq!(
+        call("resolve_asset"),
+        json!(vault.join("check/apple.svg").canonicalize().unwrap())
+    );
+
+    assert!(!call("list_review_decks").as_array().unwrap().is_empty());
+    let queue = call("get_review_queue");
+    let id = &requests["rate_flashcard"]["input"]["cardId"];
+    assert_eq!(&queue["cards"][0]["id"], id);
+    assert_eq!(queue["newCount"], 1);
+    assert_eq!(call("parse_note_cards")[0]["front"], "pear");
+    let rating = call("rate_flashcard");
+    assert_eq!(&rating["cardId"], id);
+    assert_eq!(rating["canUndo"], true);
+    assert_eq!(rating["schedule"]["reps"], 1);
+    assert_eq!(call("get_review_queue")["newCount"], 0);
+    assert_eq!(call("undo_last_rating"), Value::Null);
+    assert_eq!(call("get_review_queue")["newCount"], 1);
+    assert_eq!(call("update_review_settings")["showIntervals"], true);
+    assert_eq!(call("write_review_scratch"), Value::Null);
+    assert_eq!(call("read_review_scratch"), "第一步");
+    assert_eq!(call("create_learning_attempt")["originalAttempt"], "苹果");
+    assert_eq!(call("rename_path"), "check/final.md");
+    assert_eq!(call("move_path"), "knowledge/final.md");
+    // Validate rejection without using the OS trash.
+    assert_eq!(
+        send("trash_path", requests["trash_path"].clone()).unwrap_err(),
+        "path escapes vault root: ../外部笔记.md"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.join("knowledge/final.md")).unwrap(),
+        saved["content"]
+    );
+    let active = app.state::<AppState>().inner.lock().unwrap().take();
+    drop(active);
+}

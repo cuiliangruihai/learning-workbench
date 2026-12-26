@@ -1,0 +1,13 @@
+[package]
+name = "mw-vault"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mw-core = { path = "../mw-core" }
+notify.workspace = true
+trash.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

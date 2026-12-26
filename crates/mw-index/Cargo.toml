@@ -1,0 +1,15 @@
+[package]
+name = "mw-index"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mw-core = { path = "../mw-core" }
+rayon.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

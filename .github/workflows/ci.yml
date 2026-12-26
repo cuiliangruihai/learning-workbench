@@ -4,12 +4,55 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          HUSKY: '0'
+      - run: npm run check -- --coverage
+      - name: Summarize changed lines
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/coverage-changed.mjs --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-server-reports
+          path: |
+            work/coverage/
+            work/reports/
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-failures
+          path: work/playwright/
+          if-no-files-found: ignore
+          retention-days: 5
+
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,4 +62,59 @@ jobs:
       - run: npm ci
         env:
           HUSKY: '0'
-      - run: npm run check
+      - run: npm run test:model
+        env:
+          FC_RUNS: '500'
+          FC_SEED: ${{ github.run_number }}
+      - run: npm run test:mutation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: work/mutation/
+          if-no-files-found: ignore
+          retention-days: 5
+
+  desktop:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - run: npm run test:rust
+      - run: rustup component add llvm-tools-preview
+      - run: cargo install cargo-llvm-cov --version 0.9.4 --locked
+      - run: npm run coverage:rust
+      - name: Summarize changed Rust lines
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/coverage-changed.mjs --rust --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-coverage
+          path: work/coverage/rust.info
+          retention-days: 5
+      - run: npm ci
+        env:
+          HUSKY: '0'
+      - run: npx --no-install playwright install --only-shell chromium
+      - run: npm run test:visual
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: visual-diffs-macos
+          path: work/playwright/
+          if-no-files-found: ignore
+          retention-days: 5

@@ -12,8 +12,8 @@ async function sourceFiles(directory) {
   return sources;
 }
 
-const sources = ['eslint.config.mjs'];
-for (const directory of ['server', 'scripts', 'public'])
+const sources = ['eslint.config.mjs', 'playwright.config.mjs'];
+for (const directory of ['server', 'scripts', 'e2e'])
   sources.push(...(await sourceFiles(directory)));
 for (const file of sources)
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });

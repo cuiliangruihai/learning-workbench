@@ -14,8 +14,10 @@ export const DEFAULT_CONFIG = {
   },
 };
 
+const MAX_URL_LENGTH = 2048;
+
 export function localUrl(input, { api = false } = {}) {
-  if (typeof input !== 'string' || input.length > 2048)
+  if (typeof input !== 'string' || input.length > MAX_URL_LENGTH)
     throw new Error('请输入有效的本机网址。');
   if (!input.trim()) return '';
   let url;
@@ -35,6 +37,9 @@ export function localUrl(input, { api = false } = {}) {
   if (api && (url.pathname !== '/' || url.search || url.hash)) {
     throw new Error('API 服务地址只需主机和端口，例如 http://127.0.0.1:5174。');
   }
+  // The persisted URL must still pass validation after percent-encoding.
+  if (url.href.length > MAX_URL_LENGTH)
+    throw new Error('网址编码后过长，请缩短路径或查询参数。');
   return url.href;
 }
 

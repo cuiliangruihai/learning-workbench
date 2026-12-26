@@ -3,26 +3,54 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "本机使用的英语、数学与计算机学习入口",
+  "description": "学习工作台 · 项目入口、今日待办、知识卡片与 Markdown 笔记",
   "engines": {
     "node": "^22.22.1 || >=24"
   },
   "scripts": {
-    "start": "node server/index.mjs",
-    "dev": "node server/index.mjs",
-    "check": "npm run check:syntax && npm run lint && npm run format:check",
+    "start": "npm run build && node server/index.mjs",
+    "dev": "npm run dev -w web -- --port 5188",
+    "build": "npm run build -w web",
+    "check": "node scripts/check-all.mjs",
+    "check:all": "npm run check -- --coverage && npm run test:e2e && npm run test:rust && npm run test:mutation",
     "check:syntax": "node scripts/check.mjs",
+    "audit:analytics": "node scripts/analytics-audit.mjs",
+    "typecheck": "npm run typecheck -w web",
     "lint": "eslint . --max-warnings=0",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
+    "test": "node --run test:server && node --run test:web",
+    "test:server": "node --test server/*.test.mjs",
+    "test:model": "node --test server/config.model.test.mjs",
+    "test:mutation": "stryker run && node scripts/verify-mutation.mjs",
+    "test:web": "npm test -w web --",
+    "test:e2e": "vite build web --outDir ../work/e2e-dist --emptyOutDir && playwright test",
+    "test:visual": "npm run test:e2e -- --grep @visual",
+    "test:changed": "node scripts/test-changed.mjs",
+    "test:rust": "cargo test --workspace --locked",
+    "test:rust:vault": "cargo test --locked -p mw-learn --tests -- real_vault --ignored",
+    "coverage:server": "mkdir -p work/coverage && node --test --experimental-test-coverage --test-coverage-include=\"server/*.mjs\" --test-coverage-exclude=\"**/*.test.mjs\" --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=85 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=work/coverage/server.info server/*.test.mjs",
+    "coverage:web": "npm run test:web -- --coverage",
+    "coverage:rust": "mkdir -p work/coverage && cargo llvm-cov --workspace --locked --fail-under-lines 80 --lcov --output-path work/coverage/rust.info",
+    "coverage": "npm run coverage:server && npm run coverage:web",
+    "test:ipc": "npm run test:web -- tests/desktop.test.ts && cargo test --locked -p myworld-workbench --lib ipc_tests",
+    "test:stability": "npm run test:e2e -- --repeat-each=3 --workers=2 --retries=0",
+    "test:infra": "node --test scripts/*.test.mjs",
+    "coverage:changed": "node scripts/coverage-changed.mjs",
     "prepare": "husky"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.63.0",
+    "@stryker-mutator/core": "10.2.0",
     "eslint": "10.12.0",
+    "fast-check": "5.0.1",
     "globals": "17.13.0",
     "husky": "9.1.7",
     "lint-staged": "17.6.0",
     "prettier": "3.9.10"
-  }
+  },
+  "workspaces": [
+    "web"
+  ]
 }

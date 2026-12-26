@@ -3,3 +3,23 @@ work/
 .DS_Store
 .env
 .env.*
+!.env.example
+# Rust / Tauri
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+
+# Frontend
+/web/dist/
+/web/coverage/
+
+# OS & editor
+*.swp
+.vscode/
+.idea/
+
+# Runtime / test artifacts
+*.db
+*.db-wal
+*.db-shm
+.myworld-test-tmp/

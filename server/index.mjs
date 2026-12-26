@@ -1,17 +1,28 @@
+import { mediaType } from './media-type.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { resolve, extname } from 'node:path';
 import { connectionStore, PROJECT_IDS } from './connections.mjs';
 import { projectState } from './projects.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const ASSETS = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
-  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
+const types = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.woff2', 'font/woff2'],
+  ['.woff', 'font/woff'],
+  ['.ttf', 'font/ttf'],
+  ['.svg', 'image/svg+xml'],
 ]);
+
+function assetFile(path) {
+  if (path === '/') return 'index.html';
+  if (path === '/favicon.svg') return 'favicon.svg';
+  if (/^\/assets\/[\w.-]+$/.test(path) && types.has(extname(path)))
+    return path.slice(1);
+}
 
 function json(response, status, data) {
   response.writeHead(status, {
@@ -34,13 +45,15 @@ async function requestBody(request) {
   }
 }
 
-export async function createWorkbench({
-  configFile = resolve(root, 'work/connections.json'),
+export async function createHandler({
+  assetDir = resolve(root, 'web/dist'),
+  configFile = process.env.WORKBENCH_CONFIG_FILE ||
+    resolve(root, 'work/connections.json'),
 } = {}) {
   const store = await connectionStore(configFile);
-  const server = createServer(async (request, response) => {
+  return async (request, response) => {
     const host = request.headers.host;
-    const port = server.address()?.port;
+    const port = request.socket.localPort;
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(host)) {
       json(response, 403, { error: '工作台仅接受本机访问。' });
       return;
@@ -49,7 +62,7 @@ export async function createWorkbench({
     response.setHeader('referrer-policy', 'no-referrer');
     response.setHeader(
       'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: https://us.i.posthog.com https://eu.i.posthog.com; frame-src http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     );
     let path;
     try {
@@ -59,6 +72,13 @@ export async function createWorkbench({
       return;
     }
     try {
+      if (
+        request.method === 'GET' &&
+        request.headers.origin === 'tauri://localhost' &&
+        path.startsWith('/api/projects/')
+      ) {
+        response.setHeader('access-control-allow-origin', 'tauri://localhost');
+      }
       if (path === '/api/health' && request.method === 'GET') {
         json(response, 200, { ok: true, app: 'learning-workbench' });
       } else if (path === '/api/config' && request.method === 'GET') {
@@ -66,7 +86,7 @@ export async function createWorkbench({
       } else if (path === '/api/config' && request.method === 'PUT') {
         if (
           request.headers.origin !== `http://${host}` ||
-          !request.headers['content-type']?.startsWith('application/json')
+          mediaType(request.headers['content-type']) !== 'application/json'
         ) {
           json(response, 403, { error: '请从工作台页面保存连接设置。' });
           return;
@@ -99,12 +119,19 @@ export async function createWorkbench({
         }
         const config = store.read();
         json(response, 200, await projectState(id, config.projects[id]));
-      } else if (ASSETS.has(path) && ['GET', 'HEAD'].includes(request.method)) {
-        const [file, type] = ASSETS.get(path);
-        const body = await readFile(resolve(root, 'public', file));
+      } else if (assetFile(path) && ['GET', 'HEAD'].includes(request.method)) {
+        const file = assetFile(path);
+        const body = await readFile(resolve(assetDir, file)).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        if (!body) return json(response, 404, { error: '页面不存在。' });
         response.writeHead(200, {
-          'content-type': type,
-          'cache-control': 'no-cache',
+          'content-type': types.get(extname(file)),
+          // Vite changes the eight-character hash when the asset changes.
+          'cache-control': /^assets\/.+-[\w-]{8}\.[\w]+$/.test(file)
+            ? 'private, max-age=31536000, immutable'
+            : 'no-cache',
         });
         response.end(request.method === 'HEAD' ? undefined : body);
       } else {
@@ -115,7 +142,11 @@ export async function createWorkbench({
         json(response, 500, { error: '本地服务暂时无法处理请求，请重试。' });
       else response.end();
     }
-  });
+  };
+}
+
+export async function createWorkbench(options) {
+  const server = createServer(await createHandler(options));
   server.requestTimeout = 25_000;
   server.headersTimeout = 10_000;
   return server;
@@ -128,9 +159,7 @@ if (
   const port = Number(process.env.WORKBENCH_PORT || 5188);
   if (!Number.isInteger(port) || port < 1024 || port > 65535)
     throw new Error('WORKBENCH_PORT 须为 1024–65535 的整数。');
-  const server = await createWorkbench({
-    configFile: process.env.WORKBENCH_CONFIG_FILE || undefined,
-  });
+  const server = await createWorkbench();
   server.on('error', (error) => {
     console.error(
       error.code === 'EADDRINUSE'

@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "mutate": [
+    "server/connections.mjs",
+    "server/media-type.mjs",
+    "server/projects.mjs"
+  ],
+  "ignorePatterns": ["/*", "!/server", "!/package.json"],
+  "tempDirName": "work/stryker-tmp",
+  "testRunner": "command",
+  "commandRunner": { "command": "node --test server/*.test.mjs" },
+  "coverageAnalysis": "off",
+  "concurrency": 3,
+  "timeoutMS": 20000,
+  "thresholds": { "high": 98, "low": 95, "break": 95 },
+  "reporters": ["clear-text", "html", "json"],
+  "htmlReporter": { "fileName": "work/mutation/index.html" },
+  "jsonReporter": { "fileName": "work/mutation/report.json" }
+}

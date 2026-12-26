@@ -1,0 +1,44 @@
+{
+  "get_default_vault_path": {},
+  "open_vault": { "vaultPath": "$TEMP_VAULT" },
+  "get_vault_stats": {},
+  "create_note": { "folder": "check", "title": "draft", "content": "初稿" },
+  "write_note": {
+    "path": "check/draft.md",
+    "content": "#flashcards/words\n\napple::苹果 ^sr-id-test42\n"
+  },
+  "read_note": { "path": "check/draft.md" },
+  "list_all_notes": {},
+  "list_folder": { "folder": "check" },
+  "search_notes": { "query": { "text": "apple", "limit": 5 } },
+  "get_all_properties": {},
+  "get_backlinks": { "path": "check/draft.md" },
+  "resolve_asset": { "target": "apple.svg", "fromNotePath": "check/draft.md" },
+  "list_review_decks": {},
+  "get_review_queue": { "deckPath": "#flashcards/words", "cram": false },
+  "parse_note_cards": {
+    "path": "check/draft.md",
+    "contentOverride": "#flashcards/words\n\npear::梨"
+  },
+  "rate_flashcard": {
+    "input": {
+      "notePath": "check/draft.md",
+      "cardId": "check/draft.md::^sr-id-test42::0",
+      "blockId": "^sr-id-test42",
+      "cardIndexInQuestion": 0,
+      "startLine": 3,
+      "endLine": 3,
+      "rating": 3
+    }
+  },
+  "undo_last_rating": {},
+  "update_review_settings": { "patch": { "showIntervals": true } },
+  "write_review_scratch": { "content": "第一步" },
+  "read_review_scratch": {},
+  "create_learning_attempt": {
+    "input": { "sourcePath": "check/draft.md", "problemPrompt": "apple", "originalAttempt": "苹果" }
+  },
+  "rename_path": { "oldPath": "check/draft.md", "newPath": "check/final.md" },
+  "move_path": { "path": "check/final.md", "targetFolder": "knowledge" },
+  "trash_path": { "path": "../外部笔记.md" }
+}

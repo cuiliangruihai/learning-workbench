@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mw-core",
+    "crates/mw-vault",
+    "crates/mw-index",
+    "crates/mw-learn",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Reha"]
+
+[workspace.dependencies]
+chrono = "0.4"
+hex = "0.4"
+notify = "6.1"
+rayon = "1.10"
+regex = "1.11"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.14"
+thiserror = "2.0"
+trash = "5.2"
+uuid = { version = "1.11", features = ["v4"] }
+walkdir = "2.5"
+tauri = { version = "2.2", features = ["macos-private-api", "protocol-asset"] }
+tauri-build = { version = "2.0", features = [] }
+
+# Keep full debug info for workspace code and source locations for dependencies.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true

@@ -1,3 +1,4 @@
+import { mediaType } from './media-type.mjs';
 import { localUrl } from './connections.mjs';
 
 const TITLES = {
@@ -36,7 +37,7 @@ async function readLocal(url, { timeout = 4000, maxBytes = 512_000 } = {}) {
     }
     return {
       body: Buffer.concat(chunks).toString('utf8'),
-      type: response.headers.get('content-type') || '',
+      type: mediaType(response.headers.get('content-type')),
     };
   } finally {
     clearTimeout(timer);
@@ -60,7 +61,7 @@ export async function probeProject(id, url) {
         .match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]
         .replace(/\s+/g, ' ')
         .trim() || '';
-    if (!type.includes('text/html') || !TITLES[id].test(title)) {
+    if (type !== 'text/html' || !TITLES[id].test(title)) {
       const other = Object.entries(TITLES).find(
         ([key, pattern]) => key !== id && pattern.test(title),
       );
@@ -101,6 +102,20 @@ export function normalizeToday(value) {
     throw new Error('英语接口返回的数据格式不匹配，请核对 API 服务地址。');
   }
   return {
+    skills: [
+      ['reading', '阅读'],
+      ['listening', '听力'],
+      ['speaking', '口语'],
+      ['spelling', '拼写'],
+      ['usage', '使用'],
+      ['course', '课程卡'],
+    ].flatMap(([key, label]) => {
+      const count =
+        key === 'course'
+          ? value.course_tasks?.pending_card_count
+          : value.skill_counts?.[key];
+      return integer(count) && count > 0 ? [{ key, label, count }] : [];
+    }),
     pending: value.review_count,
     newCount: value.new_item_count,
     reviewCount: value.review_item_count,
@@ -133,7 +148,7 @@ export async function englishToday(apiUrl) {
       timeout: 15_000,
       maxBytes: 256_000,
     });
-    if (!type.includes('application/json'))
+    if (type !== 'application/json')
       throw new Error('此地址没有返回英语任务数据，请核对 API 服务地址。');
     let value;
     try {

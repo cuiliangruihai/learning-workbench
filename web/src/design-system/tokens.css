@@ -1,0 +1,624 @@
+/*
+ * MyWorld Workbench — Claude Editorial Design System Tokens
+ * Palette: Radix Sand neutrals + Terracotta (light) / Coral (dark) editorial accents
+ * Typography: Anthropic Sans / Anthropic Mono / Anthropic Sans Display
+ */
+
+@import "./fonts/fonts.css";
+
+/* ==========================================================================
+   1. Base Typography, Scale, Geometry & Layout Variables
+   ========================================================================== */
+
+:root {
+  --ce-theme-active: 1;
+  --math-reading-fit: 1;
+
+  /* Font families */
+  --font-interface-theme:
+    "Anthropic Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  --font-text-theme:
+    "Anthropic Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  --font-monospace-theme:
+    "Anthropic Mono", "SFMono-Regular", Menlo, Consolas, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", monospace;
+  --font-display-theme: "Anthropic Sans Display", var(--font-text-theme);
+
+  --font-interface: var(--font-interface-theme);
+  --font-text: var(--font-text-theme);
+  --font-monospace: var(--font-monospace-theme);
+  --h1-font: var(--font-display-theme);
+  --inline-title-font: var(--font-display-theme);
+  --h2-font: var(--font-text-theme);
+  --h3-font: var(--font-text-theme);
+  --h4-font: var(--font-text-theme);
+  --h5-font: var(--font-text-theme);
+  --h6-font: var(--font-text-theme);
+
+  /* Editorial type scale (20px base, 1.7 line-height) */
+  --font-text-size: 20px;
+  --ce-body-size: var(--font-text-size, 20px);
+  --ce-tree-size: 15px;
+  --font-ui-small: 13px;
+  --font-ui-smaller: 12px;
+  --font-ui-medium: 14px;
+  --line-height-normal: 1.7;
+  --line-height-tight: 1.4;
+  --heading-spacing: 2.4em;
+  --p-spacing: 0.8em;
+
+  --h1-size: 1.5em;
+  --h2-size: 1.2em;
+  --h3-size: 1.06em;
+  --h4-size: 0.95em;
+  --h5-size: 0.9em;
+  --h6-size: 0.9em;
+  --h1-weight: 500;
+  --h2-weight: 700;
+  --h3-weight: 700;
+  --h4-weight: 600;
+  --h5-weight: 600;
+  --h6-weight: 600;
+  --h1-line-height: 1.25;
+  --h2-line-height: 1.5;
+  --h3-line-height: 1.5;
+  --h4-line-height: 1.5;
+  --h5-line-height: 1.5;
+  --h6-line-height: 1.5;
+
+  --inline-title-size: 1.8em;
+  --inline-title-weight: 500;
+  --inline-title-line-height: 1.3;
+  --inline-title-margin-bottom: 1.2em;
+  --bold-weight: 600;
+  --code-size: 0.85em;
+  --table-header-weight: 600;
+  --table-cell-padding: 10px 16px;
+
+  /* Article rail & shell layout */
+  --ce-column-gap: 32px;
+  --ce-rail-width: clamp(260px, 32cqw, 440px);
+  --file-line-width: 100%;
+
+  /* Radii & hairlines */
+  --radius-s: 3px;
+  --radius-m: 4px;
+  --radius-l: 6px;
+  --radius-xl: 8px;
+  --input-radius: 6px;
+  --button-radius: 6px;
+  --checkbox-radius: 2px;
+  --border-width: 0.5px;
+  --divider-width: 0.5px;
+  --divider-width-hover: 2px;
+  --table-border-width: 0.5px;
+  --hr-thickness: 0.5px;
+  --blockquote-border-thickness: 1px;
+  --scrollbar-width: 6px;
+
+  /* Exact Obsidian note-activity motion tokens */
+  --wb-ease: cubic-bezier(0.2, 0.8, 0.24, 1);
+  --wb-dur-fast: 120ms;
+  --wb-dur-move: 180ms;
+  --wb-dur-open: 230ms;
+  --wb-dur-close: 170ms;
+  --wb-dur-handoff: 210ms;
+  --wb-focus-ring: 2px solid var(--background-modifier-border-focus, var(--interactive-accent));
+
+  /* macOS translucent sidebar shell geometry */
+  --mw-shell-titlebar-height: 38px;
+  --mw-shell-sidebar-blur: blur(22px) saturate(1.35);
+  --mw-shell-radius: 10px;
+}
+
+/* ==========================================================================
+   2. Light Theme — Claude Editorial (.theme-light, also :root default)
+   ========================================================================== */
+
+:root,
+.theme-light {
+  color-scheme: light;
+
+  /* Radix Sand Light ramp */
+  --color-base-00: #fdfdfc;
+  --color-base-05: #f9f9f8;
+  --color-base-10: #f1f0ef;
+  --color-base-20: #e9e8e6;
+  --color-base-25: #e2e1de;
+  --color-base-30: #dad9d6;
+  --color-base-35: #cfceca;
+  --color-base-40: #bcbbb5;
+  --color-base-50: #8d8d86;
+  --color-base-60: #82827c;
+  --color-base-70: #63635e;
+  --color-base-100: #21201c;
+
+  /* Surfaces */
+  --background-primary: #fdfdfc;
+  --background-primary-alt: #f1f0ef;
+  --background-secondary: #f1f0ef;
+  --background-secondary-alt: #f1f0ef;
+  --background-modifier-form-field: #fdfdfc;
+  --background-modifier-hover: #e9e8e6;
+  --background-modifier-active-hover: #e2e1de;
+  --background-modifier-border: #dad9d6;
+  --background-modifier-border-hover: #bcbbb5;
+
+  /* macOS translucent sidebar shell tokens */
+  --workspace-background-translucent: color-mix(in srgb, #f1f0ef 76%, transparent);
+  --mw-shell-sidebar-bg: var(--workspace-background-translucent);
+  --mw-shell-titlebar-bg: color-mix(in srgb, #f1f0ef 82%, transparent);
+  --mw-shell-surface-elevated: color-mix(in srgb, #fdfdfc 92%, transparent);
+  --mw-shell-border: rgba(33, 32, 28, 0.1);
+  --mw-shell-shadow: 0 8px 28px rgba(33, 32, 28, 0.08), 0 1px 3px rgba(33, 32, 28, 0.05);
+
+  /* Text & Accent */
+  --text-normal: #21201c;
+  --text-muted: #63635e;
+  --text-faint: #82827c;
+  --ce-text-strong: #21201c;
+  --text-accent: #ca3214;
+  --text-accent-hover: color-mix(in srgb, var(--text-accent) 75%, var(--ce-text-strong));
+  --text-on-accent: #fdfdfc;
+  --interactive-normal: #fdfdfc;
+  --interactive-hover: #e9e8e6;
+  --interactive-accent-rgb: 202, 50, 20;
+  --interactive-accent-hsl: 10, 82%, 44%;
+  --text-highlight-bg: #faf0b8;
+
+  /* Semantic colors */
+  --text-error: #ca3214;
+  --text-warning: #ab6400;
+  --text-success: #218358;
+  --color-red: #ca3214;
+  --color-orange: #ca3214;
+  --color-yellow: #ab6400;
+  --color-green: #218358;
+  --color-cyan: #0d74ce;
+  --color-blue: #0d74ce;
+  --color-purple: #63635e;
+  --color-pink: #ca3214;
+
+  /* Syntax highlighting */
+  --code-comment: #82827c;
+  --code-function: #ab6400;
+  --code-important: #ca3214;
+  --code-keyword: #0d74ce;
+  --code-operator: #63635e;
+  --code-property: #21201c;
+  --code-punctuation: #82827c;
+  --code-string: #218358;
+  --code-tag: #ca3214;
+  --code-value: #ab6400;
+
+  /* Scrollbar */
+  --scrollbar-thumb-bg: #cfceca;
+  --scrollbar-active-thumb-bg: #8d8d86;
+
+  /* 12 deterministic topic palette colors (matches Rust mw-graph & vault tab-colors) */
+  --mw-topic-0: #3e63dd;
+  --mw-topic-1: #6e56cf;
+  --mw-topic-2: #8e4ec6;
+  --mw-topic-3: #d6409f;
+  --mw-topic-4: #e54666;
+  --mw-topic-5: #e54d2e;
+  --mw-topic-6: #cc4e00;
+  --mw-topic-7: #ab6400;
+  --mw-topic-8: #5c7c2f;
+  --mw-topic-9: #218358;
+  --mw-topic-10: #0d8a7b;
+  --mw-topic-11: #0d74ce;
+
+  /* Legacy alias parity */
+  --wb-topic-color-0: var(--mw-topic-0);
+  --wb-topic-color-1: var(--mw-topic-1);
+  --wb-topic-color-2: var(--mw-topic-2);
+  --wb-topic-color-3: var(--mw-topic-3);
+  --wb-topic-color-4: var(--mw-topic-4);
+  --wb-topic-color-5: var(--mw-topic-5);
+  --wb-topic-color-6: var(--mw-topic-6);
+  --wb-topic-color-7: var(--mw-topic-7);
+  --wb-topic-color-8: var(--mw-topic-8);
+  --wb-topic-color-9: var(--mw-topic-9);
+  --wb-topic-color-10: var(--mw-topic-10);
+  --wb-topic-color-11: var(--mw-topic-11);
+
+  /* Markdown comments (Radix Slate 11 light) */
+  --markdown-comment-text: #60646c;
+  --markdown-comment-delimiter: #80838d;
+
+  /* Claude codeblocks + 6-color rainbow indent guides (light) */
+  --cb-surface: #f5f4f1;
+  --cb-header-bg: #ebeae6;
+  --cb-border: #dad9d6;
+  --cb-border-hover: #bcbbb5;
+  --cb-radius: 6px;
+  --cb-shadow: 0 1px 2px rgba(33, 32, 28, 0.04);
+  --cb-indent-1: 202, 50, 20;
+  --cb-indent-2: 171, 100, 0;
+  --cb-indent-3: 33, 131, 88;
+  --cb-indent-4: 13, 116, 206;
+  --cb-indent-5: 124, 77, 255;
+  --cb-indent-6: 13, 148, 136;
+  --cb-indent-bg-alpha: 0.06;
+  --cb-indent-line-alpha: 0.34;
+  --cb-indent-line-hover-alpha: 0.58;
+
+  /* Josh W. Comeau callouts palette (light) */
+  --jc-info-accent: hsl(245deg 100% 60%);
+  --jc-info-bg: hsl(213deg 80% 95%);
+  --jc-info-code-bg: hsl(220deg 70% 91%);
+  --jc-info-code-border: hsl(245deg 64% 40%);
+  --jc-info-link: hsl(245deg 100% 60%);
+
+  --jc-abstract-accent: hsl(200deg 95% 42%);
+  --jc-abstract-bg: hsl(203deg 60% 95%);
+  --jc-abstract-code-bg: hsl(202deg 68% 90%);
+  --jc-abstract-code-border: hsl(200deg 80% 34%);
+  --jc-abstract-link: hsl(200deg 95% 38%);
+
+  --jc-success-accent: hsl(145deg 100% 25%);
+  --jc-success-bg: hsl(157deg 48% 95%);
+  --jc-success-code-bg: hsl(155deg 44% 87%);
+  --jc-success-code-border: hsl(145deg 80% 17%);
+  --jc-success-link: hsl(145deg 100% 24%);
+
+  --jc-warning-accent: hsl(37deg 100% 50%);
+  --jc-warning-bg: hsl(50deg 85% 90%);
+  --jc-warning-code-bg: hsl(48deg 80% 82%);
+  --jc-warning-code-border: hsl(33deg 100% 40%);
+  --jc-warning-link: hsl(33deg 100% 36%);
+
+  --jc-error-accent: hsl(340deg 95% 39%);
+  --jc-error-bg: hsl(340deg 80% 95%);
+  --jc-error-code-bg: hsl(340deg 70% 88%);
+  --jc-error-code-border: hsl(340deg 95% 34%);
+  --jc-error-link: hsl(340deg 95% 39%);
+
+  --jc-important-accent: hsl(333deg 100% 45%);
+  --jc-important-bg: hsl(334deg 75% 95%);
+  --jc-important-code-bg: hsl(334deg 62% 89%);
+  --jc-important-code-border: hsl(333deg 90% 36%);
+  --jc-important-link: hsl(333deg 100% 42%);
+
+  --jc-example-accent: hsl(265deg 90% 56%);
+  --jc-example-bg: hsl(265deg 75% 96%);
+  --jc-example-code-bg: hsl(265deg 60% 91%);
+  --jc-example-code-border: hsl(255deg 85% 42%);
+  --jc-example-link: hsl(265deg 85% 48%);
+
+  --jc-quote-accent: hsl(220deg 70% 78%);
+  --jc-quote-bg: hsl(213deg 80% 95%);
+  --jc-quote-code-bg: hsl(220deg 70% 91%);
+  --jc-quote-code-border: hsl(220deg 70% 68%);
+  --jc-quote-link: hsl(245deg 100% 60%);
+
+  /* Inline SVG theme-reactive defaults (light) */
+  --mw-svg-ink: #2d3142;
+  --mw-svg-line: #4f5d75;
+  --mw-svg-accent: #bf4520;
+  --mw-svg-muted: #63635e;
+}
+
+/* ==========================================================================
+   3. Dark Theme — Claude Editorial (.theme-dark)
+   ========================================================================== */
+
+.theme-dark {
+  color-scheme: dark;
+
+  /* Radix Sand Dark ramp */
+  --color-base-00: #111110;
+  --color-base-05: #191918;
+  --color-base-10: #222221;
+  --color-base-20: #2a2a28;
+  --color-base-25: #31312e;
+  --color-base-30: #3b3a37;
+  --color-base-35: #494844;
+  --color-base-40: #62605b;
+  --color-base-50: #6f6d66;
+  --color-base-60: #7c7b74;
+  --color-base-70: #b5b3ad;
+  --color-base-100: #eeeeec;
+
+  /* Surfaces */
+  --background-primary: #222221;
+  --background-primary-alt: #191918;
+  --background-secondary: #191918;
+  --background-secondary-alt: #191918;
+  --background-modifier-form-field: #2a2a28;
+  --background-modifier-hover: #2a2a28;
+  --background-modifier-active-hover: #31312e;
+  --background-modifier-border: #31312e;
+  --background-modifier-border-hover: #494844;
+
+  /* macOS translucent sidebar shell tokens */
+  --workspace-background-translucent: color-mix(in srgb, #191918 72%, transparent);
+  --mw-shell-sidebar-bg: var(--workspace-background-translucent);
+  --mw-shell-titlebar-bg: color-mix(in srgb, #191918 80%, transparent);
+  --mw-shell-surface-elevated: color-mix(in srgb, #2a2a28 92%, transparent);
+  --mw-shell-border: rgba(238, 238, 236, 0.09);
+  --mw-shell-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24);
+
+  /* Text & Accent */
+  --text-normal: #eeeeec;
+  --text-muted: #b5b3ad;
+  --text-faint: #7c7b74;
+  --ce-text-strong: #eeeeec;
+  --text-accent: #ff977d;
+  --text-accent-hover: color-mix(in srgb, var(--text-accent), var(--ce-text-strong));
+  --text-on-accent: #111110;
+  --interactive-normal: #2a2a28;
+  --interactive-hover: #31312e;
+  --interactive-accent-rgb: 255, 151, 125;
+  --interactive-accent-hsl: 12, 100%, 75%;
+  --text-highlight-bg: color-mix(in srgb, var(--color-yellow) 22%, var(--background-primary));
+
+  /* Semantic colors */
+  --text-error: #ff977d;
+  --text-warning: #ffca16;
+  --text-success: #3dd68c;
+  --color-red: #ff977d;
+  --color-orange: #ff977d;
+  --color-yellow: #ffca16;
+  --color-green: #3dd68c;
+  --color-cyan: #70b8ff;
+  --color-blue: #70b8ff;
+  --color-purple: #b5b3ad;
+  --color-pink: #ff977d;
+
+  /* Syntax highlighting */
+  --code-comment: #7c7b74;
+  --code-function: #ffca16;
+  --code-important: #ff977d;
+  --code-keyword: #70b8ff;
+  --code-operator: #b5b3ad;
+  --code-property: #eeeeec;
+  --code-punctuation: #7c7b74;
+  --code-string: #3dd68c;
+  --code-tag: #ff977d;
+  --code-value: #ffca16;
+
+  /* Scrollbar */
+  --scrollbar-thumb-bg: #3b3a37;
+  --scrollbar-active-thumb-bg: #62605b;
+
+  /* 12 deterministic topic palette colors (matches Rust mw-graph & vault tab-colors) */
+  --mw-topic-0: #8da4ef;
+  --mw-topic-1: #9e8cfc;
+  --mw-topic-2: #d19dff;
+  --mw-topic-3: #f65cb6;
+  --mw-topic-4: #ff92ad;
+  --mw-topic-5: #ff9592;
+  --mw-topic-6: #ffb381;
+  --mw-topic-7: #ffca16;
+  --mw-topic-8: #bde56c;
+  --mw-topic-9: #3dd68c;
+  --mw-topic-10: #0bd8b6;
+  --mw-topic-11: #7ce2fe;
+
+  --wb-topic-color-0: var(--mw-topic-0);
+  --wb-topic-color-1: var(--mw-topic-1);
+  --wb-topic-color-2: var(--mw-topic-2);
+  --wb-topic-color-3: var(--mw-topic-3);
+  --wb-topic-color-4: var(--mw-topic-4);
+  --wb-topic-color-5: var(--mw-topic-5);
+  --wb-topic-color-6: var(--mw-topic-6);
+  --wb-topic-color-7: var(--mw-topic-7);
+  --wb-topic-color-8: var(--mw-topic-8);
+  --wb-topic-color-9: var(--mw-topic-9);
+  --wb-topic-color-10: var(--mw-topic-10);
+  --wb-topic-color-11: var(--mw-topic-11);
+
+  /* Markdown comments (dark) */
+  --markdown-comment-text: color-mix(in srgb, #b0b4ba 86%, var(--background-primary));
+  --markdown-comment-delimiter: #777b84;
+
+  /* Claude codeblocks + 6-color rainbow indent guides (dark) */
+  --cb-surface: #191918;
+  --cb-header-bg: #20201e;
+  --cb-border: #33322f;
+  --cb-border-hover: #494844;
+  --cb-radius: 6px;
+  --cb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.16);
+  --cb-indent-1: 255, 151, 125;
+  --cb-indent-2: 255, 202, 22;
+  --cb-indent-3: 61, 214, 140;
+  --cb-indent-4: 112, 184, 255;
+  --cb-indent-5: 196, 167, 255;
+  --cb-indent-6: 86, 212, 200;
+  --cb-indent-bg-alpha: 0.072;
+  --cb-indent-line-alpha: 0.44;
+  --cb-indent-line-hover-alpha: 0.68;
+
+  /* Josh W. Comeau callouts palette (dark) */
+  --jc-info-accent: hsl(225deg 100% 62%);
+  --jc-info-bg: hsl(214deg 40% 15%);
+  --jc-info-code-bg: hsl(218deg 32% 20%);
+  --jc-info-code-border: hsl(215deg 100% 72%);
+  --jc-info-link: hsl(215deg 100% 72%);
+
+  --jc-abstract-accent: hsl(198deg 90% 62%);
+  --jc-abstract-bg: hsl(204deg 36% 14%);
+  --jc-abstract-code-bg: hsl(205deg 30% 19%);
+  --jc-abstract-code-border: hsl(198deg 85% 68%);
+  --jc-abstract-link: hsl(198deg 90% 68%);
+
+  --jc-success-accent: hsl(160deg 100% 40%);
+  --jc-success-bg: hsl(174deg 34% 12%);
+  --jc-success-code-bg: hsl(174deg 28% 18%);
+  --jc-success-code-border: hsl(160deg 80% 65%);
+  --jc-success-link: hsl(160deg 100% 48%);
+
+  --jc-warning-accent: hsl(40deg 100% 50%);
+  --jc-warning-bg: hsl(32deg 28% 13%);
+  --jc-warning-code-bg: hsl(32deg 28% 21%);
+  --jc-warning-code-border: hsl(43deg 100% 72%);
+  --jc-warning-link: hsl(42deg 100% 62%);
+
+  --jc-error-accent: hsl(340deg 95% 60%);
+  --jc-error-bg: hsl(340deg 34% 13%);
+  --jc-error-code-bg: hsl(340deg 28% 20%);
+  --jc-error-code-border: hsl(340deg 100% 66%);
+  --jc-error-link: hsl(340deg 100% 68%);
+
+  --jc-important-accent: hsl(333deg 100% 60%);
+  --jc-important-bg: hsl(333deg 32% 13%);
+  --jc-important-code-bg: hsl(333deg 28% 20%);
+  --jc-important-code-border: hsl(333deg 100% 70%);
+  --jc-important-link: hsl(333deg 100% 68%);
+
+  --jc-example-accent: hsl(268deg 95% 74%);
+  --jc-example-bg: hsl(265deg 28% 15%);
+  --jc-example-code-bg: hsl(265deg 24% 20%);
+  --jc-example-code-border: hsl(268deg 90% 78%);
+  --jc-example-link: hsl(268deg 95% 78%);
+
+  --jc-quote-accent: hsl(218deg 45% 48%);
+  --jc-quote-bg: hsl(214deg 40% 15%);
+  --jc-quote-code-bg: hsl(218deg 32% 20%);
+  --jc-quote-code-border: hsl(218deg 45% 52%);
+  --jc-quote-link: hsl(215deg 100% 72%);
+
+  /* Inline SVG theme-reactive defaults (dark) */
+  --mw-svg-ink: #eeeeec;
+  --mw-svg-line: #d0cec8;
+  --mw-svg-accent: #f0ad9c;
+  --mw-svg-muted: #b5b3ad;
+}
+
+/* ==========================================================================
+   4. Derived Semantic & Typography Color-Mix Tokens (Light + Dark)
+   ========================================================================== */
+
+:root,
+.theme-light,
+.theme-dark {
+  --ce-accent-fill: color-mix(in srgb, var(--text-accent) 8%, var(--background-primary));
+  --color-accent: var(--text-accent);
+  --interactive-accent: var(--text-accent);
+  --interactive-accent-hover: var(--text-accent-hover);
+  --text-selection: color-mix(in srgb, var(--text-accent) 26%, var(--background-primary));
+  --background-modifier-border-focus: var(--text-accent);
+
+  /* H1-H6 color-mix editorial scale */
+  --h1-color: var(--ce-text-strong);
+  --h2-color: color-mix(in srgb, var(--ce-text-strong) 55%, var(--text-accent));
+  --h3-color: var(--h2-color);
+  --h4-color: var(--text-muted);
+  --h5-color: var(--text-muted);
+  --h6-color: var(--text-muted);
+  --inline-title-color: var(--ce-text-strong);
+  --bold-color: var(--ce-text-strong);
+
+  --blockquote-color: var(--text-muted);
+  --blockquote-border-color: var(--text-faint);
+  --hr-color: var(--background-modifier-border);
+  --list-marker-color: var(--text-faint);
+  --list-marker-color-hover: var(--text-muted);
+
+  --link-color: var(--text-normal);
+  --link-color-hover: var(--text-accent);
+  --link-unresolved-color: var(--text-muted);
+  --link-unresolved-opacity: 0.7;
+
+  --tag-color: var(--text-normal);
+  --tag-background: var(--background-modifier-hover);
+  --tag-background-hover: var(--background-modifier-active-hover);
+
+  --code-background: var(--background-primary-alt);
+  --code-normal: var(--ce-text-strong);
+
+  --table-header-background: var(--background-modifier-hover);
+  --table-header-color: var(--ce-text-strong);
+  --table-border-color: var(--background-modifier-border);
+
+  --checkbox-color: var(--interactive-accent);
+  --checkbox-marker-color: var(--text-on-accent);
+
+  /* Compatibility aliases for M5 modules & modals (always follow active theme) */
+  --bg-primary: var(--background-primary);
+  --bg-secondary: var(--background-secondary);
+  --text-primary: var(--text-normal);
+  --text-secondary: var(--text-muted);
+  --border-subtle: var(--background-modifier-border);
+  --accent-primary: var(--text-accent);
+  --font-sans: var(--font-interface-theme);
+}
+
+/* ==========================================================================
+   5. Dithered Checkerboard Reading Progress Bar (Claude Editorial Signature)
+   ========================================================================== */
+
+.ce-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ce-progress {
+  display: block;
+  flex: 1 1 auto;
+  width: 0;
+  height: 14px;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--text-faint) 65%, transparent) 0% 25%,
+      transparent 0% 50%
+    )
+    0 / 3px 3px;
+}
+
+.ce-progress::-webkit-progress-bar {
+  background: repeating-conic-gradient(
+      color-mix(in srgb, var(--text-faint) 65%, transparent) 0% 25%,
+      transparent 0% 50%
+    )
+    0 / 3px 3px;
+}
+
+.ce-progress::-webkit-progress-value {
+  background: repeating-conic-gradient(var(--ce-text-strong) 0% 25%, transparent 0% 50%) 0 / 3px 3px;
+}
+
+.ce-progress::-moz-progress-bar {
+  background: repeating-conic-gradient(var(--ce-text-strong) 0% 25%, transparent 0% 50%) 0 / 3px 3px;
+}
+
+.ce-progress-value {
+  min-width: 4ch;
+  text-align: right;
+  font: 400 var(--ce-tree-size) / 1.5 var(--font-monospace-theme);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   6. Base Document Defaults & macOS Translucent Shell Helper Classes
+   ========================================================================== */
+
+html,
+body {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-interface-theme);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.mw-shell-sidebar {
+  background: var(--mw-shell-sidebar-bg);
+  -webkit-backdrop-filter: var(--mw-shell-sidebar-blur);
+  backdrop-filter: var(--mw-shell-sidebar-blur);
+  border-inline-end: var(--border-width) solid var(--background-modifier-border);
+}
+
+.mw-shell-pane {
+  background: var(--background-primary);
+  color: var(--text-normal);
+}

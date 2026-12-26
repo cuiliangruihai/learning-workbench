@@ -1,0 +1,31 @@
+[package]
+name = "myworld-workbench"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "myworld_workbench_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+mw-core = { path = "../crates/mw-core" }
+mw-vault = { path = "../crates/mw-vault" }
+mw-index = { path = "../crates/mw-index" }
+mw-learn = { path = "../crates/mw-learn" }
+serde.workspace = true
+tauri.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tauri = { workspace = true, features = ["test"] }
+tempfile.workspace = true
