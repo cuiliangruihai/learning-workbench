@@ -12,6 +12,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // Avoid CPU contention with the parallel CI lint, type and coverage checks.
+    fileParallelism: !process.env.CI,
     coverage: {
       provider: "v8",
       thresholds: { lines: 80, branches: 75, functions: 65 },

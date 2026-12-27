@@ -97,7 +97,7 @@ npm run test:e2e -- -g 从目录打开笔记 --workers=1 --repeat-each=5 --retri
 
 ### 首页视觉回归
 
-`npm run test:visual` 在 1280 和 390 像素宽的窗口中检查「学习项目」和「英语单词待刷」区域是否横向溢出。仅 macOS 对比[基准图](../e2e/home.spec.mjs-snapshots/)，允许最多 0.5% 的像素差异。GitHub 托管的 macOS 机器渲染「学习项目」文字与本机有差异，该区域在 Actions 使用带 `-github` 的基准图。
+`npm run test:visual` 在 1280 和 390 像素宽的窗口中检查「学习项目」和「英语单词待刷」区域是否横向溢出。仅 macOS 对比[基准图](../e2e/home.spec.mjs-snapshots/)，允许最多 0.5% 的像素差异。GitHub 托管的 macOS 机器与本机的文字渲染有差异，Actions 使用带 `-github` 的基准图。
 
 先在 `work/playwright/` 查看实际截图和差异图。确认变化符合设计后，在 macOS 上执行以下命令，检查基准图变化并复测。常规检查不会自动更新基准图。
 

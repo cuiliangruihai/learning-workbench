@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { env, platform } from 'node:process';
+import { platform } from 'node:process';
 import { test } from './fixtures.mjs';
 
 test('从首页保存连接后显示真实任务，刷新后仍能打开已核对的英语项目', async ({
@@ -126,8 +126,7 @@ for (const [label, width] of [
       });
       expect(overflow, name + '超出可用宽度').toBeLessThanOrEqual(1);
       if (platform === 'darwin') {
-        const runner = env.GITHUB_ACTIONS && id === 'projects' ? '-github' : '';
-        await expect(region).toHaveScreenshot(`${label}-${id}${runner}.png`, {
+        await expect(region).toHaveScreenshot(`${label}-${id}.png`, {
           animations: 'disabled',
           maxDiffPixelRatio: 0.005,
         });
