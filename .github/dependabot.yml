@@ -12,6 +12,9 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      npm-security:
+        applies-to: security-updates
+        patterns: ['*']
       npm-patches:
         update-types: [patch]
     ignore:
@@ -24,6 +27,9 @@ updates:
       interval: monthly
     open-pull-requests-limit: 1
     groups:
+      cargo-security:
+        applies-to: security-updates
+        patterns: ['*']
       rust-patches:
         update-types: [patch]
 
@@ -33,5 +39,8 @@ updates:
       interval: monthly
     open-pull-requests-limit: 1
     groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ['*']
       actions:
         patterns: ['*']

@@ -4,7 +4,7 @@
 
 ## GitHub 自动处理的更新
 
-[Dependabot](../../.github/dependabot.yml) 每周一北京时间 09:00 检查 npm 补丁，仅更新锁文件，常规版本至少发布七天后再考虑。Cargo 和 GitHub Actions 每月检查。每类最多保留一个常规更新 PR。安全告警可在仓库 Security 页面查看。
+[Dependabot](../../.github/dependabot.yml) 每周一北京时间 09:00 检查 npm 补丁，仅更新锁文件，常规版本至少发布七天后再考虑。Cargo 和 GitHub Actions 每月检查。每类最多保留一个常规更新 PR。安全修复按生态单独分组。可在[安全告警](https://github.com/cuiliangruihai/learning-workbench/security/dependabot)中核对受影响版本和修复情况。常规更新的数量限制不适用于安全修复。
 
 [Checks](../../.github/workflows/ci.yml) 在 PR 和主分支推送时运行。仅当以下条件同时满足，[合并工作流](../../.github/workflows/merge-patches.yml) 才会调用 GitHub 合并接口。
 
