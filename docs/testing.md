@@ -67,7 +67,7 @@ FC_SEED=42 FC_PATH='0:0:0:5:1:1:1:2' npm run test:model
 
 `npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`，每次重跑服务测试。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
 
-[Stryker 配置](../stryker.config.json) 要求总分至少 95%。[结果校验脚本](../scripts/verify-mutation.mjs) 还要求每个文件至少 95% 的变异被测试识别。缺少结果、超时或运行出错也会失败。单次变异预留 20 秒，足以等待未清理的最长 15 秒计时器退出。原始结果在 `work/mutation/report.json`。
+[Stryker 配置](../stryker.config.json) 要求总分至少 95%。[结果校验脚本](../scripts/verify-mutation.mjs) 还要求每个文件至少 95% 的变异被测试识别。缺少结果、超时或运行出错也会失败。每个变异最多额外预留 20 秒。仅在变异测试中使用 `--test-force-exit`，全部测试结束后退出，避免被变异删除的清理逻辑拖住进程。请求是否按时中止和清理仍由模拟时钟断言。原始结果在 `work/mutation/report.json`。
 
 ## 浏览器测试
 
@@ -97,7 +97,7 @@ npm run test:e2e -- -g 从目录打开笔记 --workers=1 --repeat-each=5 --retri
 
 ### 首页视觉回归
 
-`npm run test:visual` 在 1280 和 390 像素宽的窗口中检查「学习项目」和「英语单词待刷」区域是否横向溢出。仅 macOS 对比[四张基准图](../e2e/home.spec.mjs-snapshots/)，允许最多 0.5% 的像素差异。
+`npm run test:visual` 在 1280 和 390 像素宽的窗口中检查「学习项目」和「英语单词待刷」区域是否横向溢出。仅 macOS 对比[基准图](../e2e/home.spec.mjs-snapshots/)，允许最多 0.5% 的像素差异。GitHub 托管的 macOS 机器与本机的文字渲染有差异，Actions 使用带 `-github` 的基准图。
 
 先在 `work/playwright/` 查看实际截图和差异图。确认变化符合设计后，在 macOS 上执行以下命令，检查基准图变化并复测。常规检查不会自动更新基准图。
 

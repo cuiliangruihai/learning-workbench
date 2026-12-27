@@ -8,7 +8,9 @@
   "ignorePatterns": ["/*", "!/server", "!/package.json"],
   "tempDirName": "work/stryker-tmp",
   "testRunner": "command",
-  "commandRunner": { "command": "node --test server/*.test.mjs" },
+  "commandRunner": {
+    "command": "node --test --test-force-exit server/*.test.mjs"
+  },
   "coverageAnalysis": "off",
   "concurrency": 3,
   "timeoutMS": 20000,

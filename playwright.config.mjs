@@ -4,6 +4,9 @@ export default defineConfig({
   testDir: './e2e',
   outputDir: './work/playwright',
   updateSnapshots: 'none',
+  snapshotPathTemplate: process.env.GITHUB_ACTIONS
+    ? '{testDir}/{testFilePath}-snapshots/{arg}-github-{platform}{ext}'
+    : undefined,
   forbidOnly: !!process.env.CI,
   failOnFlakyTests: true,
   retries: process.env.CI ? 1 : 0,
