@@ -28,11 +28,11 @@ jobs:
       browser: ${{ steps.scope.outputs.browser }}
       native: ${{ steps.scope.outputs.native }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -72,7 +72,7 @@ jobs:
         if: steps.scope.outputs.browser == 'true'
       - run: npm run test:e2e
         if: steps.scope.outputs.browser == 'true'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.scope.outputs.code == 'true'
         with:
           name: web-server-reports
@@ -80,7 +80,7 @@ jobs:
             work/coverage/
             work/reports/
           retention-days: 5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure() && steps.scope.outputs.browser == 'true'
         with:
           name: playwright-failures
@@ -94,8 +94,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -107,7 +107,7 @@ jobs:
           FC_RUNS: '500'
           FC_SEED: ${{ github.run_number }}
       - run: npm run test:mutation
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mutation-report
@@ -123,14 +123,14 @@ jobs:
     env:
       LLVM_COV_VERSION: '0.9.4'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.check.outputs.rust == 'true'
         with:
           path: |
@@ -141,7 +141,7 @@ jobs:
         if: needs.check.outputs.rust == 'true'
       - run: rustup component add llvm-tools-preview
         if: needs.check.outputs.rust == 'true'
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.check.outputs.rust == 'true'
         id: llvm-cov
         with:
@@ -156,7 +156,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/coverage-changed.mjs --rust --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && needs.check.outputs.rust == 'true'
         with:
           name: rust-coverage
@@ -175,7 +175,7 @@ jobs:
         if: needs.check.outputs.browser == 'true'
       - run: npm run test:visual
         if: needs.check.outputs.browser == 'true'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure() && needs.check.outputs.browser == 'true'
         with:
           name: visual-diffs-macos
