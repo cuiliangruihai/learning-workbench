@@ -1,0 +1,42 @@
+<evaluation>
+  <qa_pair>
+    <question>在初始模拟库中，找出所有最近一次结果为 partial 的错题。把这些题的题组按题库顺序用半角逗号连接。</question>
+    <answer>多元微积分,数据结构</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在初始模拟库中比较所有错题的最近结果。找出其中唯一最近一次完全答错的题，返回它的代码填空槽位数。</question>
+    <answer>6</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在初始模拟库中找出与格林公式相关的错题和未做题。错题的 checkpoints 数减去未做题的 checkpoints 数是多少？</question>
+    <answer>1</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在初始模拟库的计算机基础学科中，按题库顺序列出全部表格填空题的题组，排除已作答的。用半角逗号连接。</question>
+    <answer>组成原理,操作系统</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>为初始模拟库的未作答问答题准备分段图解。只看明确含 subQuestions 数组的题，合计需要覆盖几个子问题？</question>
+    <answer>6</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>核对初始模拟库中所有数学选择题的参考答案。按已练、未练的次序拼接它们的正确选项字母，不加分隔符。</question>
+    <answer>BB</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在初始模拟库中找出所有未做的 inline 类型填空题，跨学科合计 expectedBlanks 数量是多少？</question>
+    <answer>7</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>初始模拟库中所有未练的 compact 问答题，按题组去重，按首次出现顺序用半角逗号列出题组名。</question>
+    <answer>微分方程,基础概念</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>初始模拟库中，两道关联泰勒定理的问答题以及关联格林公式的未练问答题各有检查点。三个 checkpoints 数组长度之和是多少？</question>
+    <answer>10</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>初始模拟库的操作系统和数据结构题组各有一道代码补全填空题。两个 slots 数组里，未练题的长度比错题的长度少几项？</question>
+    <answer>1</answer>
+  </qa_pair>
+</evaluation>

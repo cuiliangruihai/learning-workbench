@@ -477,7 +477,7 @@ export const CardPreviewPane: React.FC<CardPreviewPaneProps> = ({
           <div className="mw-card-preview-empty-icon-wrap" aria-hidden="true">
             <Layers className="mw-card-preview-empty-icon" size={18} aria-hidden="true" />
           </div>
-          <p className="mw-card-preview-empty-text">打开一篇含 #flashcards 标签的笔记以预览闪卡</p>
+          <p className="mw-card-preview-empty-text">暂无闪卡</p>
         </div>
       </aside>
     );

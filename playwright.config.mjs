@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
+  fullyParallel: true,
   outputDir: './work/playwright',
   updateSnapshots: 'none',
   snapshotPathTemplate: process.env.GITHUB_ACTIONS

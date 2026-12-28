@@ -1,0 +1,820 @@
+/* ==========================================================================
+   Fate's Atlas Horizon Stage — Seamless Single-Surface Editorial Integration
+   ========================================================================== */
+
+.mw-atlas {
+  /* Unified directly with --background-primary so the entire page reads as ONE surface */
+  --atlas-bg: var(--background-primary);
+  --atlas-surface: var(--background-primary-alt);
+  --atlas-ribbon-bg: var(--color-base-20);
+  --atlas-border: var(--background-modifier-border);
+  --atlas-border-strong: var(--background-modifier-border-hover);
+  --atlas-rail: color-mix(in srgb, var(--text-faint) 38%, transparent);
+  --atlas-rail-active: color-mix(in srgb, var(--text-normal) 54%, transparent);
+  --atlas-ring-outer: color-mix(in srgb, var(--text-faint) 24%, transparent);
+  --atlas-ring-inner: color-mix(in srgb, var(--text-accent) 22%, transparent);
+
+  /* Category diamond accents */
+  --atlas-tone-manual: var(--color-yellow);
+  --atlas-tone-subject: var(--text-accent);
+  --atlas-tone-english: var(--text-success);
+  --atlas-tone-skill: var(--color-cyan);
+
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  user-select: none;
+  background: radial-gradient(
+    ellipse 62% 76% at 50% 48%,
+    color-mix(in srgb, var(--text-accent) 4%, transparent) 0%,
+    transparent 70%
+  );
+}
+
+.theme-dark .mw-atlas {
+  --atlas-surface: var(--color-base-05);
+  --atlas-ribbon-bg: var(--color-base-00);
+}
+
+/* --------------------------------------------------------------------------
+   Unified Top Bar Scrubber Controls (Rendered in HomeView Top Bar)
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-emblem {
+  color: var(--text-accent);
+  flex-shrink: 0;
+}
+
+.mw-atlas-count {
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: var(--border-width) solid var(--background-modifier-border);
+  animation: wb-badge-pop var(--wb-dur-open) var(--wb-spring-bouncy) both;
+}
+
+.mw-atlas-scrubber {
+  display: inline-flex;
+  align-items: center;
+  justify-self: center;
+  gap: 8px;
+}
+
+.mw-atlas-step {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  transition:
+    color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    background var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy);
+}
+
+.mw-atlas-step:hover:enabled {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.mw-atlas-step:active:enabled {
+  transform: scale(0.88);
+  transition-duration: var(--wb-dur-press);
+}
+
+.mw-atlas-periods {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 192px;
+}
+
+.mw-atlas-period-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.mw-atlas-period-btn {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+  transition: color var(--wb-dur-fast) var(--wb-ease);
+}
+
+.mw-atlas-period-btn:hover {
+  color: var(--text-muted);
+}
+
+.mw-atlas-period-btn.is-active {
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.mw-atlas-period-rail {
+  position: relative;
+  height: 1.5px;
+  background: color-mix(in srgb, var(--text-faint) 34%, transparent);
+  border-radius: 999px;
+}
+
+.mw-atlas-period-indicator {
+  position: absolute;
+  top: -0.25px;
+  left: 0;
+  height: 2px;
+  background: var(--text-accent);
+  border-radius: 999px;
+  transition: transform var(--wb-dur-move) var(--wb-spring-fluid);
+}
+
+.mw-atlas-period-indicator::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-bottom: 4px solid var(--text-accent);
+}
+
+.mw-atlas-icon-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-l);
+  color: var(--text-muted);
+  transition:
+    color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    background var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy);
+}
+
+.mw-atlas-icon-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.mw-atlas-icon-btn:active {
+  transform: scale(0.9);
+  transition-duration: var(--wb-dur-press);
+}
+
+/* --------------------------------------------------------------------------
+   Astrolabe Ring & Scrollable Horizon World
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-astrolabe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mw-atlas-ring-outer {
+  fill: none;
+  stroke: var(--atlas-ring-outer);
+  stroke-width: 1.4;
+}
+
+.mw-atlas-ring-inner {
+  fill: none;
+  stroke: var(--atlas-ring-inner);
+  stroke-width: 0.95;
+}
+
+.mw-atlas-ring-tick {
+  fill: none;
+  stroke: var(--atlas-ring-outer);
+  stroke-width: 0.7;
+  stroke-dasharray: 2 12;
+  opacity: 0.48;
+  transform-origin: 600px 320px;
+  animation: wb-orbit-drift 180s linear infinite;
+}
+
+.mw-atlas-viewport {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  cursor: grab;
+  touch-action: pan-x pan-y;
+}
+
+.mw-atlas-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.mw-atlas.is-receiving-drag {
+  background: radial-gradient(
+    ellipse 68% 82% at 50% 48%,
+    color-mix(in srgb, var(--text-accent) 8.5%, transparent) 0%,
+    transparent 72%
+  );
+}
+
+.mw-atlas-spacer {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  padding-top: clamp(14px, 7vh, 56px);
+  padding-bottom: 52px;
+}
+
+.mw-atlas-world {
+  position: relative;
+  transform-origin: 0 0;
+}
+
+/* --------------------------------------------------------------------------
+   SVG Tracks, Hour Ruler & Orthogonal Connectors
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
+.mw-atlas-rail-base {
+  stroke: var(--atlas-rail);
+  stroke-width: 1.1;
+}
+
+.mw-atlas-tick line {
+  stroke: color-mix(in srgb, var(--text-faint) 16%, transparent);
+  stroke-width: 0.75;
+}
+
+.mw-atlas-tick.is-major line {
+  stroke: color-mix(in srgb, var(--text-faint) 32%, transparent);
+}
+
+.mw-atlas-tick circle {
+  fill: color-mix(in srgb, var(--text-faint) 40%, transparent);
+}
+
+.mw-atlas-tick.is-major circle {
+  fill: var(--text-muted);
+}
+
+.mw-atlas-tick text {
+  fill: var(--text-faint);
+  font-family: var(--font-monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mw-atlas-tick.is-major text {
+  fill: var(--text-muted);
+  font-weight: 500;
+}
+
+.mw-atlas-now line {
+  stroke: color-mix(in srgb, var(--text-accent) 42%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.mw-atlas-now polygon {
+  fill: var(--text-accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wb-pulse-beacon 2.8s var(--wb-ease-in-out) infinite;
+}
+
+.mw-atlas-connector {
+  fill: none;
+  stroke: var(--atlas-rail-active);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    stroke var(--wb-dur-fast) var(--wb-ease-out-expo),
+    stroke-width var(--wb-dur-fast) var(--wb-ease-out-expo);
+}
+
+.mw-atlas-connector.is-main {
+  stroke-width: 1.75;
+}
+
+.mw-atlas-connector.is-active {
+  stroke: var(--text-accent);
+  stroke-width: 2;
+}
+
+.mw-atlas-junction {
+  fill: var(--atlas-bg);
+  stroke: var(--atlas-rail-active);
+  stroke-width: 1.5;
+  transition:
+    stroke var(--wb-dur-fast) var(--wb-ease),
+    fill var(--wb-dur-fast) var(--wb-ease);
+}
+
+.mw-atlas-junction.is-active {
+  fill: var(--text-accent);
+  stroke: var(--text-accent);
+}
+
+.mw-atlas-drop-path {
+  fill: none;
+  stroke: var(--text-accent);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+  animation: mwAtlasDashFlow 0.7s linear infinite;
+}
+
+@keyframes mwAtlasDashFlow {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+.mw-atlas-drop-guide {
+  stroke: color-mix(in srgb, var(--text-accent) 65%, transparent);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+}
+
+.mw-atlas-drop-dot {
+  fill: var(--text-accent);
+}
+
+/* --------------------------------------------------------------------------
+   Empty Ghost Slots (Visual Drop Affordance)
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-empty-slots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.mw-atlas-ghost-slot {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px dashed color-mix(in srgb, var(--text-faint) 30%, transparent);
+  border-radius: var(--radius-l);
+  background: color-mix(in srgb, var(--atlas-surface) 44%, transparent);
+  opacity: 0.72;
+}
+
+.mw-atlas-ghost-time {
+  padding: 6px 9px 0;
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.mw-atlas-ghost-bar {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  border-top: var(--border-width) dashed color-mix(in srgb, var(--text-faint) 24%, transparent);
+}
+
+/* --------------------------------------------------------------------------
+   Fate's Atlas Event Node Cards
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-node,
+.mw-atlas-drop-preview,
+.mw-drag-ghost {
+  --node-accent: var(--atlas-tone-manual);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-l);
+  border: 1px solid var(--atlas-border-strong);
+  background: var(--atlas-surface);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.is-tone-manual {
+  --node-accent: var(--atlas-tone-manual);
+}
+.is-tone-subject {
+  --node-accent: var(--atlas-tone-subject);
+}
+.is-tone-english {
+  --node-accent: var(--atlas-tone-english);
+}
+.is-tone-skill {
+  --node-accent: var(--atlas-tone-skill);
+}
+
+.mw-atlas-node {
+  z-index: 2;
+  cursor: grab;
+  transition:
+    border-color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    box-shadow var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy),
+    opacity var(--wb-dur-fast) var(--wb-ease-out-expo);
+}
+
+.mw-atlas-node::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--node-accent) 0%,
+    color-mix(in srgb, var(--node-accent) 28%, transparent) 62%,
+    transparent 100%
+  );
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.mw-atlas-node:hover {
+  border-color: color-mix(in srgb, var(--node-accent) 68%, var(--atlas-border-strong));
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--text-normal) 7%, transparent);
+  z-index: 3;
+}
+
+.mw-atlas-node:active:not(.is-dragging) {
+  transform: translate3d(0, 0, 0) scale(0.985);
+  transition-duration: var(--wb-dur-press);
+}
+
+.mw-atlas-node.is-focused {
+  border-color: var(--text-accent);
+  animation: wb-focus-halo 900ms var(--wb-ease-out-expo) both;
+  z-index: 4;
+}
+
+.mw-atlas-node.is-dragging {
+  opacity: 0.25;
+  cursor: grabbing;
+}
+
+.mw-atlas-node.is-branch-parent-target {
+  border-color: var(--text-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-accent) 45%, transparent);
+}
+
+.mw-atlas-node.is-done {
+  border-color: var(--atlas-border);
+}
+
+.mw-atlas-node.is-done::before {
+  opacity: 0.36;
+}
+
+.mw-atlas-node.is-done .mw-atlas-node-body {
+  background: var(--atlas-surface);
+}
+
+.mw-atlas-node.is-done .mw-atlas-node-time,
+.mw-atlas-node.is-done .mw-atlas-node-badge {
+  color: var(--text-faint);
+}
+
+.mw-atlas-node.is-done .mw-atlas-node-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.mw-atlas-node-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 8px 5px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--node-accent) 6.5%, var(--atlas-surface)) 0%,
+    var(--atlas-surface) 100%
+  );
+  min-height: 0;
+}
+
+.mw-atlas-node-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mw-atlas-node-time {
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mw-atlas-node-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--wb-dur-fast) var(--wb-ease);
+}
+
+.mw-atlas-node:hover .mw-atlas-node-actions,
+.mw-atlas-node:focus-within .mw-atlas-node-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .mw-atlas-node-actions {
+    opacity: 1;
+  }
+}
+
+.mw-atlas-node-btn {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  border-radius: var(--radius-m);
+  color: var(--text-muted);
+}
+
+.mw-atlas-node-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.mw-atlas-node-btn.is-remove:hover {
+  color: var(--text-error);
+}
+
+.mw-atlas-node-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 14px;
+}
+
+.mw-atlas-node-badge {
+  font-size: 11px;
+  line-height: 1.1;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.mw-atlas-node-meter {
+  flex: 1;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.mw-atlas-node-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--node-accent);
+  border-radius: 999px;
+}
+
+.mw-atlas-node-ribbon {
+  height: 26px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px 0 7px;
+  background: var(--atlas-ribbon-bg);
+  border-top: var(--border-width) solid var(--atlas-border);
+}
+
+.mw-atlas-diamond-btn,
+.mw-atlas-diamond-slot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-s);
+  color: var(--text-on-accent);
+  transition:
+    background-color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy);
+}
+
+.mw-atlas-diamond-btn:hover {
+  background: color-mix(in srgb, var(--node-accent) 16%, transparent);
+  transform: scale(1.1);
+}
+
+.mw-atlas-diamond-btn:active {
+  transform: scale(0.88);
+  transition-duration: var(--wb-dur-press);
+}
+
+.mw-atlas-diamond-btn.is-checked {
+  background: var(--node-accent);
+  color: var(--text-on-accent);
+  animation: wb-check-bounce var(--wb-dur-open) var(--wb-spring-bouncy) both;
+}
+
+.mw-atlas-diamond {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  background: var(--node-accent);
+  transform: rotate(45deg);
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.mw-atlas-diamond.is-hollow {
+  background: transparent;
+  border: 1.25px solid color-mix(in srgb, var(--text-faint) 52%, transparent);
+}
+
+.mw-atlas-node-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Live Drop Preview Card */
+.mw-atlas-drop-preview {
+  z-index: 4;
+  border-style: dashed;
+  border-color: var(--text-accent);
+  background: color-mix(in srgb, var(--text-accent) 10%, var(--atlas-surface));
+  pointer-events: none;
+  opacity: 0.92;
+  animation: wb-popover-pop var(--wb-dur-snap) var(--wb-spring-bouncy) both;
+}
+
+/* Floating Drag Ghost following cursor (physics tilt + pickup scale driven via rAF) */
+.mw-drag-ghost {
+  position: fixed;
+  z-index: 90;
+  width: 188px;
+  height: 76px;
+  pointer-events: none;
+  border-color: var(--node-accent);
+  box-shadow: var(--mw-shell-shadow);
+  will-change: transform, opacity;
+  transition:
+    opacity var(--wb-dur-fast) var(--wb-ease-out-expo),
+    border-color var(--wb-dur-fast) var(--wb-ease-out-expo);
+}
+
+.mw-drag-ghost.is-removing {
+  opacity: 0.62;
+  border-style: dashed;
+  border-color: var(--text-error);
+}
+
+/* --------------------------------------------------------------------------
+   Bottom Zoom Control Pill
+   -------------------------------------------------------------------------- */
+
+.mw-atlas-zoom {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: var(--border-width) solid var(--atlas-border-strong);
+  background: color-mix(in srgb, var(--background-primary) 86%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.mw-atlas-zoom-btn {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  border-radius: 999px;
+  border: var(--border-width) solid var(--atlas-border);
+  color: var(--text-muted);
+  transition:
+    color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    border-color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy);
+}
+
+.mw-atlas-zoom-btn:hover:enabled {
+  color: var(--text-normal);
+  border-color: var(--atlas-border-strong);
+}
+
+.mw-atlas-zoom-btn:active:enabled {
+  transform: scale(0.86);
+  transition-duration: var(--wb-dur-press);
+}
+
+.mw-atlas-zoom-range {
+  width: 112px;
+  height: 3px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--atlas-rail);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.mw-atlas-zoom-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--background-primary);
+  border: 2px solid var(--text-accent);
+  cursor: pointer;
+}
+
+.mw-atlas-zoom-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--background-primary);
+  border: 2px solid var(--text-accent);
+  cursor: pointer;
+}
+
+@container home (max-width: 860px) {
+  .mw-atlas-spacer {
+    padding-top: 4px;
+    padding-bottom: 38px;
+  }
+  .mw-atlas-zoom {
+    left: 50%;
+    right: auto;
+    bottom: 6px;
+    transform: translateX(-50%);
+    height: 24px;
+    padding: 0 8px;
+  }
+  .mw-atlas-zoom-range {
+    width: 86px;
+  }
+}
+
+@container home (max-width: 520px) {
+  .mw-atlas-periods {
+    min-width: 144px;
+  }
+  .mw-atlas-period-btn {
+    padding: 0 4px;
+    font-size: 12px;
+  }
+}
+
+@container home (max-width: 380px) {
+  .mw-atlas-step {
+    display: none;
+  }
+  .mw-atlas-periods {
+    min-width: 128px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mw-atlas * {
+    transition-duration: 0.01ms !important;
+  }
+}

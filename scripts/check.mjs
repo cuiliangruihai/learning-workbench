@@ -1,6 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 async function sourceFiles(directory) {
   const sources = [];
@@ -15,6 +19,28 @@ async function sourceFiles(directory) {
 const sources = ['eslint.config.mjs', 'playwright.config.mjs'];
 for (const directory of ['server', 'scripts', 'e2e'])
   sources.push(...(await sourceFiles(directory)));
-for (const file of sources)
-  execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
-console.log(`JavaScript 语法检查通过：${sources.length} 个文件。`);
+
+const queue = sources.slice();
+const failures = [];
+const concurrency = Math.min(8, Math.max(1, availableParallelism()));
+
+async function worker() {
+  while (queue.length) {
+    const file = queue.shift();
+    try {
+      await execFileAsync(process.execPath, ['--check', file]);
+    } catch (error) {
+      failures.push({ file, message: error.stderr || error.message });
+    }
+  }
+}
+
+await Promise.all(Array.from({ length: concurrency }, worker));
+if (failures.length) {
+  for (const { file, message } of failures) {
+    console.error(`语法检查失败：${file}\n${message}`);
+  }
+  process.exitCode = 1;
+} else {
+  console.log(`JavaScript 语法检查通过：${sources.length} 个文件。`);
+}

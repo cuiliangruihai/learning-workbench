@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
+import { useSlidingIndicator } from "@/design-system";
 import type { MistakeCauseItem, StudySubjectTab } from "./types";
 
 export interface MistakeBreakdownCardProps {
@@ -16,6 +17,10 @@ export const MistakeBreakdownCard: React.FC<MistakeBreakdownCardProps> = ({
   onOpenEnglish,
 }) => {
   const [tab, setTab] = useState<StudySubjectTab>("english");
+  const segRef = useRef<HTMLDivElement | null>(null);
+  const segGlider = useSlidingIndicator(segRef, tab, {
+    selector: ".mw-ins-seg-btn.is-active",
+  });
   const items = tab === "english" ? englishCauses : cardByDeck;
   const maxShare = Math.max(1, ...items.map((i) => i.sharePercent));
   const totalCount = items.reduce((s, i) => s + i.count, 0);
@@ -30,13 +35,23 @@ export const MistakeBreakdownCard: React.FC<MistakeBreakdownCardProps> = ({
         <div className="mw-ins-card-title-wrap">
           <h2>错因分布</h2>
           <span className="mw-ins-card-sub">
-            {tab === "english"
-              ? `累计英语错题 ${totalCount} 次，看错在哪种环节`
-              : `累计知识卡遗忘 ${totalCount} 次，看哪科最易忘`}
+            {tab === "english" ? `英语错题 ${totalCount} 次` : `知识卡遗忘 ${totalCount} 次`}
           </span>
         </div>
 
-        <div className="mw-ins-segmented" role="tablist" aria-label="错因来源切换">
+        <div
+          ref={segRef}
+          className={`mw-ins-segmented wb-sliding-track ${segGlider.visible ? "has-glider" : ""}`}
+          role="tablist"
+          aria-label="错因来源切换"
+        >
+          {segGlider.visible && (
+            <span
+              className={`mw-ins-seg-glider wb-sliding-pill ${segGlider.animated ? "is-animated" : ""}`}
+              style={segGlider.style}
+              aria-hidden="true"
+            />
+          )}
           <button
             type="button"
             role="tab"
@@ -58,11 +73,12 @@ export const MistakeBreakdownCard: React.FC<MistakeBreakdownCardProps> = ({
         </div>
       </header>
 
-      <div className="mw-ins-cause-list">
+      <div key={tab} className="mw-ins-cause-list">
         {items.map((item, idx) => (
           <button
             key={item.id}
             type="button"
+            style={{ "--row-i": idx } as React.CSSProperties}
             className="mw-ins-cause-row"
             onClick={() => {
               if (item.targetDeckPath) onOpenDeckReview(item.targetDeckPath);

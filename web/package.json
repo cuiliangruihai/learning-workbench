@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --strictPort",
-    "build": "tsc --noEmit && vite build",
+    "build": "node --run typecheck && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
@@ -23,8 +23,10 @@
     "@lezer/highlight": "^1.2.1",
     "@lezer/markdown": "^1.4.2",
     "@tauri-apps/api": "^2.2.0",
+    "@workbench/ink-kit": "*",
     "katex": "^0.16.21",
     "lucide-react": "^0.469.0",
+    "marked": "^15.0.12",
     "posthog-js": "^1.467.13",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

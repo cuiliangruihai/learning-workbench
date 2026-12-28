@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { WebFsAdapter } from "@/contracts/ipc";
+import { MemoryBackendAdapter, WebFsAdapter } from "@/contracts/ipc";
 
 async function openTestVault() {
   const source = { size: 11, lastModified: 101, text: async () => "Hello world" };
@@ -148,4 +148,102 @@ it("discards a slow index when another vault has already been selected", async (
   finish();
   await expect(slow).rejects.toMatchObject({ name: "AbortError" });
   expect((await vault.listNotes()).map((note) => note.path)).toEqual(["note.md"]);
+});
+
+it("counts direct entries including assets and empty folders without counting deeper files", async () => {
+  const image = { kind: "file" };
+  function folder(entries: Record<string, unknown>) {
+    return {
+      kind: "directory",
+      async *entries() {
+        yield* Object.entries(entries);
+      },
+    };
+  }
+  vi.stubGlobal("showDirectoryPicker", async () =>
+    folder({
+      notes: folder({
+        "image.png": image,
+        nested: folder({ "more.png": image, "extra.png": image }),
+      }),
+      notes2: folder({}),
+      "photo.jpg": image,
+    }),
+  );
+  const vault = new WebFsAdapter();
+  await vault.openVault();
+  expect(await vault.listFolder("")).toMatchObject([
+    { name: "notes", childCount: 2 },
+    { name: "notes2", childCount: 0 },
+    { name: "photo.jpg", childCount: null },
+  ]);
+  expect(await vault.listFolder("notes/")).toMatchObject([
+    { name: "image.png", childCount: null },
+    { name: "nested", childCount: 2 },
+  ]);
+});
+
+it("keeps recursive note counts in the memory vault after a move", async () => {
+  const vault = new MemoryBackendAdapter({
+    "a/nested/one.md": "",
+    "a/two.md": "",
+    "ab/three.md": "",
+  });
+  expect(await vault.listFolder("")).toMatchObject([
+    { name: "a", childCount: 2 },
+    { name: "ab", childCount: 1 },
+  ]);
+  await vault.movePath("a/two.md", "ab");
+  expect(await vault.listFolder("")).toMatchObject([
+    { name: "a", childCount: 1 },
+    { name: "ab", childCount: 2 },
+  ]);
+});
+
+it("ranks before limiting and keeps original casing in excerpts and matched properties", async () => {
+  const vault = new MemoryBackendAdapter({
+    "notes/other.md": "---\nTopic: Example\n---\nneedle",
+    "notes/Needle.md": "---\nTopic: Example\n---\nfirst   NEEDLE\nlast",
+    "elsewhere/Needle.md": "---\nTopic: Example\n---\nneedle",
+    "notes/nested/Needle.md": "needle",
+  });
+  const query = { text: "Needle", properties: ["topic"], folderScope: "NOTES", limit: 1 };
+  expect(await vault.searchVault(query)).toMatchObject([
+    {
+      path: "notes/Needle.md",
+      score: 160,
+      snippet: "--- Topic: Example --- first NEEDLE last",
+      matchedProperties: ["Topic"],
+    },
+  ]);
+  await vault.writeNote("notes/Needle.md", "new body");
+  expect(await vault.searchVault(query)).toMatchObject([{ path: "notes/other.md", score: 15 }]);
+  expect(await vault.searchVault({ text: "", sortBy: "name", limit: 1 })).toMatchObject([
+    {
+      path: "notes/Needle.md",
+      snippet: "new body",
+      matchedProperties: [],
+      score: 1,
+    },
+  ]);
+});
+
+it("searches the latest file contents after a disk read or switching vaults", async () => {
+  const { vault, source } = await openTestVault();
+  expect(await vault.searchVault({ text: "HELLO" })).toMatchObject([{ snippet: "Hello world" }]);
+  source.text = async () => "New CONTENT";
+  await vault.readNote("note.md");
+  expect(await vault.searchVault({ text: "hello" })).toEqual([]);
+  expect(await vault.searchVault({ text: "content" })).toMatchObject([{ snippet: "New CONTENT" }]);
+
+  vi.stubGlobal("showDirectoryPicker", async () => ({
+    name: "another",
+    async *entries() {
+      const next = { ...source, text: async () => "Other text" };
+      yield ["note.md", { kind: "file", getFile: async () => next }];
+    },
+  }));
+  await vault.openVault();
+  expect(await vault.searchVault({ text: "content" })).toEqual([]);
+  expect(await vault.searchVault({ text: "OTHER" })).toMatchObject([{ snippet: "Other text" }]);
 });

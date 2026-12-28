@@ -2,6 +2,8 @@
 
 状态：已接受
 
+下文记录合并 MyWorld 时的实现。[ADR-0003](0003-merge-practice-workbench.md) 将统一练习进度改由工作台服务持久化。[ADR-0006](0006-native-english-practice-and-tablet-spelling.md) 允许内置英语练习向英语项目提交答案，数学和计算机项目仍只提供入口。
+
 ## 决策
 
 以 learning-workbench 为主仓库，保留本机服务、连接设置与三个项目的身份检查。引入 MyWorld 的 React 前端、Tauri 桌面壳、笔记索引和卡片复习模块。首页、项目状态、英语练习和笔记抽屉使用同一个应用状态。

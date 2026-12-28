@@ -1,4 +1,18 @@
 import "./tokens.css";
+import "./motion.css";
+
+export {
+  SPRING_CURVES,
+  createDragTiltController,
+  prefersReducedMotion,
+  useFlipGroup,
+  useSlidingIndicator,
+  type DragTiltController,
+  type DragTiltState,
+  type FlipGroupOptions,
+  type SlidingIndicatorOptions,
+  type SlidingIndicatorResult,
+} from "./motion";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";

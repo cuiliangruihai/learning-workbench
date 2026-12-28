@@ -715,7 +715,7 @@ function flushBlock(block: readonly ClassifiedBodyLine[], out: CardLineRange[]):
  * Requires `#flashcards` (or `#flashcards/...`) in YAML frontmatter or note body.
  */
 export function findCardRanges(text: string): CardLineRange[] {
-  if (!text) return [];
+  if (!/flashcards/i.test(text)) return [];
   const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const lines = clean.split(/\r?\n/);
 

@@ -2,6 +2,14 @@ import { expect } from '@playwright/test';
 import { platform } from 'node:process';
 import { test } from './fixtures.mjs';
 
+function hasEnglishStyles(page) {
+  return page.evaluate(() =>
+    [...globalThis.document.styleSheets].some((sheet) =>
+      [...sheet.cssRules].some((rule) => rule.selectorText === '.eng-shell'),
+    ),
+  );
+}
+
 test('从首页保存连接后显示真实任务，刷新后仍能打开已核对的英语项目', async ({
   page,
   connectEnglish,
@@ -11,10 +19,12 @@ test('从首页保存连接后显示真实任务，刷新后仍能打开已核�
     page.getByRole('progressbar', { name: '今日计划完成度' }),
   ).toHaveAttribute('value', '3');
   await page.reload();
+  expect(await hasEnglishStyles(page)).toBe(false);
   await page.getByRole('button', { name: '继续今日练习' }).click();
   await expect(
-    page.frameLocator('iframe').getByRole('heading', { name: '今日练习' }),
+    page.getByRole('heading', { name: '按技能练一练' }),
   ).toBeVisible();
+  expect(await hasEnglishStyles(page)).toBe(true);
 });
 
 test('英语计划完成后刷新显示满进度，仍能查看今日成果', async ({
@@ -30,7 +40,7 @@ test('英语计划完成后刷新显示满进度，仍能查看今日成果', as
   await expect(page.getByText('0 项待练', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '查看今日成果' }).click();
   await expect(
-    page.frameLocator('iframe').getByRole('heading', { name: '今日练习' }),
+    page.getByRole('heading', { name: '按技能练一练' }),
   ).toBeVisible();
 });
 
@@ -145,7 +155,7 @@ test('首页按需加载编辑器，打开笔记后才请求编辑器和公式�
   });
   await connectEnglish();
   expect(scripts.join('\n')).not.toMatch(
-    /\/(NoteEditor|codemirror-core|markdownSyntax|FlashcardReviewView|InsightsView|module\.no-external)-/,
+    /\/(NoteEditor|codemirror-core|markdownSyntax|katex\.min|EnglishWorkspaceView|PracticeView|InsightsView|module\.no-external)-/,
   );
   await page.getByTestId('open-md-editor-icon').click();
   await expect(
@@ -153,7 +163,7 @@ test('首页按需加载编辑器，打开笔记后才请求编辑器和公式�
   ).toBeVisible();
   expect(scripts).toContainEqual(expect.stringMatching(/\/NoteEditor-/));
   expect(scripts).toContainEqual(expect.stringMatching(/\/codemirror-core-/));
-  expect(scripts).toContainEqual(expect.stringMatching(/\/markdownSyntax-/));
+  expect(scripts).toContainEqual(expect.stringMatching(/\/katex\.min-/));
 });
 
 test('编辑器资源加载失败时仍可使用首页和源码编辑', async ({
@@ -168,4 +178,98 @@ test('编辑器资源加载失败时仍可使用首页和源码编辑', async ({
   await expect(page.getByTestId('home-view')).toBeVisible();
   await drawer.getByRole('button', { name: '源码' }).click();
   await expect(drawer.getByTestId('source-editor')).toBeEditable();
+});
+
+test('窄屏可读到学科名，并能进入对应学科题组与策略入口', async ({
+  page,
+  connectEnglish,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await connectEnglish();
+  const practice = page.getByRole('region', { name: '统一练习' });
+  const subject = practice.getByText('数学', { exact: true });
+  await expect(subject).toBeInViewport();
+  expect(await subject.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await subject.click();
+
+  const dashboard = page.getByTestId('practice-dashboard');
+  const nav = dashboard.getByRole('navigation', { name: '练习器导航' });
+  await expect(nav).toBeVisible();
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(
+      await nav.evaluate((el) => {
+        const buttons = [...el.querySelectorAll('button')];
+        return buttons.every(
+          (btn) =>
+            btn.offsetTop === buttons[0].offsetTop &&
+            btn.offsetHeight <
+              2 * parseFloat(globalThis.getComputedStyle(btn).lineHeight),
+        );
+      }),
+    ).toBe(true);
+    expect(
+      await dashboard.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await expect(nav).toBeInViewport();
+  }
+
+  await expect(dashboard.getByRole('region', { name: '自由组题' })).toHaveCount(
+    0,
+  );
+  await expect(
+    dashboard.getByRole('heading', { name: '按题组练习' }),
+  ).toHaveCount(0);
+  await expect(
+    dashboard.getByRole('region', { name: '当前范围复习' }),
+  ).toHaveCount(0);
+  await expect(dashboard.getByTestId('practice-strategies')).toHaveCount(0);
+});
+
+test('可将待办拖入时间轴主轴并挂接支线，刷新后保留排程', async ({
+  page,
+  connectEnglish,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await connectEnglish();
+
+  const input = page.getByLabel('添加今日待办');
+  await input.fill('推导特征分解');
+  await input.press('Enter');
+
+  const viewport = page.getByTestId('timeline-viewport');
+  await viewport.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
+  const worldBox = await page.locator('.mw-atlas-world').boundingBox();
+  const dragTo = async (locator, worldX, worldY) => {
+    const box = await locator.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(worldBox.x + worldX, worldBox.y + worldY, {
+      steps: 10,
+    });
+    await page.mouse.up();
+  };
+
+  await dragTo(
+    page.locator('.mw-todo-row', { hasText: '推导特征分解' }),
+    320,
+    92,
+  );
+  await expect(page.getByTestId('timeline-scheduled-count')).toHaveText('1');
+
+  await dragTo(page.locator('.mw-todo-row', { hasText: '数学' }), 380, 198);
+  await expect(page.getByTestId('timeline-scheduled-count')).toHaveText('2');
+  await expect(page.getByTestId('timeline-node-subject:mock:数学')).toHaveClass(
+    /is-branch/,
+  );
+
+  await page.reload();
+  await expect(page.getByTestId('timeline-scheduled-count')).toHaveText('2');
+  await expect(
+    page.getByTestId('timeline-node-subject:mock:数学'),
+  ).toBeVisible();
 });

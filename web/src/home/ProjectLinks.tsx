@@ -8,19 +8,12 @@ import {
   Settings2,
 } from "lucide-react";
 import { classifyErrorKind, smallCountBucket, trackEvent } from "@/analytics";
-import {
-  projectIds,
-  projectNames,
-  request,
-  serviceOrigin,
-  type Connections,
-  type Projects,
-} from "./projects";
+import { serviceOrigin } from "@/contracts/serviceOrigin";
+import { projectIds, projectNames, request, type Connections, type Projects } from "./projects";
 import "./projects.css";
 
 const icons = { english: BookOpenCheck, math: Calculator, computer: Monitor };
 const labels = {
-  available: "运行中",
   offline: "未连接",
   unconfigured: "待配置",
   mismatch: "地址不匹配",
@@ -155,11 +148,9 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
     }
   }
   return (
-    <section className="mw-todo-section" aria-label="学习项目">
+    <section className="mw-projects" aria-label="学习项目">
       <div className="mw-todo-section-head">
-        <div className="mw-todo-section-title">
-          <h2>学习项目</h2>
-        </div>
+        <h2>学习项目</h2>
         <div className="mw-section-actions">
           <button
             type="button"
@@ -196,7 +187,7 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
           )}
         </div>
       </div>
-      <div className="mw-home-panel mw-project-links">
+      <div className="mw-project-links">
         {projectIds.map((id) => {
           const project = states[id];
           const status = project?.availability.status;
@@ -226,7 +217,7 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
               <Icon size={17} aria-hidden="true" />
               <span>
                 <strong>{projectNames[id]}</strong>
-                <small>{status ? labels[status] : "检查中"}</small>
+                {!available && <small>{status ? labels[status] : "检查中"}</small>}
               </span>
               {available && <ArrowUpRight size={14} aria-hidden="true" />}
             </a>
@@ -244,7 +235,7 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
         if (!availability || !["offline", "mismatch"].includes(availability.status)) return null;
         return (
           <small key={id}>
-            {projectNames[id]} · {availability.message}
+            {projectNames[id]}，{availability.message}
           </small>
         );
       })}
@@ -257,7 +248,6 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
       >
         <form onSubmit={save}>
           <h2 id="connection-heading">连接设置</h2>
-          <p>填写各项目当前的本机网址。更换网址可能看不到原来的浏览器草稿和设置。</p>
           {draft
             ? projectIds.map((id) => (
                 <div key={id}>

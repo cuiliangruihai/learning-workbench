@@ -1,8 +1,82 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "@/App";
 import { MemoryBackendAdapter } from "@/contracts/ipc";
 import type { Project, ProjectId } from "@/home/projects";
+
+function makeMockPracticePayload(source: "mock" | "vault" = "mock") {
+  return {
+    source,
+    questions: [
+      {
+        id: "q_calc_demo",
+        sourcePath: "check/微积分.md",
+        sourceTitle: "微积分",
+        subject: "微积分",
+        deck: "二重积分",
+        kind: "qa",
+        payload: { compact: true },
+        stem: "二重积分何时把积分区域一分为二？",
+        correctAnswer: "上边界分段切换时",
+        hints: [],
+        knowledgeLinks: ["格林公式"],
+        defaultInFsrs: true,
+        lineNo: 5,
+      },
+    ],
+    subjects: [
+      {
+        subject: "微积分",
+        total: 10,
+        attempted: 4,
+        mistakes: 1,
+        dueFsrs: 5,
+        newFsrs: 2,
+        decks: [
+          {
+            subject: "微积分",
+            deck: "二重积分",
+            sourcePath: "check/微积分.md",
+            sourceTitle: "微积分",
+            total: 10,
+            byKind: { qa: 10 },
+            attempted: 4,
+            mistakes: 1,
+            dueFsrs: 5,
+            newFsrs: 2,
+          },
+        ],
+      },
+      {
+        subject: "考研 408",
+        total: 12,
+        attempted: 3,
+        mistakes: 2,
+        dueFsrs: 10,
+        newFsrs: 1,
+        decks: [],
+      },
+    ],
+    state: {
+      version: 1,
+      updatedAt: "2026-04-01T00:00:00.000Z",
+      progress: {},
+      settings: {
+        autoEnqueueMistakes: true,
+        ratingMode: "two",
+        showSourceBadge: true,
+      },
+      sessions: [],
+    },
+    server: {
+      vaultDir: "/vault",
+      host: "127.0.0.1",
+      port: 5188,
+      lanUrls: [],
+      statePath: "/vault/.myworld/practice-state.json",
+    },
+  };
+}
 
 function mockProjects({
   status = "available",
@@ -15,7 +89,46 @@ function mockProjects({
 } = {}) {
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (path: string) => {
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.includes("/api/practice/bootstrap")) {
+        const source = path.includes("source=vault") ? "vault" : "mock";
+        const payload = makeMockPracticePayload(source);
+        if (path.includes("summary=1")) {
+          return Response.json({
+            source,
+            subjects: payload.subjects.map(({ decks, ...counts }) => ({
+              ...counts,
+              deckCount: decks.length,
+            })),
+          });
+        }
+        return Response.json(payload);
+      }
+      if (path.includes("/api/practice/mock/reset")) {
+        return Response.json(makeMockPracticePayload("mock"));
+      }
+      if (path.includes("/api/practice/ink/draft") || path.includes("/api/practice/ink/snapshot")) {
+        return Response.json({ document: null });
+      }
+      if (path.includes("/api/practice/roadmaps")) {
+        const source = path.includes("source=vault") ? "vault" : "mock";
+        return Response.json({ source, roadmaps: [] });
+      }
+      if (path.includes("/api/practice/")) {
+        return Response.json({ ok: true, progress: { attempts: [] }, subjects: [] });
+      }
+      if (path.includes("/api/english/today")) {
+        if (!live) {
+          return Response.json({ error: "请检查英语 API。" }, { status: 503 });
+        }
+        return Response.json({
+          review_count: 225,
+          weak_skill: "speaking",
+          skill_counts: { reading: 179, listening: 28, spelling: 9, speaking: 9 },
+          tasks: [],
+        });
+      }
       const id = path.split("/").pop();
       if (failed && failed === id) throw new Error("offline");
       return Response.json({
@@ -48,7 +161,10 @@ function mockProjects({
     }),
   );
 }
-beforeEach(() => mockProjects());
+beforeEach(() => {
+  window.localStorage.clear();
+  mockProjects();
+});
 
 const SAMPLE_NOTE_A = `---
 tags:
@@ -135,7 +251,7 @@ describe("学习工作台", () => {
 
     // Full-text search
     fireEvent.click(screen.getByRole("button", { name: "搜索" }));
-    const searchInput = screen.getByPlaceholderText("全文搜索标题、正文、标签…");
+    const searchInput = screen.getByPlaceholderText("搜索…");
     fireEvent.change(searchInput, { target: { value: "正交投影" } });
     await waitFor(() => {
       expect(screen.getAllByText("空间直线在平面上的正交投影").length).toBeGreaterThanOrEqual(1);
@@ -215,7 +331,7 @@ describe("学习工作台", () => {
     expect(await screen.findByRole("tab", { name: /未命名 1$/ })).toBeInTheDocument();
   });
 
-  it("opens knowledge cards review view and card preview pane", async () => {
+  it("opens unified practice view and hides editor card preview tab", async () => {
     const backend = new MemoryBackendAdapter({
       "check/微积分卡.md":
         "#flashcards/微积分\n\n为什么积分区域要一分为二？::因为上边界分段切换。\n",
@@ -224,40 +340,35 @@ describe("学习工作台", () => {
     render(<App backend={backend} initialNotePath="check/微积分卡.md" />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "卡片" })).toBeInTheDocument();
+      expect(screen.getByTestId("nav-practice")).toBeInTheDocument();
     });
 
-    // Right sidebar Card Preview tab
-    fireEvent.click(screen.getByRole("button", { name: "卡片预览" }));
-    await waitFor(() => {
-      expect(screen.getAllByText(/为什么积分区域要一分为二/).length).toBeGreaterThanOrEqual(2);
-      expect(document.querySelector(".mw-card-preview-deck-pill")).toHaveTextContent(
-        "#flashcards/微积分",
-      );
-    });
+    // Note editor stays focused on notes & backlinks without the legacy card preview tab
+    expect(screen.queryByRole("button", { name: "卡片预览" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /反链/ })).toBeInTheDocument();
 
-    // Top bar full Flashcard Review view (hides MD sidebars and tabs cleanly)
-    fireEvent.click(screen.getByRole("button", { name: "卡片" }));
+    // Top-left rail opens full Unified Practice view cleanly
+    fireEvent.click(screen.getByTestId("nav-practice"));
     await waitFor(() => {
-      const names = [...document.querySelectorAll(".mw-deck-item-name")].map(
-        (el) => el.textContent,
-      );
-      expect(names).toContain("微积分");
+      expect(screen.getByTestId("practice-dashboard")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "题库刷题" })).toBeInTheDocument();
     });
-    expect(document.querySelector(".mw-card-preview-deck-pill")).toBeNull();
   });
 
-  it("首页同时展示卡组和英语任务，可以添加并勾选手动待办", async () => {
+  it("首页同时展示统一练习和英语任务，可以添加并勾选手动待办", async () => {
     render(<App />);
 
     await waitFor(() => {
       expect(screen.getByTestId("home-view")).toBeInTheDocument();
     });
     expect(screen.getByText("今日待办")).toBeInTheDocument();
-    expect(screen.getByText(/15 张待刷/)).toBeInTheDocument();
-    expect(screen.getByText("微积分")).toBeInTheDocument();
+    expect(screen.getByTestId("practice-todo-section")).toBeInTheDocument();
+    expect(await screen.findByText("微积分")).toBeInTheDocument();
+    expect(screen.queryByText(/张到期/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/道错题/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/个题组/)).not.toBeInTheDocument();
     expect(screen.getByTestId("english-todo-section")).toBeInTheDocument();
-    expect(await screen.findByText("今日英语待刷")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "英语单词" })).toBeInTheDocument();
     expect(screen.getByText("阅读")).toBeInTheDocument();
 
     // Add a manual todo via input + submit
@@ -270,29 +381,98 @@ describe("学习工作台", () => {
     const todoCheckbox = screen.getByRole("checkbox", {
       name: "切换待办「背完 20 个阅读高频词」状态",
     });
-    expect(todoCheckbox).toHaveAttribute("aria-checked", "false");
+    expect(todoCheckbox).not.toBeChecked();
     fireEvent.click(todoCheckbox);
-    expect(todoCheckbox).toHaveAttribute("aria-checked", "true");
+    expect(todoCheckbox).toBeChecked();
   });
 
-  it("勾选卡组更新待刷数，从首页进入复习后可以返回", async () => {
+  it("勾选学科更新待刷数，从首页进入统一练习后可以返回", async () => {
     render(<App />);
+    const practiceRequests = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url]) => String(url))
+        .filter((url) => url.includes("/api/practice/bootstrap"));
     await screen.findByText("225 项待练");
-    const calcCheck = screen.getByRole("checkbox", { name: "标记卡组「微积分」已完成" });
+    const calcCheck = await screen.findByRole("checkbox", { name: "标记学科「微积分」已完成" });
+    expect(screen.getByText("微积分")).toBeInTheDocument();
+    expect(screen.queryByText(/个题组/)).not.toBeInTheDocument();
+    expect(practiceRequests()).toEqual(["/api/practice/bootstrap?source=mock&summary=1"]);
     fireEvent.click(calcCheck);
-    expect(screen.getByText(/10 张待刷/)).toBeInTheDocument();
+    expect(screen.getByText("考研 408")).toBeInTheDocument();
+    expect(screen.queryByText(/张到期/)).not.toBeInTheDocument();
 
-    // Launch live FlashcardReviewView from Home
-    fireEvent.click(screen.getByTestId("home-start-review"));
+    // Launch Unified PracticeView from Home
+    fireEvent.click(screen.getByTestId("home-start-practice"));
     await waitFor(() => {
-      const names = [...document.querySelectorAll(".mw-deck-item-name")].map(
-        (el) => el.textContent,
-      );
-      expect(names).toContain("微积分");
+      expect(screen.getByTestId("practice-dashboard")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "题库刷题" })).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "首页" }));
     expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+    expect(screen.getByLabelText("标记学科「微积分」已完成")).toBeChecked();
+    fireEvent.click(screen.getByTestId("home-start-practice"));
+    await screen.findByTestId("practice-dashboard");
+    expect(practiceRequests()).toEqual([
+      "/api/practice/bootstrap?source=mock&summary=1",
+      "/api/practice/bootstrap?source=mock",
+    ]);
+  });
+
+  it("今日进度只统计真实题库，切换题库后保留英语和手动待办的勾选", async () => {
+    render(<App />);
+    const progress = await screen.findByLabelText("今日完成进度");
+    fireEvent.click(await screen.findByLabelText("标记今日英语单词待刷已完成"));
+    const input = screen.getByLabelText("添加今日待办");
+    fireEvent.change(input, { target: { value: "复盘" } });
+    fireEvent.submit(input.closest("form")!);
+    fireEvent.click(screen.getByLabelText("切换待办「复盘」状态"));
+    const subject = "标记学科「微积分」已完成";
+    fireEvent.click(await screen.findByLabelText(subject));
+    expect(progress).toHaveTextContent("已完成 2 / 2");
+
+    fireEvent.click(screen.getByRole("button", { name: "模拟库，切到真实库" }));
+    expect(await screen.findByLabelText(subject)).not.toBeChecked();
+    expect(progress).toHaveTextContent("已完成 2 / 4");
+    fireEvent.click(screen.getByLabelText(subject));
+    expect(progress).toHaveTextContent("已完成 3 / 4");
+
+    fireEvent.click(screen.getByRole("button", { name: "真实库，切到模拟库" }));
+    expect(await screen.findByLabelText(subject)).not.toBeChecked();
+    expect(progress).toHaveTextContent("已完成 2 / 2");
+  });
+
+  it("切换题库后忽略迟到的模拟库响应，保留真实库的选择", async () => {
+    let finishMock!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finishMock = resolve;
+    });
+    const original = fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) =>
+      String(input).includes("/api/practice/bootstrap?source=mock") ? pending : original(input),
+    );
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "模拟库，切到真实库" }));
+    await screen.findByText("微积分");
+
+    await act(async () => finishMock(Response.json(makeMockPracticePayload("mock"))));
+    expect(localStorage.getItem("practice-workbench-source")).toBe("vault");
+    expect(screen.getByRole("button", { name: "真实库，切到模拟库" })).toBeInTheDocument();
+  });
+
+  it("切换失败时隐藏旧题库，重试读取所选题库并在成功后保存选择", async () => {
+    render(<App />);
+    await screen.findByText("微积分");
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("题库暂不可用"));
+    fireEvent.click(screen.getByRole("button", { name: "模拟库，切到真实库" }));
+    await screen.findByText(/题库暂不可用/);
+    expect(screen.queryByText("微积分")).not.toBeInTheDocument();
+    expect(localStorage.getItem("practice-workbench-source")).toBe("mock");
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByText("微积分");
+    expect(localStorage.getItem("practice-workbench-source")).toBe("vault");
   });
 
   it("从首页进入英语练习，可展开笔记抽屉并切换全屏", async () => {
@@ -331,7 +511,7 @@ describe("学习工作台", () => {
     });
   });
 
-  it("replaces demo cards with the selected folder without changing the English service", async () => {
+  it("opens local folder from note drawer without changing the English service", async () => {
     vi.stubGlobal("showDirectoryPicker", async () => ({
       name: "empty-notes",
       async *entries() {
@@ -340,9 +520,9 @@ describe("学习工作台", () => {
     }));
     render(<App />);
     expect(await screen.findByText("微积分")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "打开笔记目录" }));
+    fireEvent.click(screen.getByTestId("open-md-editor-icon"));
+    fireEvent.click(await screen.findByTestId("drawer-choose-vault"));
     expect(await screen.findByText("切换目录")).toBeInTheDocument();
-    expect(screen.queryByText("微积分")).not.toBeInTheDocument();
     expect(screen.getByText("225 项待练")).toBeInTheDocument();
   });
 
@@ -356,23 +536,26 @@ describe("学习工作台", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
-  it("keeps a live summary but disables the wrong project", async () => {
+  it("keeps a live summary, disables mismatched external link, and opens native English view without iframe", async () => {
     mockProjects({ status: "mismatch" });
     render(<App />);
     expect(await screen.findByText("225 项待练")).toBeInTheDocument();
-    expect(screen.getByTestId("home-start-english")).toBeDisabled();
+    expect(screen.getByTestId("home-start-english")).toBeEnabled();
     expect(screen.getByText("地址不匹配").closest("a")).not.toHaveAttribute("href");
     fireEvent.click(screen.getByRole("button", { name: "英语" }));
-    expect(screen.queryByTitle("词汇内化 · 英语学习工作台")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("eng-skill-hub")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /完整版/ })).not.toBeInTheDocument();
+    expect(document.querySelector("iframe")).toBeNull();
   });
-  it("opens a configured English site without inventing offline progress", async () => {
+  it("opens native English view offline state with external fallback when API is down", async () => {
     mockProjects({ live: false });
     render(<App />);
     expect(await screen.findByText("请检查英语 API。")).toBeInTheDocument();
-    expect(screen.queryByText("今日英语待刷")).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar", { name: "今日计划完成度" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("home-start-english"));
-    expect(screen.getByTitle("词汇内化 · 英语学习工作台")).toHaveAttribute(
-      "src",
+    expect(await screen.findByText("英语服务未连接")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /完整版/ })).toHaveAttribute(
+      "href",
       "http://localhost:6789/",
     );
   });
@@ -391,11 +574,16 @@ describe("学习工作台", () => {
     });
 
     expect(screen.getByRole("heading", { name: "学习概览" })).toBeInTheDocument();
+    expect(screen.getByTestId("insights-strategies")).toBeInTheDocument();
+    expect(screen.getByTestId("insights-strategy-fsrs")).toHaveTextContent("新卡 1");
+    expect(screen.getByTestId("insights-strategy-once")).toHaveTextContent("共 0 题");
     expect(screen.getByTestId("insights-cards-mastery")).toBeInTheDocument();
     expect(screen.getByTestId("insights-english-radar")).toBeInTheDocument();
     expect(screen.getByTestId("insights-forecast")).toBeInTheDocument();
     expect(screen.getByTestId("insights-mistake-causes")).toBeInTheDocument();
-    expect(screen.getByTestId("insights-mistakes-row")).toBeInTheDocument();
+    expect(screen.queryByTestId("insights-mistakes-row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "总忘的知识卡" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "总错的英语词" })).not.toBeInTheDocument();
 
     // Verify zero past-time vanity metrics (no heatmap, no streaks, no duration, no retention jargon)
     expect(screen.queryByText(/保持率/)).not.toBeInTheDocument();
@@ -411,27 +599,51 @@ describe("学习工作台", () => {
     expect(forecastEnglishTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText(/本周共到期/)).toBeInTheDocument();
 
-    // Switch Mistake Causes from 英语错因 -> 卡片学科
-    const cardCauseTab = screen.getByRole("tab", { name: "卡片学科" });
-    fireEvent.click(cardCauseTab);
-    expect(cardCauseTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText(/累计知识卡遗忘/)).toBeInTheDocument();
-
-    // Click a frequent mistake English word -> jumps to English view
-    fireEvent.click(screen.getByRole("button", { name: /ubiquitous/ }));
+    // Click an English mistake cause -> jumps to English view
+    fireEvent.click(screen.getByRole("button", { name: /词义记混/ }));
     await waitFor(() => {
       expect(screen.getByTestId("english-view")).toBeInTheDocument();
     });
 
-    // Return to Overview and click a forgotten card -> jumps to FlashcardReviewView
+    // Return to Overview, switch Mistake Causes -> 卡片学科, click deck -> jumps to PracticeView
     fireEvent.click(screen.getByTestId("nav-insights"));
     await waitFor(() => {
       expect(screen.getByTestId("insights-view")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /格林公式/ }));
+    const cardCauseTab = screen.getByRole("tab", { name: "卡片学科" });
+    fireEvent.click(cardCauseTab);
+    expect(cardCauseTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText(/知识卡遗忘/)).toBeInTheDocument();
+    fireEvent.click(
+      screen
+        .getByTestId("insights-mistake-causes")
+        .querySelector("button.mw-ins-cause-row") as HTMLButtonElement,
+    );
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "卡片" })).toHaveAttribute("aria-current", "page");
-      expect(screen.getByText(/二重积分什么时候必须把积分区域一分为二/)).toBeInTheDocument();
+      expect(screen.getByTestId("nav-practice")).toHaveAttribute("aria-current", "page");
+      expect(screen.getByTestId("practice-dashboard")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "题库刷题" })).toBeInTheDocument();
     });
+  });
+
+  it("launches a strategy session directly from Learning Overview", async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("home-view")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("nav-insights"));
+    await waitFor(() => {
+      expect(screen.getByTestId("insights-strategy-fsrs")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByTestId("insights-strategy-fsrs").querySelector("button") as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("nav-practice")).toHaveAttribute("aria-current", "page");
+      expect(screen.getByText("FSRS 复习")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/二重积分何时把积分区域一分为二/)).toBeInTheDocument();
   });
 });

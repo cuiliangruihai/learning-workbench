@@ -1,33 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { commitFixture, sandbox } from './fixtures/sandbox.mjs';
+import { stageWebCoverage } from './web-coverage.mjs';
 
-function sandbox(t) {
-  const cwd = mkdtempSync(join(tmpdir(), 'workbench-infra-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  // Git hooks export the parent repository's index and working directory.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
-  );
-  return {
-    git: (...args) => execFileSync('git', args, { cwd, env }),
-    write(path, content) {
-      writeFileSync(join(cwd, path), content);
-    },
-    mkdir(path) {
-      mkdirSync(join(cwd, path), { recursive: true });
-    },
-    run: (name, ...args) =>
-      spawnSync(
-        process.execPath,
-        [resolve('scripts/' + name + '.mjs'), ...args],
-        { cwd, env, encoding: 'utf8' },
-      ),
-  };
-}
+test('并发 Web 覆盖率各自收集，未完成的检查不覆盖上次报告', (t) => {
+  const { cwd, read } = sandbox(t);
+  const output = join(cwd, 'work/coverage/web');
+  const first = stageWebCoverage(output);
+  const second = stageWebCoverage(output);
+  function complete(run, name) {
+    writeFileSync(join(run.directory, 'lcov.info'), name);
+    writeFileSync(join(run.directory, 'coverage-summary.json'), name);
+    run.finish();
+  }
+  complete(second, 'second');
+  assert.equal(read('work/coverage/web/lcov.info'), 'second');
+  complete(first, 'first');
+  const interrupted = stageWebCoverage(output);
+  writeFileSync(join(interrupted.directory, 'lcov.info'), 'partial');
+  interrupted.finish();
+  assert.equal(read('work/coverage/web/lcov.info'), 'first');
+  assert.equal(read('work/coverage/web/coverage-summary.json'), 'first');
+  assert.deepEqual(readdirSync(join(cwd, 'work/coverage')), ['web']);
+});
 
 test('增量覆盖率只统计变更后的可执行行，包含未跟踪文件和删除块', (t) => {
   const { git, write, mkdir, run } = sandbox(t);
@@ -53,6 +51,61 @@ test('增量覆盖率只统计变更后的可执行行，包含未跟踪文件�
   assert.ok(result.stdout.includes('| Web | 50.00% (1/2) | 50.00% (1/2) |'));
   write('work/coverage/web/lcov.info', '');
   assert.equal(run('coverage-changed').status, 1);
+});
+
+test('服务端覆盖率分组设限，嵌套源码漏报或被高分掩盖时失败', (t) => {
+  const { write, mkdir, run } = sandbox(t);
+  mkdir('work/coverage');
+  mkdir('server/practice/adapters');
+  mkdir('server/testing');
+  write('server/index.mjs', '');
+  write('server/practice/adapters/index.mjs', '');
+  write('server/practice.test.mjs', '');
+  write('server/testing/http.mjs', '');
+  const record = (path, branches) =>
+    `SF:server/${path}.mjs\nLF:100\nLH:90\nBRF:100\nBRH:${branches}\nFNF:100\nFNH:85\nend_of_record\n`;
+  function verify(core, practice) {
+    write('work/coverage/server.info', record('index', core) + practice);
+    return run('verify-server-coverage');
+  }
+  const adapter = (hits) => record('practice/adapters/index', hits);
+  const pass = verify(90, adapter(75));
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.equal(verify(89, adapter(100)).status, 1);
+  assert.equal(verify(100, adapter(74)).status, 1);
+  assert.match(verify(100, '').stderr, /practice\/adapters\/index\.mjs/);
+  assert.equal(verify(100, adapter(101)).status, 1);
+  assert.equal(verify(100, adapter(100).replace('LH:90', '')).status, 1);
+});
+
+test('变异被识别后停止，未被识别时每个服务端测试文件恰好运行一次', (t) => {
+  const { cwd, mkdir, write, read } = sandbox(t);
+  const { commandRunner } = JSON.parse(readFileSync('stryker.config.json'));
+  const run = () =>
+    spawnSync(commandRunner.command, {
+      cwd,
+      shell: true,
+      encoding: 'utf8',
+      // Run a fresh Node test runner in the fixture.
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+    });
+  mkdir('server');
+  const files = ['projects', 'workbench', 'projects.extra', 'new'];
+  for (const file of files) {
+    write(
+      `server/${file}.test.mjs`,
+      `import { appendFileSync } from 'node:fs';
+       appendFileSync('ran', '${file}\\n');`,
+    );
+  }
+  const result = run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(read('ran').trim().split('\n').sort(), files.toSorted());
+
+  write('ran', '');
+  write('server/projects.test.mjs', 'throw new Error("detected");');
+  assert.equal(run().status, 1);
+  assert.equal(read('ran'), '');
 });
 
 test('总分合格仍逐模块检查，拒绝缺失、超时和低分结果', (t) => {
@@ -83,127 +136,81 @@ test('总分合格仍逐模块检查，拒绝缺失、超时和低分结果', (t
   );
 });
 
-function commitFixture(git) {
-  git(
-    '-c',
-    'user.name=Test',
-    '-c',
-    'user.email=test@example.invalid',
-    '-c',
-    'commit.gpgsign=false',
-    '-c',
-    'core.hooksPath=/dev/null',
-    'commit',
-    '-qm',
-    'fixture',
-  );
-}
-
-test('增量选择读取变异范围，包含未跟踪文件，遇到删除或未知基准回退', (t) => {
+test('CI 按提交范围合并检查，保留重命名前的路径和 npm 补丁的全部检查', (t) => {
   const { git, write, mkdir, run } = sandbox(t);
   git('init', '-q');
-  mkdir('server');
-  write('stryker.config.json', JSON.stringify({ mutate: ['server/new.mjs'] }));
-  write('server/existing.mjs', '');
-  git('add', '.');
-  commitFixture(git);
-  const plan = (...args) => {
-    const result = run('test-changed', '--dry-run', ...args);
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout
-      .split('\n')
-      .filter((line) => line.startsWith('npm run'));
+  for (const dir of [
+    'web/tests',
+    'web/src',
+    'docs',
+    'server',
+    'server/english',
+    'packages/ink-kit/src/engine',
+    'packages/ink-kit/native',
+    'apps/quick-ink/src',
+    'apps/quick-ink/macos',
+  ])
+    mkdir(dir);
+  const commit = (path) => {
+    write(path, 'fixture');
+    git('add', path);
+    commitFixture(git);
   };
-  write('README.md', 'docs');
-  assert.deepEqual(plan(), []);
-  write('server/new.mjs', '');
-  assert.deepEqual(plan(), [
-    'npm run test:server',
-    'npm run test:e2e',
-    'npm run test:mutation',
-  ]);
-  assert.deepEqual(plan('--base', 'no-such-base'), ['npm run check:all']);
-  git('rm', '-q', 'server/existing.mjs');
-  assert.deepEqual(plan(), ['npm run check:all']);
-});
-
-test('按文件预览只选择指定路径，去重且不执行命令', (t) => {
-  const { git, write, mkdir, run } = sandbox(t);
-  git('init', '-q');
-  mkdir('server');
-  write('stryker.config.json', JSON.stringify({ mutate: [] }));
-  write('server/example.test.mjs', '');
-  git('add', '.');
-  commitFixture(git);
-  write('unrelated.config', '');
-  write('AGENTS.md', '');
-  const result = run(
-    'test-changed',
-    '--json',
-    '--file',
-    'server/example.test.mjs',
-    '--file',
-    './AGENTS.md',
-    '--file',
-    'AGENTS.md',
-  );
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    base: null,
-    files: ['AGENTS.md', 'server/example.test.mjs'],
-    commands: [
-      ['npm', 'run', 'test:infra'],
-      ['npm', 'run', 'test:server'],
-    ],
-    fallback: null,
-  });
-  const all = JSON.parse(run('test-changed', '--json').stdout);
-  assert.equal(all.base, 'HEAD');
-  assert.deepEqual(all.commands, [['npm', 'run', 'check:all']]);
-  assert.match(all.fallback, /unrelated\.config/);
-});
-
-test('指定文件时拒绝混用基准、越界、目录和拼错的文件名', (t) => {
-  const { run, write, mkdir } = sandbox(t);
-  write('README.md', '');
-  mkdir('docs');
-  for (const args of [
-    ['README.md', '--base', 'HEAD'],
-    ['../README.md'],
-    ['docs'],
-    ['missing.md'],
-  ]) {
-    const result = run('test-changed', '--dry-run', '--file', ...args);
-    assert.equal(result.status, 1);
-    assert.match(
-      result.stderr,
-      /--file (和 --base 不能同时使用|需要仓库内已有的文件)/,
+  const checks = (base = 'HEAD~1') => {
+    const result = run('ci-scope', base);
+    assert.equal(result.status, 0, result.stderr);
+    const lines = result.stdout.trim().split('\n');
+    assert.deepEqual(
+      lines.map((line) => line.split('=')[0]),
+      ['code', 'browser', 'contracts', 'rust', 'native'],
     );
-    assert.equal(result.stdout, '');
-  }
-});
-
-test('技能和导航触发工具自检，埋点说明触发审计', (t) => {
-  const { git, write, mkdir, run } = sandbox(t);
-  git('init', '-q');
-  mkdir('scripts');
-  write('scripts/analytics-audit.mjs', '');
-  write('stryker.config.json', JSON.stringify({ mutate: [] }));
-  git('add', '.');
-  commitFixture(git);
-  mkdir('.agents/skills/demo');
-  mkdir('docs/agents');
-  write('.agents/skills/demo/SKILL.md', '');
-  write('docs/agents/capture.md', '');
-  write('docs/analytics.md', '');
-  const result = run('test-changed', '--dry-run');
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.match(/^npm run .*$/gm), [
-    'npm run test:infra',
-    'npm run audit:analytics',
+    return lines.filter((line) => !line.endsWith('=false'));
+  };
+  const full = [
+    'code=true',
+    'browser=true',
+    'contracts=true',
+    'rust=true',
+    'native=true',
+  ];
+  commit('README.md');
+  commit('Cargo.lock');
+  assert.deepEqual(checks(), ['rust=true']);
+  commit('docs/analytics.md');
+  assert.deepEqual(checks(), []);
+  assert.deepEqual(checks('HEAD~2'), ['rust=true']);
+  commit('web/src/App.tsx');
+  assert.deepEqual(checks(), ['code=true', 'browser=true']);
+  commit('web/tests/App.test.tsx');
+  assert.deepEqual(checks(), ['code=true']);
+  commit('web/tests/desktop-commands.json');
+  assert.deepEqual(checks(), ['code=true', 'rust=true']);
+  commit('apps/quick-ink/src/App.tsx');
+  assert.deepEqual(checks(), ['code=true']);
+  commit('apps/quick-ink/macos/QuickInkApp.swift');
+  assert.deepEqual(checks(), ['native=true']);
+  commit('packages/ink-kit/src/engine/engine.ts');
+  assert.deepEqual(checks(), ['code=true', 'browser=true']);
+  commit('packages/ink-kit/native/tablet-mapper-core.swift');
+  assert.deepEqual(checks(), ['code=true', 'native=true']);
+  commit('server/config.model.test.mjs');
+  assert.deepEqual(checks(), ['code=true', 'contracts=true']);
+  commit('server/english/handwriting-ocr.mjs');
+  assert.deepEqual(checks(), [
+    'code=true',
+    'browser=true',
+    'contracts=true',
+    'native=true',
   ]);
-  git('rm', '-q', 'scripts/analytics-audit.mjs');
-  const deleted = JSON.parse(run('test-changed', '--json').stdout);
-  assert.deepEqual(deleted.commands, [['npm', 'run', 'check:all']]);
-  assert.match(deleted.fallback, /analytics-audit\.mjs/);
+  commit('server/index.mjs');
+  assert.deepEqual(checks(), ['code=true', 'browser=true', 'contracts=true']);
+  git('mv', 'server/index.mjs', 'docs/moved.md');
+  commitFixture(git);
+  assert.deepEqual(checks(), ['code=true', 'browser=true', 'contracts=true']);
+  commit('package-lock.json');
+  assert.deepEqual(checks(), full);
+  commit('unknown.config');
+  assert.deepEqual(checks(), full);
+  assert.deepEqual(checks(''), full);
+  assert.deepEqual(checks('missing-base'), full);
 });

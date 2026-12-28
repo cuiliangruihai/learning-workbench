@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
+import { useSlidingIndicator } from "@/design-system";
 import type { ReviewForecastDay, StudySubjectTab } from "./types";
 
 export interface ForecastChartProps {
@@ -27,6 +28,10 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({
   onSubjectChange,
 }) => {
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const segRef = useRef<HTMLDivElement | null>(null);
+  const segGlider = useSlidingIndicator(segRef, subject, {
+    selector: ".mw-ins-seg-btn.is-active",
+  });
 
   const unit = subject === "cards" ? "张" : "题";
 
@@ -77,7 +82,19 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({
           </span>
         </div>
 
-        <div className="mw-ins-segmented" role="tablist" aria-label="未来到期切换">
+        <div
+          ref={segRef}
+          className={`mw-ins-segmented wb-sliding-track ${segGlider.visible ? "has-glider" : ""}`}
+          role="tablist"
+          aria-label="未来到期切换"
+        >
+          {segGlider.visible && (
+            <span
+              className={`mw-ins-seg-glider wb-sliding-pill ${segGlider.animated ? "is-animated" : ""}`}
+              style={segGlider.style}
+              aria-hidden="true"
+            />
+          )}
           {SUBJECT_OPTIONS.map((opt) => (
             <button
               key={opt.key}
@@ -122,7 +139,8 @@ export const ForecastChart: React.FC<ForecastChartProps> = ({
 
             return (
               <g
-                key={bar.day.date}
+                key={`${subject}-${bar.day.date}`}
+                style={{ "--bar-i": idx } as React.CSSProperties}
                 className={`mw-ins-bar-col ${isActive ? "is-active" : ""} ${dimmed ? "is-dimmed" : ""}`}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => setActiveIdx((cur) => (cur === idx ? null : idx))}

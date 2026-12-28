@@ -45,7 +45,9 @@ SDK 注册 `app: "learning-workbench"`、`runtime`（`web` 或 `tauri`）、`app
 | `AgeBucket`        | `today`、`1-3d`、`4-7d`、`7d+`。按创建后经过的时长计算，`today` 指不足 24 小时 |
 | `ErrorKind`        | `validation`、`network`、`timeout`、`permission`、`server`、`unknown`          |
 
-启动和切换视图时可附带 `BusinessContextSnapshot` 中的字段。包括演示状态 `is_demo_mode`、英语状态 `english_status`、待练与逾期分组 `english_pending_bucket` 和 `english_overdue_bucket`、待刷分组 `cards_due_bucket`，以及手动待办数 `todos_open_count` 和 `todos_done_count`。
+启动和切换视图时的[业务快照](../web/src/App.tsx)包含英语状态 `english_status`、待练与逾期分组 `english_pending_bucket` 和 `english_overdue_bucket`，以及手动待办数 `todos_open_count` 和 `todos_done_count`。`cards_due_bucket` 按当前题库未勾选学科的到期卡数分组，可能包含模拟数据。
+
+**`is_demo_mode` 的含义取决于事件。** 在 `app_opened` 和 `view_changed` 中，它表示编辑器是否使用演示笔记。在 `review_session_started` 中，它表示本轮练习是否使用模拟演练库。两项选择互相独立。
 
 ### 导航（navigation）
 
@@ -67,13 +69,13 @@ SDK 注册 `app: "learning-workbench"`、`runtime`（`web` 或 `tauri`）、`app
 | `connection_settings_saved` | 成功保存连接，保留以兼容旧查询 | `configured_count`                                                                       |
 | `todo_action`               | 添加、勾选或删除待办           | `action`、`source`、`done?`、`age_bucket?`、`open_count_after?`                          |
 | `note_action`               | 操作笔记、处理冲突或读写失败   | `action`、`dirty_ms?`、`resolution?`（`disk` 或 `local`）、`error_kind?`                 |
-| `review_session_started`    | 开始复习且队列非空             | `has_deck_filter`、`cram`、`queue_size`、`queue_size_bucket?`、`is_demo_mode`            |
-| `review_session_ended`      | 完成、退出或切换卡组           | `reason`、`cards_rated`、`again_count`、`undo_count`、`cram`、`duration_ms`、`completed` |
+| `review_session_started`    | 开始刷题或记忆卡复习且队列非空 | `has_deck_filter`、`cram`、`queue_size`、`queue_size_bucket?`、`is_demo_mode`            |
+| `review_session_ended`      | 完成或退出本轮练习             | `reason`、`cards_rated`、`again_count`、`undo_count`、`cram`、`duration_ms`、`completed` |
 
 - 项目入口的 `source` 可取 `project_link`、`home_card`、`home_skill`、`insights`、`rail`、`external_fallback`。点击后能否打开还取决于项目状态。
-- 待办的 `action` 可取 `add`、`toggle`、`delete`，`source` 可取 `manual`、`deck`、`english`。
+- 待办的 `action` 可取 `add`、`toggle`、`delete`。`source` 的 `manual`、`deck`、`english` 分别对应手动待办、练习学科和英语任务。
 - 笔记的 `action` 可取 `create`、`save`、`save_failed`、`open_failed`、`rename_failed`、`conflict_detected`、`conflict_resolved`、`wikilink_missing`、`quick_open_used`。
-- 复习结束的 `reason` 可取 `completed`、`closed`、`deck_switched`。可选统计包括 `stuck_count`、`deck_switched_count`、`avg_flip_ms`，以及按学习阶段（`new_rated`、`due_rated`、`learning_rated`）和题型（`basic_rated`、`reversed_rated`、`cloze_rated`）拆分的评分数。
+- [统一练习](../web/src/practice/components/SessionRunner.tsx)中，`cram=true` 表示刷题（含错题重做），`false` 表示 FSRS 复习。`reason` 为 `completed` 或 `closed`。`cards_rated` 统计提交成功的次数，同一道题可重复计入。`again_count` 统计答错或 FSRS 评分为 1 的提交，两条件同时满足只计一次。
 
 ### 操作受阻（friction）
 
@@ -90,13 +92,14 @@ SDK 注册 `app: "learning-workbench"`、`runtime`（`web` 或 `tauri`）、`app
 | `project_check_issue`        | 项目检查耗时较长，或符合下文的异常条件 | `project_id`、`status`、`api_status`、`latency_ms`、`slow`、`trigger` |
 | `connection_settings_failed` | 读取或保存设置失败                     | `stage`（`load` 或 `save`）、`error_kind`                             |
 | `vault_opened`               | 打开笔记目录成功或失败，取消时不记     | `ok`、`duration_ms`、`file_count_bucket?`、`error_kind?`              |
-| `review_rate_failed`         | 保存卡片评分失败                       | `error_kind`                                                          |
+| `review_rate_failed`         | 提交练习作答失败                       | `error_kind`                                                          |
 
 ## 查询与解读
 
 [HogQL 查询库](analytics-queries.sql) 包含会话时间线、操作受阻、稳定性和学习行为四组查询。可通过只读 PostHog MCP 在美区项目 `847250` 中逐条执行。筛选 `properties.app = 'learning-workbench'`，只分析 v2 时再限定 `schema_version = 2`。完整复盘步骤见 [workbench-evolution](../.agents/skills/workbench-evolution/SKILL.md)。
 
 - 按会话和时间排序，同一页面内可用 `trace_seq` 辅助判断先后。刷新后序号重新开始。
+- 查询 4b 保留了旧复习页的字段。统一练习的结束事件固定发送 `undo_count=0`，不再发送翻面耗时、卡壳、切换卡组、学习阶段和题型明细。查询将部分缺失值转成零，不能据此判断这些行为的发生次数。结束事件也不含 `is_demo_mode`，结果会混合模拟库和真实库。
 - [项目检查逻辑](../web/src/home/projects.ts) 对耗时至少 1500 ms 的请求记录 `project_check_issue`。更快的请求只在本次状态为 `offline`、`mismatch` 或 `error`，且属于首次检查、状态改变、手动刷新或保存设置后检查时记录。
 - **该事件的延迟分位数只代表记录到的检查。** 常规快速成功的轮询不会上报。英语网页正常但 API 单独失败时，也可能没有事件。不能用这组记录直接计算全部请求的失败率。
 

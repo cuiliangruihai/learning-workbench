@@ -338,7 +338,7 @@ describe("CardPreviewPane", () => {
       <CardPreviewPane notePath={null} noteContent={null} cursorLine={null} backend={backend} />,
     );
 
-    expect(screen.getByText("打开一篇含 #flashcards 标签的笔记以预览闪卡")).toBeInTheDocument();
+    expect(screen.getByText("暂无闪卡")).toBeInTheDocument();
 
     rerender(
       <CardPreviewPane

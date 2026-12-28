@@ -1,0 +1,222 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { commitFixture, sandbox } from './fixtures/sandbox.mjs';
+
+function taskWorkspace(t) {
+  const repo = sandbox(t);
+  const { git, mkdir, write } = repo;
+  git('init', '-q');
+  mkdir('server');
+  write('.gitignore', 'work/\n.env\n');
+  write('stryker.config.json', JSON.stringify({ mutate: [] }));
+  write('server/example.test.mjs', "console.log('good');");
+  write('README.md', 'original');
+  git('add', '.');
+  commitFixture(git);
+  return repo;
+}
+
+test('任务快照隔离已有改动，继续编辑已暂存和未跟踪文件时仍选测', (t) => {
+  const { run, git, write } = taskWorkspace(t);
+  write('unrelated.config', 'would trigger check:all');
+  write('server/example.test.mjs', 'staged');
+  git('add', 'server/example.test.mjs');
+  write('server/example.test.mjs', 'unstaged');
+  write('guide.md', 'already here');
+  const start = run('test-changed', '--snapshot');
+  assert.equal(start.status, 0, start.stderr);
+  const id = start.stdout.trim();
+  const plan = () => {
+    const result = run('test-changed', '--since', id, '--json');
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  write('.env', 'ignored');
+  assert.deepEqual(plan().files, []);
+  write('guide.md', 'now changed');
+  write('server/example.test.mjs', 'new edit');
+  write('extra.md', 'new file');
+  const current = plan();
+  assert.deepEqual(current.files, [
+    'extra.md',
+    'guide.md',
+    'server/example.test.mjs',
+  ]);
+  assert.deepEqual(current.commands, [
+    ['npm', 'run', 'check:docs'],
+    ['node', '--test', '--test-reporter=spec', 'server/example.test.mjs'],
+  ]);
+  assert.equal(current.since, id);
+  assert.equal(current.base, null);
+  assert.equal(git('show', ':server/example.test.mjs').toString(), 'staged');
+  git('rm', '-q', 'README.md');
+  assert.ok(plan().files.includes('README.md'));
+});
+
+test('任务预览标明新增、修改和删除，重命名保留旧路径并说明回退', (t) => {
+  const { run, git, write } = taskWorkspace(t);
+  const id = run('test-changed', '--snapshot').stdout.trim();
+  git('mv', 'server/example.test.mjs', 'server/new.test.mjs');
+  write('README.md', 'edited');
+  const plan = JSON.parse(run('test-changed', '--since', id, '--json').stdout);
+  assert.deepEqual(plan.changes, {
+    added: ['server/new.test.mjs'],
+    modified: ['README.md'],
+    deleted: ['server/example.test.mjs'],
+  });
+  assert.deepEqual(plan.commands, [['npm', 'run', 'check:all']]);
+  assert.match(plan.fallback, /server\/example.test.mjs/);
+});
+
+test('任务快照参数错误、丢失或内容损坏时停止，避免误跑全量检查', (t) => {
+  const { run, write } = taskWorkspace(t);
+  const id = run('test-changed', '--snapshot').stdout.trim();
+  write('work/agent/snapshots/' + id + '.json', '[]');
+  for (const args of [
+    ['--snapshot', '--json'],
+    ['--since', id, '--base', 'HEAD'],
+    ['--since', id, '--file', 'README.md'],
+    ['--since', '../README.md'],
+    ['--since', '0'.repeat(64)],
+    ['--since', id],
+  ]) {
+    const result = run('test-changed', ...args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /快照|--since/);
+  }
+});
+
+test('自验报告保留失败命令、有限诊断和日志，继续跑完选中的检查', (t) => {
+  const { run, write, read } = taskWorkspace(t);
+  write(
+    'package.json',
+    JSON.stringify({ scripts: { 'check:docs': 'node fail.mjs' } }),
+  );
+  write('server/unrelated.test.mjs', 'throw new Error("unrelated");');
+  write(
+    'fail.mjs',
+    "console.log('start-' + 'x'.repeat(10000)); console.error('bad-link'); process.exitCode = 2;",
+  );
+  const args = [
+    '--report',
+    '--file',
+    'README.md',
+    '--file',
+    'server/example.test.mjs',
+  ];
+  const preview = run('test-changed', ...args, '--dry-run');
+  assert.equal(preview.status, 0, preview.stderr);
+  const plan = JSON.parse(preview.stdout);
+  assert.equal(plan.status, 'planned');
+  assert.deepEqual(plan.results, []);
+  const checked = run('test-changed', ...args);
+  assert.equal(checked.status, 1, checked.stderr);
+  const report = JSON.parse(checked.stdout);
+  assert.equal(report.status, 'failed');
+  assert.deepEqual(
+    report.results.map((item) => item.command),
+    plan.commands,
+  );
+  const [failed, passed] = report.results;
+  assert.equal(failed.exitCode, 2);
+  assert.match(failed.tail, /bad-link/);
+  assert.ok(failed.tail.length <= 4096);
+  assert.match(read(failed.log), /start-.*bad-link/s);
+  assert.equal(passed.exitCode, 0);
+  assert.equal(passed.tail, undefined);
+  assert.ok(passed.durationMs >= 0);
+  assert.match(read(passed.log), /good/);
+});
+
+test('自验区分无任务、通过和验证期间工作区又发生变化', (t) => {
+  const { run, write } = taskWorkspace(t);
+  write(
+    'package.json',
+    JSON.stringify({ scripts: { 'check:docs': 'echo passed' } }),
+  );
+  const id = run('test-changed', '--snapshot').stdout.trim();
+  const verify = (expectedStatus) => {
+    const result = run('test-changed', '--since', id, '--report');
+    assert.equal(result.status, expectedStatus, result.stdout + result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(verify(0).status, 'skipped');
+  write('README.md', 'edited');
+  assert.equal(verify(0).status, 'passed');
+  write(
+    'server/example.test.mjs',
+    "import { writeFileSync } from 'node:fs'; writeFileSync('README.md', 'later');",
+  );
+  const stale = verify(1);
+  assert.equal(stale.status, 'stale');
+  assert.deepEqual(stale.changedDuringRun, ['README.md']);
+  assert.equal(run('test-changed', '--json', '--report').status, 1);
+});
+
+test('代理预览反查现行文档和技能中指向文件或目录的行号', (t) => {
+  const { run, write, mkdir } = taskWorkspace(t);
+  mkdir('docs/history');
+  mkdir('.agents/skills/demo');
+  write('docs/history/old.md', '[旧指南](../../server/)');
+  write(
+    'docs/testing.md',
+    [
+      '[相关检查](../server/example.test.mjs#测试)',
+      '[同目录](../server/)',
+      '[无关链接](../server/another.mjs)',
+      '~~~md',
+      '[代码样例](../server/)',
+      '~~~',
+    ].join('\n'),
+  );
+  write('.agents/skills/demo/SKILL.md', '运行 `server/example.test.mjs`。');
+  const preview = run(
+    'test-changed',
+    '--file',
+    'server/example.test.mjs',
+    '--report',
+    '--dry-run',
+  );
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.deepEqual(JSON.parse(preview.stdout).references, {
+    'server/example.test.mjs': [
+      '.agents/skills/demo/SKILL.md:1',
+      'docs/testing.md:1',
+    ],
+    'server/': ['docs/testing.md:2'],
+  });
+});
+
+test('查看选测帮助无需 Git 或依赖，不执行检查', (t) => {
+  const { run } = sandbox(t);
+  const help = run('test-changed', '--help');
+  assert.equal(help.status, 0, help.stderr);
+  for (const option of [
+    '--since',
+    '--snapshot',
+    '--report',
+    '--dry-run',
+    '--file',
+    '--json',
+    '--base',
+  ]) {
+    assert.ok(help.stdout.includes(option), option);
+  }
+});
+
+test('文档索引不可读时仍返回所选检查的实际结果', (t) => {
+  const { run, mkdir } = taskWorkspace(t);
+  mkdir('docs/broken.md');
+  const result = run(
+    'test-changed',
+    '--file',
+    'server/example.test.mjs',
+    '--report',
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.referenceError);
+  assert.equal(report.status, 'passed');
+  assert.equal(report.results[0].exitCode, 0);
+});

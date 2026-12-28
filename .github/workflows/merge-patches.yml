@@ -3,6 +3,7 @@ name: Merge verified npm patches
 on:
   workflow_run:
     workflows: [Checks]
+    branches: ['dependabot/npm_and_yarn/**']
     types: [completed]
 
 permissions: {}

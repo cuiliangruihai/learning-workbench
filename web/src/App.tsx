@@ -1,5 +1,4 @@
 import {
-  ageBucket,
   classifyErrorKind,
   countBucket,
   getViewportBucket,
@@ -27,7 +26,6 @@ import {
   FolderOpen,
   FolderTree,
   GraduationCap,
-  Layers,
   Link2,
   Maximize2,
   Minimize2,
@@ -53,25 +51,18 @@ import type {
   SearchHit,
   VaultStats,
 } from "@/contracts/types";
-import { watchSystemTheme, type ThemeMode } from "@/design-system";
-import {
-  DEMO_HOME_SNAPSHOT,
-  DEMO_VAULT_FILES,
-  EnglishView,
-  flattenLiveDecks,
-  HomeView,
-  type HomeDemoSnapshot,
-  type ManualTodoItem,
-} from "@/home";
-import { FolderBrowser } from "@/shell/folder-browser";
+import { useSlidingIndicator, watchSystemTheme, type ThemeMode } from "@/design-system";
+import { DEMO_VAULT_FILES, EnglishView, HomeView, useTodayTodos } from "@/home";
+import { usePractice } from "@/practice/usePractice";
+import type { InitialStrategyRequest } from "@/practice/PracticeView";
 import { loadPanel } from "./loadPanel";
 
-const NoteEditor = loadPanel(() => import("./NoteEditor").then((module) => module.default));
-const CardPreviewPane = loadPanel(() =>
-  import("@/review/CardPreviewPane").then((module) => module.CardPreviewPane),
+const FolderBrowser = loadPanel(() =>
+  import("@/shell/folder-browser").then((module) => module.FolderBrowser),
 );
-const FlashcardReviewView = loadPanel(() =>
-  import("@/review/FlashcardReviewView").then((module) => module.FlashcardReviewView),
+const NoteEditor = loadPanel(() => import("./NoteEditor").then((module) => module.default));
+const PracticeView = loadPanel(() =>
+  import("@/practice/PracticeView").then((module) => module.PracticeView),
 );
 const InsightsView = loadPanel(() =>
   import("@/insights/InsightsView").then((module) => module.InsightsView),
@@ -82,9 +73,9 @@ export interface AppProps {
   initialNotePath?: string | null;
 }
 
-type MainView = "home" | "cards" | "english" | "insights" | "editor";
+type MainView = "home" | "practice" | "english" | "insights" | "editor";
 type LeftTab = "files" | "search" | "filter";
-type RightTab = "backlinks" | "cards";
+type RightTab = "backlinks";
 
 interface OpenTab {
   path: string;
@@ -105,25 +96,6 @@ interface ConflictBanner {
 
 const NEW_NOTE_FOLDER = "knowledge";
 const NEW_NOTE_TEMPLATE = `---\ntags:\n  - tmp\nhuman_reviewed: false\n---\n\n`;
-const TODOS_STORAGE_KEY = "mw_home_manual_todos_v1";
-
-function loadStoredManualTodos(): ManualTodoItem[] {
-  try {
-    const raw = window.localStorage.getItem(TODOS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is ManualTodoItem =>
-        Boolean(item) &&
-        typeof item.id === "string" &&
-        typeof item.text === "string" &&
-        typeof item.done === "boolean",
-    );
-  } catch {
-    return [];
-  }
-}
 
 function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -192,16 +164,16 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const [mainView, setMainView] = useState<MainView>(() =>
     initialNotePath || injectedBackend ? "editor" : "home",
   );
+  const [englishInitialSkill, setEnglishInitialSkill] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [reviewDeckPath, setReviewDeckPath] = useState<string | null>(null);
-  const [liveSnapshot, setLiveSnapshot] = useState<HomeDemoSnapshot | null>(null);
+  const practice = usePractice(mainView === "practice" || mainView === "insights");
+  const [practiceInitialSubject, setPracticeInitialSubject] = useState<string | null>(null);
+  const [practiceInitialStrategy, setPracticeInitialStrategy] =
+    useState<InitialStrategyRequest | null>(null);
+  const strategyTokenRef = useRef(0);
   const projects = useProjects();
   const [vaultGeneration, setVaultGeneration] = useState(0);
-  const [englishChecked, setEnglishChecked] = useState(false);
-  const [checkedDeckPaths, setCheckedDeckPaths] = useState<string[]>([]);
-  const [manualTodos, setManualTodos] = useState<ManualTodoItem[]>(() =>
-    injectedBackend ? [] : loadStoredManualTodos(),
-  );
+  const todos = useTodayTodos(practice, projects.states.english, !injectedBackend);
 
   const [searchText, setSearchText] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
@@ -217,6 +189,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const toastSeq = useRef(1);
   const activePathRef = useRef<string | null>(null);
   const activeDocRef = useRef<NoteDocument | null>(null);
+  const draftContentRef = useRef("");
   const dirtyPathsRef = useRef<Set<string>>(new Set());
   const dirtySinceRef = useRef<Map<string, number>>(new Map());
   const notesRef = useRef<NoteRecord[]>([]);
@@ -229,8 +202,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const editorModeRef = useRef<EditorMode>(editorMode);
   const leftOpenRef = useRef(leftOpen);
   const leftTabRef = useRef<LeftTab>(leftTab);
-  const manualTodosRef = useRef<ManualTodoItem[]>(manualTodos);
-  const checkedDeckPathsRef = useRef<string[]>(checkedDeckPaths);
   const quickOpenSessionRef = useRef<{ openedAt: number } | null>(null);
   const quickQueryRef = useRef(quickQuery);
   const quickHitsRef = useRef<SearchHit[]>(quickHits);
@@ -238,39 +209,24 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const searchTextRef = useRef(searchText);
   const searchHitsRef = useRef<SearchHit[]>(searchHits);
   const appOpenedRef = useRef(false);
+  const railTopRef = useRef<HTMLDivElement | null>(null);
+  const topbarModeRef = useRef<HTMLDivElement | null>(null);
+  const drawerModeRef = useRef<HTMLDivElement | null>(null);
+  const leftTabsRef = useRef<HTMLElement | null>(null);
 
-  const effectiveHomeSnapshot = useMemo(
-    () => liveSnapshot ?? (isDemoMode ? DEMO_HOME_SNAPSHOT : { totalDue: 0, decks: [] }),
-    [isDemoMode, liveSnapshot],
-  );
-
-  const buildBusinessContextSnapshot = useCallback((): BusinessContextSnapshot => {
-    const english = projects.states.english;
-    const englishStatus = english?.availability.status ?? "loading";
-    const englishPending = english?.today?.data?.pending ?? 0;
-    const englishOverdue = english?.today?.data?.overdue ?? 0;
-    const checkedSet = new Set(checkedDeckPaths);
-    const cardsDue =
-      effectiveHomeSnapshot.decks.length > 0
-        ? effectiveHomeSnapshot.decks.reduce(
-            (sum, deck) => sum + (checkedSet.has(deck.deckPath) ? 0 : deck.dueCount),
-            0,
-          )
-        : effectiveHomeSnapshot.totalDue;
-    const todosDoneCount = manualTodos.filter((t) => t.done).length;
-    const todosOpenCount = manualTodos.length - todosDoneCount;
-    return {
+  const english = projects.states.english;
+  const businessContext = useMemo<BusinessContextSnapshot>(
+    () => ({
       is_demo_mode: isDemoMode,
-      english_status: englishStatus,
-      english_pending_bucket: smallCountBucket(englishPending),
-      english_overdue_bucket: smallCountBucket(englishOverdue),
-      cards_due_bucket: smallCountBucket(cardsDue),
-      todos_open_count: todosOpenCount,
-      todos_done_count: todosDoneCount,
-    };
-  }, [checkedDeckPaths, effectiveHomeSnapshot, isDemoMode, manualTodos, projects.states.english]);
-
-  const businessContextRef = useRef<BusinessContextSnapshot>(buildBusinessContextSnapshot());
+      english_status: english?.availability.status ?? "loading",
+      english_pending_bucket: smallCountBucket(english?.today?.data?.pending ?? 0),
+      english_overdue_bucket: smallCountBucket(english?.today?.data?.overdue ?? 0),
+      cards_due_bucket: smallCountBucket(todos.remainingDueFsrs),
+      todos_open_count: todos.remainingManualCount,
+      todos_done_count: todos.manualDone,
+    }),
+    [english, isDemoMode, todos.remainingDueFsrs, todos.remainingManualCount, todos.manualDone],
+  );
 
   activePathRef.current = activePath;
   activeDocRef.current = activeDoc;
@@ -280,13 +236,10 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   editorModeRef.current = editorMode;
   leftOpenRef.current = leftOpen;
   leftTabRef.current = leftTab;
-  manualTodosRef.current = manualTodos;
-  checkedDeckPathsRef.current = checkedDeckPaths;
   quickQueryRef.current = quickQuery;
   quickHitsRef.current = quickHits;
   searchTextRef.current = searchText;
   searchHitsRef.current = searchHits;
-  businessContextRef.current = buildBusinessContextSnapshot();
 
   const markDrawerOpened = useCallback(() => {
     if (drawerOpenedAtRef.current === null) {
@@ -305,6 +258,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     const prev = editorModeRef.current;
     if (prev === next) return;
     editorModeRef.current = next;
+    if (next === "source") {
+      setDraftContent(draftContentRef.current);
+    }
     setEditorMode(next);
     trackEvent("editor_mode_changed", { from: prev, to: next, surface });
   }, []);
@@ -387,11 +343,11 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     if (appOpenedRef.current) return;
     appOpenedRef.current = true;
     trackEvent("app_opened", {
-      ...businessContextRef.current,
+      ...businessContext,
       theme,
       viewport_bucket: getViewportBucket(),
     });
-  }, [theme]);
+  }, [businessContext, theme]);
 
   useEffect(() => {
     if (prevViewRef.current === mainView) return;
@@ -404,7 +360,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       sidebarSearchSessionRef.current = { startedAt: performance.now(), interacted: false };
     }
     trackEvent("view_changed", {
-      ...businessContextRef.current,
+      ...businessContext,
       from: prevViewRef.current,
       to: mainView,
       dwell_ms: dwellMs,
@@ -412,7 +368,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     });
     prevViewRef.current = mainView;
     viewEnteredAtRef.current = now;
-  }, [flushSidebarSearch, mainView]);
+  }, [businessContext, flushSidebarSearch, mainView]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -447,96 +403,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     return watchSystemTheme(theme);
   }, [theme]);
 
-  // Persist manual todos cleanly in interactive sessions
-  useEffect(() => {
-    if (injectedBackend) return;
-    try {
-      window.localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(manualTodos));
-    } catch {
-      // ignore storage quota / private mode failures
-    }
-  }, [injectedBackend, manualTodos]);
-
-  const refreshDeckSnapshot = useCallback(async () => {
-    try {
-      const decks = await backend.listReviewDecks();
-      const flat = flattenLiveDecks(decks);
-      setLiveSnapshot({
-        totalDue: flat.reduce((s, d) => s + d.dueCount, 0),
-        decks: flat,
-      });
-    } catch {
-      setLiveSnapshot(null);
-    }
-  }, [backend]);
-
-  useEffect(() => {
-    return backend.onReviewStateChange(() => {
-      void refreshDeckSnapshot();
-    });
-  }, [backend, refreshDeckSnapshot]);
-
-  const handleAddManualTodo = useCallback((text: string) => {
-    const openAfter = manualTodosRef.current.filter((t) => !t.done).length + 1;
-    setManualTodos((prev) => [
-      {
-        id: `todo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        text,
-        done: false,
-        createdAt: Date.now(),
-      },
-      ...prev,
-    ]);
-    trackEvent("todo_action", {
-      action: "add",
-      source: "manual",
-      open_count_after: openAfter,
-    });
-  }, []);
-
-  const handleToggleManualTodo = useCallback((id: string) => {
-    const target = manualTodosRef.current.find((t) => t.id === id);
-    if (target) {
-      const done = !target.done;
-      const openBefore = manualTodosRef.current.filter((t) => !t.done).length;
-      const openAfter = done ? Math.max(0, openBefore - 1) : openBefore + 1;
-      trackEvent("todo_action", {
-        action: "toggle",
-        source: "manual",
-        done,
-        ...(typeof target.createdAt === "number"
-          ? { age_bucket: ageBucket(target.createdAt) }
-          : {}),
-        open_count_after: openAfter,
-      });
-    }
-    setManualTodos((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
-  }, []);
-
-  const handleDeleteManualTodo = useCallback((id: string) => {
-    const target = manualTodosRef.current.find((t) => t.id === id);
-    const openBefore = manualTodosRef.current.filter((t) => !t.done).length;
-    const openAfter = target && !target.done ? Math.max(0, openBefore - 1) : openBefore;
-    setManualTodos((prev) => prev.filter((t) => t.id !== id));
-    trackEvent("todo_action", {
-      action: "delete",
-      source: "manual",
-      ...(target && typeof target.createdAt === "number"
-        ? { age_bucket: ageBucket(target.createdAt) }
-        : {}),
-      open_count_after: openAfter,
-    });
-  }, []);
-
-  const handleToggleDeckChecked = useCallback((deckPath: string) => {
-    const checked = checkedDeckPathsRef.current.includes(deckPath);
-    trackEvent("todo_action", { action: "toggle", source: "deck", done: !checked });
-    setCheckedDeckPaths((prev) =>
-      prev.includes(deckPath) ? prev.filter((p) => p !== deckPath) : [...prev, deckPath],
-    );
-  }, []);
-
-  const refreshMetadata = useCallback(async () => {
+  const refreshMetadata = useCallback(async (): Promise<NoteRecord[] | null> => {
     try {
       const [stats, noteList, propsList] = await Promise.all([
         backend.getVaultStats(),
@@ -547,11 +414,12 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       setNotes(noteList);
       setAllProperties(propsList);
       setVaultError(null);
-      await refreshDeckSnapshot();
+      return noteList;
     } catch (err) {
       setVaultError(err instanceof Error ? err.message : String(err));
+      return null;
     }
-  }, [backend, refreshDeckSnapshot]);
+  }, [backend]);
 
   const loadBacklinks = useCallback(
     async (path: string | null) => {
@@ -583,6 +451,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         });
         setActivePath(doc.path);
         setActiveDoc(doc);
+        draftContentRef.current = doc.content;
         setDraftContent(doc.content);
         setConflict(null);
         dirtyPathsRef.current.delete(doc.path);
@@ -651,8 +520,15 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       dirtySinceRef.current.set(path, performance.now());
     }
     dirtyPathsRef.current.add(path);
-    setDraftContent(nextContent);
-    setTabs((prev) => prev.map((t) => (t.path === path && !t.dirty ? { ...t, dirty: true } : t)));
+    draftContentRef.current = nextContent;
+    if (editorModeRef.current === "source") {
+      setDraftContent(nextContent);
+    }
+    setTabs((prev) => {
+      const target = prev.find((t) => t.path === path);
+      if (!target || target.dirty) return prev;
+      return prev.map((t) => (t.path === path ? { ...t, dirty: true } : t));
+    });
   }, []);
 
   const closeTab = useCallback(
@@ -668,6 +544,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           } else {
             setActivePath(null);
             setActiveDoc(null);
+            draftContentRef.current = "";
             setDraftContent("");
             setBacklinks([]);
           }
@@ -686,19 +563,15 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       try {
         const stats = await realBackend.openVault(explicitPath);
         setIsDemoMode(false);
-        setCheckedDeckPaths([]);
-        setLiveSnapshot(null);
         setNotes([]);
         setVaultGeneration((n) => n + 1);
         setVaultStats(stats);
         setVaultError(null);
         setShowVaultInput(false);
-        setMainView("home");
-        drawerOpenedAtRef.current = null;
-        setDrawerOpen(false);
         setTabs([]);
         setActivePath(null);
         setActiveDoc(null);
+        draftContentRef.current = "";
         setDraftContent("");
         setFolderPath("");
         dirtyPathsRef.current.clear();
@@ -831,7 +704,20 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     let cancelled = false;
     void (async () => {
       if (isDemoMode || vaultGeneration) {
-        await refreshMetadata();
+        const list = await refreshMetadata();
+        if (
+          !cancelled &&
+          vaultGeneration > 0 &&
+          !activePathRef.current &&
+          list &&
+          list.length > 0
+        ) {
+          await openNote(
+            list[0].path,
+            undefined,
+            mainViewRef.current === "editor" ? "fullscreen" : "drawer",
+          );
+        }
         return;
       }
       if (backend.kind === "web-fs") return;
@@ -875,6 +761,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               trackEvent("note_action", { action: "conflict_detected" });
             } else {
               setActiveDoc(diskDoc);
+              draftContentRef.current = diskDoc.content;
               setDraftContent(diskDoc.content);
               setConflict(null);
               void loadBacklinks(cur);
@@ -958,7 +845,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       if (mod && e.key.toLowerCase() === "s") {
         if (activePathRef.current) {
           e.preventDefault();
-          void saveContent(draftContent, activePathRef.current);
+          void saveContent(draftContentRef.current, activePathRef.current);
         }
         return;
       }
@@ -991,7 +878,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   }, [
     closeQuickOpen,
     consumeDrawerDwellMs,
-    draftContent,
     drawerOpen,
     handleCreateNote,
     openQuickOpen,
@@ -1024,6 +910,25 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const hasActiveFilter = Boolean(selectedTag || selectedProp);
   const isEditorView = mainView === "editor";
   const hasDirtyNotes = tabs.some((t) => t.dirty);
+
+  const railGlider = useSlidingIndicator(railTopRef, mainView, {
+    selector: ".mw-rail-btn.is-active",
+  });
+  const topbarModeGlider = useSlidingIndicator(
+    topbarModeRef,
+    isEditorView && activeDoc ? editorMode : null,
+    { selector: "button.is-active" },
+  );
+  const drawerModeGlider = useSlidingIndicator(
+    drawerModeRef,
+    !isEditorView && drawerOpen && activeDoc ? editorMode : null,
+    { selector: "button.is-active" },
+  );
+  const leftTabsGlider = useSlidingIndicator(
+    leftTabsRef,
+    isEditorView && leftOpen ? leftTab : null,
+    { selector: "button.is-active", axis: "x" },
+  );
 
   const handleToggleNoteDrawer = useCallback(() => {
     if (mainView === "editor") {
@@ -1091,7 +996,17 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     <div className="mw-app" data-testid="editor-app">
       {/* Left Minimal Activity Rail: Primary flow on top, quiet MD utility tools on bottom */}
       <nav className="mw-rail" aria-label="主导航">
-        <div className="mw-rail-group">
+        <div
+          ref={railTopRef}
+          className={`mw-rail-group wb-sliding-track ${railGlider.visible ? "has-glider" : ""}`}
+        >
+          {railGlider.visible && (
+            <span
+              className={`mw-rail-glider wb-sliding-pill ${railGlider.animated ? "is-animated" : ""}`}
+              style={railGlider.style}
+              aria-hidden="true"
+            />
+          )}
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "home" ? "is-active" : ""}`}
@@ -1105,22 +1020,26 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           >
             <CheckSquare size={18} />
           </button>
-          {vaultStats && (
-            <button
-              type="button"
-              className={`mw-rail-btn ${mainView === "cards" ? "is-active" : ""}`}
-              onClick={() => setMainView("cards")}
-              title="知识卡片复习"
-              aria-label="卡片"
-              aria-current={mainView === "cards" ? "page" : undefined}
-            >
-              <GraduationCap size={18} />
-            </button>
-          )}
+          <button
+            type="button"
+            className={`mw-rail-btn ${mainView === "practice" ? "is-active" : ""}`}
+            onClick={() => {
+              setPracticeInitialSubject(null);
+              setPracticeInitialStrategy(null);
+              setMainView("practice");
+            }}
+            title="统一练习 · 刷题与记忆卡片"
+            aria-label="练习"
+            aria-current={mainView === "practice" ? "page" : undefined}
+            data-testid="nav-practice"
+          >
+            <GraduationCap size={18} />
+          </button>
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "english" ? "is-active" : ""}`}
             onClick={() => {
+              setEnglishInitialSkill(null);
               if (mainView !== "english") {
                 trackEnglishOpened("rail");
                 void projects.refresh(false, "view_switch");
@@ -1179,7 +1098,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             title="切换浅色/深色主题"
             aria-label="切换主题"
           >
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            <span key={theme} className="mw-theme-icon" aria-hidden="true">
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </span>
           </button>
         </div>
       </nav>
@@ -1257,7 +1178,19 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
 
             <div className="mw-topbar-group">
               {activeDoc && (
-                <div className="mw-mode-switch" role="group" aria-label="编辑模式">
+                <div
+                  ref={topbarModeRef}
+                  className={`mw-mode-switch wb-sliding-track ${topbarModeGlider.visible ? "has-glider" : ""}`}
+                  role="group"
+                  aria-label="编辑模式"
+                >
+                  {topbarModeGlider.visible && (
+                    <span
+                      className={`mw-mode-glider wb-sliding-pill ${topbarModeGlider.animated ? "is-animated" : ""}`}
+                      style={topbarModeGlider.style}
+                      aria-hidden="true"
+                    />
+                  )}
                   <button
                     type="button"
                     className={editorMode === "live" ? "is-active" : ""}
@@ -1322,7 +1255,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     open: nextOpen,
                   });
                 }}
-                title="切换反向链接/卡片预览面板"
+                title="切换反向链接面板"
                 aria-label="切换反向链接面板"
                 aria-pressed={rightOpen}
               >
@@ -1338,7 +1271,18 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             {/* Left Management Sidebar (only in MD editor view) */}
             {isEditorView && leftOpen && (
               <aside className="mw-sidebar mw-sidebar-left">
-                <nav className="mw-sidebar-tabs" aria-label="管理视图">
+                <nav
+                  ref={leftTabsRef}
+                  className={`mw-sidebar-tabs wb-sliding-track ${leftTabsGlider.visible ? "has-glider" : ""}`}
+                  aria-label="管理视图"
+                >
+                  {leftTabsGlider.visible && (
+                    <span
+                      className={`mw-sidebar-tab-glider wb-sliding-pill ${leftTabsGlider.animated ? "is-animated" : ""}`}
+                      style={leftTabsGlider.style}
+                      aria-hidden="true"
+                    />
+                  )}
                   <button
                     type="button"
                     className={leftTab === "files" ? "is-active" : ""}
@@ -1394,7 +1338,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       <input
                         type="search"
                         className="mw-search-input"
-                        placeholder="全文搜索标题、正文、标签…"
+                        placeholder="搜索…"
                         value={searchText}
                         onChange={(e) => {
                           if (!sidebarSearchSessionRef.current) {
@@ -1569,6 +1513,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       onClick={() => {
                         dirtyPathsRef.current.delete(conflict.path);
                         dirtySinceRef.current.delete(conflict.path);
+                        draftContentRef.current = conflict.diskContent;
                         setDraftContent(conflict.diskContent);
                         setActiveDoc((prev) =>
                           prev ? { ...prev, content: conflict.diskContent } : prev,
@@ -1602,111 +1547,107 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               )}
 
               <div className="mw-editor-surface">
-                {mainView === "english" ? (
-                  <EnglishView
-                    project={projects.states.english}
-                    onBackHome={() => {
-                      setMainView("home");
-                      void projects.refresh(false, "view_switch");
-                    }}
-                    onRefreshSummary={() => void projects.refresh(false, "manual")}
-                    onTrackRefresh={() => void projects.recordManualRefresh("english")}
-                  />
-                ) : mainView === "insights" ? (
-                  <InsightsView
-                    onOpenDeckReview={(deckPath) => {
-                      setReviewDeckPath(deckPath ?? null);
-                      setMainView("cards");
-                    }}
-                    onOpenEnglish={() => {
-                      trackEnglishOpened("insights");
-                      setMainView("english");
-                      void projects.refresh(false, "view_switch");
-                    }}
-                  />
-                ) : mainView === "cards" ? (
-                  <FlashcardReviewView
-                    backend={backend}
-                    initialDeckPath={reviewDeckPath}
-                    compactMode={drawerOpen}
-                    isDemoMode={isDemoMode}
-                    onOpenSourceNote={(p) => {
-                      // Open card source note right beside the review session in the slide-over drawer!
-                      void openNote(p, undefined, "drawer");
-                    }}
-                    onClose={() => setMainView("home")}
-                  />
-                ) : mainView === "home" || !activeDoc ? (
-                  <HomeView
-                    snapshot={effectiveHomeSnapshot}
-                    isDemoMode={isDemoMode}
-                    manualTodos={manualTodos}
-                    checkedDeckPaths={checkedDeckPaths}
-                    projects={projects}
-                    onChooseVault={chooseVault}
-                    englishChecked={englishChecked}
-                    onAddManualTodo={handleAddManualTodo}
-                    onToggleManualTodo={handleToggleManualTodo}
-                    onDeleteManualTodo={handleDeleteManualTodo}
-                    onToggleDeckChecked={handleToggleDeckChecked}
-                    onStartReview={(deckPath) => {
-                      setReviewDeckPath(deckPath ?? null);
-                      setMainView("cards");
-                    }}
-                    onToggleEnglishChecked={() => {
-                      const done = !englishChecked;
-                      setEnglishChecked(done);
-                      trackEvent("todo_action", { action: "toggle", source: "english", done });
-                    }}
-                    onOpenEnglish={(skillKey) => {
-                      trackEnglishOpened(skillKey ? "home_skill" : "home_card");
-                      setMainView("english");
-                      void projects.refresh(false, "view_switch");
-                    }}
-                  />
-                ) : (
-                  renderEditor(activeDoc, "fullscreen")
-                )}
+                <div key={mainView} className="mw-view-stage">
+                  {mainView === "english" ? (
+                    <EnglishView
+                      project={projects.states.english}
+                      initialSkill={englishInitialSkill}
+                      onInitialSkillHandled={() => setEnglishInitialSkill(null)}
+                      onBackHome={() => {
+                        setEnglishInitialSkill(null);
+                        setMainView("home");
+                        void projects.refresh(false, "view_switch");
+                      }}
+                      onRefreshSummary={() => void projects.refresh(false, "manual")}
+                      onTrackRefresh={() => void projects.recordManualRefresh("english")}
+                    />
+                  ) : mainView === "insights" ? (
+                    <InsightsView
+                      practice={{
+                        source: practice.source,
+                        data: practice.data,
+                        loading: practice.loading,
+                        error: practice.error,
+                        onSwitchSource: practice.switchSource,
+                        onRetry: () => void practice.reload(true),
+                        onStartStrategy: (key) => {
+                          setPracticeInitialSubject(null);
+                          setPracticeInitialStrategy({ key, token: ++strategyTokenRef.current });
+                          setMainView("practice");
+                        },
+                        onOpenPractice: () => {
+                          setPracticeInitialSubject(null);
+                          setPracticeInitialStrategy(null);
+                          setMainView("practice");
+                        },
+                      }}
+                      onOpenDeckReview={() => {
+                        setPracticeInitialSubject(null);
+                        setPracticeInitialStrategy(null);
+                        setMainView("practice");
+                      }}
+                      onOpenEnglish={() => {
+                        trackEnglishOpened("insights");
+                        setMainView("english");
+                        void projects.refresh(false, "view_switch");
+                      }}
+                    />
+                  ) : mainView === "practice" ? (
+                    <PracticeView
+                      key={practice.scopeId}
+                      practice={practice}
+                      initialSubject={practiceInitialSubject}
+                      initialStrategy={practiceInitialStrategy}
+                      onInitialStrategyHandled={() => setPracticeInitialStrategy(null)}
+                      onOpenWorkbenchNote={(notePath, title) => {
+                        const match = notesRef.current.find(
+                          (n) => n.path === notePath || n.title === title,
+                        );
+                        void openNote(match ? match.path : notePath, undefined, "drawer");
+                      }}
+                    />
+                  ) : mainView === "home" || !activeDoc ? (
+                    <HomeView
+                      practice={practice}
+                      todos={todos}
+                      projects={projects}
+                      onStartPractice={(subject) => {
+                        setPracticeInitialSubject(subject ?? null);
+                        setPracticeInitialStrategy(null);
+                        setMainView("practice");
+                      }}
+                      onOpenEnglish={(skillKey) => {
+                        trackEnglishOpened(skillKey ? "home_skill" : "home_card");
+                        setEnglishInitialSkill(skillKey ?? null);
+                        setMainView("english");
+                        void projects.refresh(false, "view_switch");
+                      }}
+                    />
+                  ) : (
+                    renderEditor(activeDoc, "fullscreen")
+                  )}
+                </div>
               </div>
             </section>
 
             {/* Right Backlinks & Card Preview Sidebar (only in fullscreen MD editor view) */}
             {isEditorView && rightOpen && (
               <aside className="mw-sidebar mw-sidebar-right">
-                <nav className="mw-sidebar-tabs mw-sidebar-tabs-2" aria-label="右侧面板">
+                <nav className="mw-sidebar-tabs" aria-label="右侧面板">
                   <button
                     type="button"
-                    className={rightTab === "backlinks" ? "is-active" : ""}
+                    className="is-active"
                     onClick={() => handleSelectRightTab("backlinks")}
                   >
                     <Link2 size={13} />
                     <span>反链（{backlinks.length}）</span>
                   </button>
-                  <button
-                    type="button"
-                    className={rightTab === "cards" ? "is-active" : ""}
-                    onClick={() => handleSelectRightTab("cards")}
-                  >
-                    <Layers size={13} />
-                    <span>卡片预览</span>
-                  </button>
                 </nav>
                 <div className="mw-sidebar-body">
-                  {rightTab === "cards" ? (
-                    <CardPreviewPane
-                      notePath={activePath}
-                      noteContent={activeDoc ? draftContent : null}
-                      cursorLine={null}
-                      backend={backend}
-                      onOpenFullReview={(deck) => {
-                        setReviewDeckPath(deck ?? null);
-                        setMainView("cards");
-                      }}
-                    />
-                  ) : !activeDoc ? (
-                    <p className="mw-muted mw-pad">打开一篇笔记以查看引用它的笔记</p>
+                  {!activeDoc ? (
+                    <p className="mw-muted mw-pad">暂无反链</p>
                   ) : backlinks.length === 0 ? (
-                    <p className="mw-muted mw-pad">暂无其他笔记引用当前文档</p>
+                    <p className="mw-muted mw-pad">暂无反链</p>
                   ) : (
                     <div className="mw-result-list">
                       {backlinks.map((bl, idx) => (
@@ -1751,6 +1692,16 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                 <div className="mw-drawer-actions">
                   <button
                     type="button"
+                    className="mw-topbar-btn"
+                    onClick={chooseVault}
+                    title="打开或切换本地笔记目录"
+                    data-testid="drawer-choose-vault"
+                  >
+                    <FolderOpen size={14} />
+                    <span>{isDemoMode ? "打开笔记目录" : "切换目录"}</span>
+                  </button>
+                  <button
+                    type="button"
                     className="mw-icon-btn"
                     onClick={() => void handleCreateNote()}
                     title="新建笔记（⌘N，存入 knowledge/ 并带 #tmp）"
@@ -1760,10 +1711,18 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                   </button>
                   {activeDoc && (
                     <div
-                      className="mw-mode-switch mw-mode-switch-compact"
+                      ref={drawerModeRef}
+                      className={`mw-mode-switch mw-mode-switch-compact wb-sliding-track ${drawerModeGlider.visible ? "has-glider" : ""}`}
                       role="group"
                       aria-label="抽屉编辑模式"
                     >
+                      {drawerModeGlider.visible && (
+                        <span
+                          className={`mw-mode-glider wb-sliding-pill ${drawerModeGlider.animated ? "is-animated" : ""}`}
+                          style={drawerModeGlider.style}
+                          aria-hidden="true"
+                        />
+                      )}
                       <button
                         type="button"
                         className={editorMode === "live" ? "is-active" : ""}
@@ -1878,10 +1837,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     <div className="mw-drawer-empty-icon" aria-hidden="true">
                       <FileText size={22} />
                     </div>
-                    <p>
-                      按 <kbd className="mw-kbd-hint">⌘N</kbd> 立即新建一条 #tmp 随手笔记，或按{" "}
-                      <kbd className="mw-kbd-hint">⌘P</kbd> 搜索已有笔记。
-                    </p>
                     <button
                       type="button"
                       className="mw-primary-btn"
@@ -1915,7 +1870,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               <input
                 type="text"
                 className="mw-quick-input"
-                placeholder="输入文件名、标题或正文关键词…"
+                placeholder="搜索笔记…"
                 value={quickQuery}
                 onChange={(e) => {
                   quickQueryRef.current = e.target.value;

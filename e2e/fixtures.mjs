@@ -5,7 +5,8 @@ import { writeFile } from 'node:fs/promises';
 import { createWorkbench } from '../server/index.mjs';
 
 export const test = base.extend({
-  connectEnglish: async ({ page }, use, info) => {
+  tablet: null,
+  connectEnglish: async ({ page, tablet }, use, info) => {
     const configFile = info.outputPath('connections.json');
     await writeFile(
       configFile,
@@ -20,7 +21,11 @@ export const test = base.extend({
     );
     const app = await createWorkbench({
       configFile,
+      otd: tablet?.controller,
       assetDir: 'work/e2e-dist',
+      vaultDir: info.outputPath('vault'),
+      mockStatePath: info.outputPath('mock-state.json'),
+      watchVault: false,
     });
     let completed = 3;
     const english = createServer((req, res) => {

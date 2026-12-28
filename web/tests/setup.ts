@@ -1,14 +1,17 @@
-import "@testing-library/jest-dom/vitest";
 import { afterEach, vi } from "vitest";
+
+const hasDom = typeof window !== "undefined";
+if (hasDom) await import("@testing-library/jest-dom/vitest");
 
 afterEach(() => {
   vi.useRealTimers();
+  if (!hasDom) return;
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
 
 // Polyfill ResizeObserver for jsdom tests.
-if (typeof globalThis.ResizeObserver === "undefined") {
+if (hasDom && typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class ResizeObserver {
     observe() {}
     unobserve() {}
@@ -46,4 +49,71 @@ if (typeof globalThis.PointerEvent === "undefined" && typeof MouseEvent !== "und
   }
   (globalThis as unknown as { PointerEvent: typeof PointerEvent }).PointerEvent =
     PointerEventPolyfill as unknown as typeof PointerEvent;
+}
+
+// Polyfill Canvas 2D context for jsdom so components mounting InkEngine don't spam Not implemented errors.
+if (hasDom && typeof HTMLCanvasElement !== "undefined") {
+  const noop = () => {};
+  const createStubContext2d = (canvas: HTMLCanvasElement) =>
+    ({
+      canvas,
+      globalAlpha: 1,
+      globalCompositeOperation: "source-over",
+      lineWidth: 1,
+      lineCap: "butt",
+      lineJoin: "miter",
+      fillStyle: "#000",
+      strokeStyle: "#000",
+      font: "10px sans-serif",
+      textAlign: "start",
+      textBaseline: "alphabetic",
+      save: noop,
+      restore: noop,
+      scale: noop,
+      rotate: noop,
+      translate: noop,
+      transform: noop,
+      setTransform: noop,
+      resetTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      arcTo: noop,
+      ellipse: noop,
+      rect: noop,
+      clip: noop,
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      getLineDash: () => [],
+      drawImage: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: (text: string) => ({ width: text.length * 8 }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(Math.max(0, w * h * 4)),
+      }),
+      putImageData: noop,
+    }) as unknown as CanvasRenderingContext2D;
+
+  HTMLCanvasElement.prototype.getContext = function (
+    this: HTMLCanvasElement,
+    contextId: string,
+  ): ReturnType<HTMLCanvasElement["getContext"]> {
+    if (contextId === "2d") return createStubContext2d(this);
+    return null;
+  } as HTMLCanvasElement["getContext"];
+
+  HTMLCanvasElement.prototype.toDataURL = function () {
+    return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+  };
 }

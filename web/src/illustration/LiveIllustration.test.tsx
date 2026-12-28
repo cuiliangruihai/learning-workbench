@@ -1,0 +1,92 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import { LiveIllustration } from "./LiveIllustration";
+
+const frames = [
+  {
+    label: "阻塞",
+    caption: "等待资源",
+    marks: [{ kind: "rect", x: 5, y: 8, width: 80, height: 32, fill: true }],
+  },
+  {
+    label: "就绪",
+    caption: "等待调度",
+    marks: [{ kind: "text", x: 12, y: 16, text: "进程 A", color: "blue" }],
+  },
+];
+const diagram = {
+  title: "进程转换",
+  base: [
+    { kind: "ellipse", x: 10, y: 10, rx: 4, ry: 5 },
+    {
+      kind: "line",
+      points: [
+        { x: 0, y: 0 },
+        { x: 5, y: 5 },
+      ],
+      dashed: true,
+      arrow: true,
+    },
+  ],
+  frames,
+};
+
+function mockStreams() {
+  const streams: Stream[] = [];
+  class Stream {
+    close = vi.fn();
+    onmessage?: (event: { data: string }) => void;
+    constructor(public url: string) {
+      streams.push(this);
+    }
+    send(revision: string | null, data: unknown = diagram) {
+      act(() => this.onmessage?.({ data: JSON.stringify({ revision, diagram: data }) }));
+    }
+  }
+  vi.stubGlobal("EventSource", Stream);
+  return streams;
+}
+test("收起和切换只影响本地，页面隐藏时断开，重连同一版保留步骤，换题清空", () => {
+  const streams = mockStreams();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const view = render(<LiveIllustration />);
+  expect(view.container).toBeEmptyDOMElement();
+  streams[0].send("one");
+  fireEvent.click(screen.getByRole("button", { name: "就绪" }));
+  expect(screen.getByText("等待调度")).toBeVisible();
+  hidden.mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  expect(streams[0].close).toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  streams[1].send("one");
+  expect(screen.getByText("等待调度")).toBeVisible();
+  view.rerender(<LiveIllustration question={{ source: "mock", questionId: "a&b" }} />);
+  expect(streams[1].close).toHaveBeenCalled();
+  expect(streams[2].url).toBe("/api/practice/illustration?source=mock&questionId=a%26b");
+  expect(view.container).toBeEmptyDOMElement();
+  streams[2].send("two");
+  expect(screen.getByText("等待资源")).toBeVisible();
+  streams[2].send(null, null);
+  expect(view.container).toBeEmptyDOMElement();
+  view.unmount();
+  expect(streams[2].close).toHaveBeenCalled();
+});
+
+test("滑块与前后按钮同步，内容更新后回到起点", () => {
+  const streams = mockStreams();
+  render(<LiveIllustration />);
+  streams[0].send("one", { ...diagram, slider: "状态" });
+  const slider = screen.getByRole("slider");
+  const previous = screen.getByRole("button", { name: "上一步" });
+  const next = screen.getByRole("button", { name: "下一步" });
+  expect(previous).toBeDisabled();
+  fireEvent.click(next);
+  expect(next).toBeDisabled();
+  expect(slider).toHaveAttribute("aria-valuetext", "就绪");
+  fireEvent.click(previous);
+  fireEvent.change(slider, { target: { value: "1" } });
+  expect(screen.getByText("进程 A")).toBeInTheDocument();
+  streams[0].send("two", { ...diagram, slider: "状态" });
+  expect(screen.getByRole("slider")).toHaveValue("0");
+});

@@ -23,7 +23,7 @@ test('手动待办的完成和删除状态在刷新后保留', async ({
 
 // Each Playwright context gets a fresh origin-private file system. Only the
 // native picker is substituted. Chromium handles file IO, persistence and reload.
-test('从目录打开笔记、保存并重读，在复习中翻面、评分和撤销', async ({
+test('从目录打开笔记、保存并重读，右侧只保留反链面板', async ({
   page,
   connectEnglish,
 }) => {
@@ -44,15 +44,18 @@ test('从目录打开笔记、保存并重读，在复习中翻面、评分和�
     await writer.write('#flashcards/words\n\napple::苹果');
     await writer.close();
   });
-  const open = async () => {
-    await page.getByRole('button', { name: '打开笔记目录' }).click();
+  const openVaultDrawer = async () => {
+    await page.getByTestId('open-md-editor-icon').click();
+    const drawer = page.getByTestId('note-drawer');
+    await drawer.getByRole('button', { name: '打开笔记目录' }).click();
     await expect(
-      page.getByRole('region', { name: '知识卡片待刷' }),
-    ).toContainText('words');
+      drawer.getByRole('button', { name: '切换目录' }),
+    ).toBeVisible();
+    await expect(drawer).toContainText('words');
+    return drawer;
   };
-  await open();
-  await page.getByTestId('open-md-editor-icon').click();
-  const drawer = page.getByTestId('note-drawer');
+
+  const drawer = await openVaultDrawer();
   await drawer.getByRole('button', { name: '源码' }).click();
   const editor = drawer.getByRole('textbox');
   await expect(editor).toHaveValue('#flashcards/words\n\napple::苹果');
@@ -69,18 +72,109 @@ test('从目录打开笔记、保存并重读，在复习中翻面、评分和�
     return (await file.getFile()).text();
   });
   expect(saved).toBe(expected);
+
   await page.reload();
-  await open();
-  await page.getByTestId('home-start-review').click();
-  const front = page.getByTestId('review-card-front');
-  await expect(front).toContainText('apple');
-  await page.getByTestId('review-reveal-btn').click();
-  await expect(page.getByTestId('review-card-back')).toContainText(
-    '苹果（名词）',
+  const reloadedDrawer = await openVaultDrawer();
+  await reloadedDrawer.getByRole('button', { name: '源码' }).click();
+  await expect(reloadedDrawer.getByRole('textbox')).toHaveValue(expected);
+
+  await reloadedDrawer.getByTestId('expand-editor-fullscreen').click();
+  await page.getByRole('button', { name: '切换反向链接面板' }).click();
+  await expect(page.getByRole('button', { name: '卡片预览' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /反链/ })).toBeVisible();
+});
+
+test('统一练习器完成答题与自评，刷新后在学习概览保留进度', async ({
+  page,
+  connectEnglish,
+}) => {
+  const scripts = [];
+  page.on('request', (request) => {
+    if (request.resourceType() === 'script') scripts.push(request.url());
+  });
+  await connectEnglish();
+  await expect(page.getByRole('region', { name: '统一练习' })).toContainText(
+    '计算机基础',
   );
-  await page.getByRole('button', { name: /^Good/ }).click();
-  await expect(front).toHaveCount(0);
-  await page.getByRole('button', { name: /撤销上一次评分/ }).click();
-  await expect(front).toContainText('apple');
-  await expect(page.getByTestId('review-card-back')).toHaveCount(0);
+
+  await page.getByTestId('nav-practice').click();
+  const dashboard = page.getByTestId('practice-dashboard');
+  await expect(dashboard).toBeVisible();
+  expect(scripts.join('\n')).not.toMatch(/\/(SessionRunner|katex\.min)-/);
+
+  await page.getByTestId('nav-insights').click();
+  await expect(page.getByTestId('insights-strategy-once')).toContainText(
+    '已接受 1',
+  );
+  await page
+    .getByTestId('insights-strategy-once')
+    .getByRole('button', { name: '开始练习' })
+    .click();
+
+  await expect(page.getByTestId('ink-sheet')).toBeVisible();
+  expect(scripts.filter((url) => url.includes('/SessionRunner-'))).toHaveLength(
+    1,
+  );
+  expect(scripts).toContainEqual(expect.stringMatching(/\/katex\.min-/));
+  await page.getByRole('button', { name: 'T 对' }).click();
+  await expect(page.getByRole('button', { name: /下一题/ })).toBeVisible();
+  await page.getByRole('button', { name: '退出' }).click();
+
+  await page.getByTestId('nav-insights').click();
+  await expect(page.getByTestId('insights-strategy-once')).toContainText(
+    '已接受 2',
+  );
+  await page.reload();
+  await page.getByTestId('nav-insights').click();
+  await expect(page.getByTestId('insights-strategy-once')).toContainText(
+    '已接受 2',
+  );
+});
+
+test('真实库录入新题后可在学习概览开始只练一次，学科和题组可留空', async ({
+  page,
+  connectEnglish,
+}) => {
+  await connectEnglish();
+  await page.getByTestId('nav-practice').click();
+  const dashboard = page.getByTestId('practice-dashboard');
+  await dashboard.getByRole('button', { name: '真实题库' }).click();
+  await dashboard.getByRole('button', { name: '录入新题' }).click();
+  const dialog = page.getByRole('dialog', { name: '录入新题目' });
+  await dialog.getByRole('button', { name: '选择题' }).click();
+  await dialog.getByRole('button', { name: '对错判断' }).click();
+  await expect(dialog.getByLabel('学科（可选）')).toBeEmpty();
+  await dialog.getByLabel('题干').fill('引号可以标示直接引用的内容。');
+  await dialog.getByRole('button', { name: '保存题目' }).click();
+  await page.getByTestId('nav-insights').click();
+  const startBtn = page
+    .getByTestId('insights-strategy-once')
+    .getByRole('button', { name: '开始练习' });
+  await expect(startBtn).toBeEnabled();
+  await startBtn.click();
+  await expect(page.getByText(/引号可以标示直接引用/)).toBeVisible();
+});
+
+test('练习面板不再显示策略卡片、统计与多余列表标签', async ({
+  page,
+  connectEnglish,
+}) => {
+  await connectEnglish();
+  await page.getByTestId('nav-practice').click();
+  const dashboard = page.getByTestId('practice-dashboard');
+  await expect(dashboard.getByRole('region', { name: '自由组题' })).toHaveCount(
+    0,
+  );
+  await expect(
+    dashboard.getByRole('heading', { name: '按题组练习' }),
+  ).toHaveCount(0);
+  await expect(
+    dashboard.getByRole('region', { name: '当前范围复习' }),
+  ).toHaveCount(0);
+  await expect(dashboard.getByTestId('practice-strategies')).toHaveCount(0);
+  const nav = dashboard.getByRole('navigation', { name: '练习器导航' });
+  await expect(nav.getByRole('button', { name: '记忆卡 (FSRS)' })).toHaveCount(
+    0,
+  );
+  await expect(nav.getByRole('button', { name: '错题本' })).toHaveCount(0);
 });

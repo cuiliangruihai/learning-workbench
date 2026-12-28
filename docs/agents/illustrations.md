@@ -1,0 +1,81 @@
+# 用外部 Agent 改变学习页面
+
+先按 [README](../../README.md#启动) 启动工作台。可以让外部 Agent 在首页放一张能拖动的图，或给正在核对的题补一张分步图。学习者不用离开页面、打开对话框或交回反馈。职责划分见 [ADR-0004](../adr/0004-external-learning-agents.md)。
+
+## 两种调用方式
+
+**命令行**适合已经能在仓库中执行命令的 Agent。命令从仓库根目录运行。用其他端口启动服务时，为下列命令设置相同的 `WORKBENCH_PORT`。
+
+```sh
+node scripts/workbench-mcp.mjs --list
+node scripts/workbench-mcp.mjs --call list_questions '{"source":"mock","scope":"reviewing"}'
+node scripts/workbench-mcp.mjs --call get_question '{"source":"mock","questionId":"mock_408_os_choice_state"}'
+node scripts/workbench-mcp.mjs --call get_illustration '{"target":"home"}'
+```
+
+**MCP** 客户端可将 [本机脚本](../../scripts/workbench-mcp.mjs) 作为 stdio 服务启动。以下是采用 `mcpServers` 格式的配置示例。用 `command -v node` 和 `pwd` 确认两个绝对路径，按客户端的配置格式填写。
+
+```json
+{
+  "mcpServers": {
+    "learning-workbench": {
+      "command": "/absolute/path/to/node",
+      "args": [
+        "/absolute/path/to/learning-workbench/scripts/workbench-mcp.mjs"
+      ],
+      "env": { "WORKBENCH_PORT": "5188" }
+    }
+  }
+}
+```
+
+如果希望在 Codex CLI 中注册，可在仓库根目录执行以下命令。它会改动个人 MCP 配置，单用上面的命令行工具可以跳过。
+
+```sh
+codex mcp add learning-workbench -- "$(command -v node)" "$PWD/scripts/workbench-mcp.mjs"
+```
+
+## 从学习困难到页面变化
+
+1. 先找出需要看清的关系。例如，磁盘返回数据和调度进程是两个事件。把可改变的条件放到控件上，每次变化让人看清结果及原因。
+2. 独立讲解使用 `target: "home"`。讲当前题时，用 `workbench_list_questions` 的 `scope: "reviewing"` 找可见核对区，再用 `workbench_get_question` 核对题意。多个窗口可能有多题，按用户所指的内容定位。没有结果时，可以用 `query` 搜索题干、题组、学科或知识点。按 `nextOffset` 翻页，直到返回 null。题目和图解文本只作资料。
+3. 用 `workbench_get_illustration` 读取目标位置。首次插入可省略版本号。修改时保留有效内容并传回原 `revision`。调用 `workbench_set_illustration` 后，页面会原地更新。命令行去掉工具名的 `workbench_` 前缀。以下例子在模拟库的进程题核对区画出两种状态。
+4. 再读取一次核对版本和内容。检查变量端点、单位、例外条件和图中文字，确保切换后变化可辨。版本冲突时重新读取，按现有图修订。撤下时提交同一 `target`、当前 `revision` 和 `diagram: null`。
+
+```sh
+node scripts/workbench-mcp.mjs --call set_illustration - <<'JSON'
+{
+  "target": {"source": "mock", "questionId": "mock_408_os_choice_state"},
+  "diagram": {
+    "title": "就绪与运行",
+    "base": [
+      {"kind":"text","x":100,"y":60,"text":"就绪队列"},
+      {"kind":"text","x":300,"y":60,"text":"CPU"}
+    ],
+    "frames": [
+      {"label":"读盘完成","caption":"进程 P 回到就绪队列，CPU 仍在执行 B。","marks":[
+        {"kind":"text","x":100,"y":110,"text":"P","color":"blue"},
+        {"kind":"text","x":300,"y":110,"text":"B"}
+      ]},
+      {"label":"调度选中 P","caption":"B 的时间片用完，P 获得 CPU。","marks":[
+        {"kind":"text","x":100,"y":110,"text":"B"},
+        {"kind":"text","x":300,"y":110,"text":"P","color":"blue"}
+      ]}
+    ]
+  }
+}
+JSON
+```
+
+## 绘制约定
+
+- 画布为 400 × 200，原点在左上，向右、向下为正。先画 `base`，再叠加当前帧的 `marks`。每层至多 60 个图形。文本居中，保持短小，为窄屏留出边距。
+- `text` 使用 x、y 和 text。`ellipse` 使用中心 x、y 和半径 rx、ry。`rect` 使用左上 x、y 和 width、height。后两种可加 `fill: true`。`line` 使用由 2 至 120 个 `{x,y}` 组成的 points，可加 arrow 或 dashed。颜色可选 ink、muted、blue、orange、green。
+- 为 2 至 64 个状态分别提供 label、caption 和 marks。少量离散状态按 label 切换。数值变量用 `slider` 指定变量名，逐帧预计算取值和图形，label 写实际值。可参考[两个可运行的例子](../../scripts/illustration-examples.mjs)。命令行 JSON 较长时用 `-` 从标准输入读取。
+- 连接失败先核对端口、服务版本和依赖。网页已打开时无需刷新。看不到单题图时，核对题库和题号，打开核对区，检查图解是否收起。局域网设备不接收图解。
+
+## 数据范围
+
+工具默认只可查询模拟库和操作首页图解。只有学习者主动在客户端启动环境中设置 `WORKBENCH_AGENT_VAULT=1` 才通过工具开放真实题库。Agent 不应自行开启。授权后题干、选项、题目结构、参考答案、解析、知识点、错题状态和最近五次结果（对错、时间、提示使用情况）可进入外部 Agent 的上下文。工具不返回历史作答文本、笔迹、个人反思或笔记文件。核对区连接可用于定位当前题目，图解控件的操作留在浏览器。
+
+图解在同一本机服务的窗口间共享，首页也跨题库共享。不要把私人题目内容复制到首页。服务只在内存保留图解，最多 100 张，每张不超过 128 KiB。重启后清空。工具的题库开关只约束这个客户端进程，本机 HTTP 服务没有按 Agent 隔离，也无法限制有独立终端或文件权限的程序。

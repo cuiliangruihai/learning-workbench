@@ -1,0 +1,18 @@
+{
+  "name": "@workbench/ink-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./radial": "./src/radial/index.ts",
+    "./radial.css": "./src/radial/radial-menu.css"
+  },
+  "peerDependencies": {
+    "lucide-react": ">=0.400.0",
+    "react": ">=18.0.0"
+  }
+}

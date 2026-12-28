@@ -203,6 +203,26 @@ describe("CodeMirror 6 Live Preview extensions", () => {
     }
   });
 
+  it("updates shared math, table and emphasis previews when a code fence changes", () => {
+    const doc = "Intro\n~~~\n**bold** $x$\n\n| A | B |\n| -- | -- |\n| 1 | 2 |\n~~~";
+    const { view, parent, cleanup } = mountEditor(doc);
+    const widgets = ".mw-cm-strong, .mw-cm-math-widget, .mw-cm-table-widget";
+    try {
+      expect(parent.querySelectorAll(widgets)).toHaveLength(0);
+      const from = doc.indexOf("~~~");
+      view.dispatch({ changes: { from, to: from + 3, insert: "" } });
+      expect(parent.querySelectorAll(widgets)).toHaveLength(3);
+      view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("| A") } });
+      expect(parent.querySelector(".mw-cm-table-widget")).toBeNull();
+      view.dispatch({ selection: { anchor: 0 } });
+      expect(parent.querySelectorAll(widgets)).toHaveLength(3);
+      view.dispatch({ changes: { from, insert: "~~~" } });
+      expect(parent.querySelectorAll(widgets)).toHaveLength(0);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("renders Obsidian-style Live Preview for frontmatter, headings, bold, links, and tables when cursor is outside", () => {
     const doc = [
       "---",
@@ -239,6 +259,14 @@ describe("CodeMirror 6 Live Preview extensions", () => {
       const boldPos = doc.indexOf("bold text");
       view.dispatch({ selection: { anchor: boldPos } });
       expect(parent.textContent).toContain("**bold text**");
+
+      // Moving cursor across unrelated prose preserves collapsed frontmatter and table widgets
+      view.dispatch({ selection: { anchor: introPos } });
+      const tableWidgetBefore = parent.querySelector(".mw-cm-table-widget");
+      const fmPillBefore = parent.querySelector(".mw-cm-frontmatter-pill");
+      view.dispatch({ selection: { anchor: introPos + 5 } });
+      expect(parent.querySelector(".mw-cm-table-widget")).toBe(tableWidgetBefore);
+      expect(parent.querySelector(".mw-cm-frontmatter-pill")).toBe(fmPillBefore);
     } finally {
       cleanup();
     }

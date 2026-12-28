@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { CaptureResult } from "posthog-js";
 import posthog from "posthog-js/no-external";
 import { afterEach, describe, expect, it, vi } from "vitest";

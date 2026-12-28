@@ -1,0 +1,320 @@
+/* ==========================================================================
+   MyWorld Workbench — Global Tactile Spring Motion Choreography
+   GPU-composited transforms, opacity & stroke transitions across all modules
+   ========================================================================== */
+
+@keyframes wb-view-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wb-stage-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-drawer-right-in {
+  from {
+    opacity: 0.72;
+    transform: translate3d(28px, 0, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-sidebar-left-in {
+  from {
+    opacity: 0.55;
+    transform: translate3d(-18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wb-sidebar-right-in {
+  from {
+    opacity: 0.55;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wb-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wb-modal-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.955);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-popover-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.91);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.93);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-tab-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-card-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-reveal-unfold {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-pop-confirm {
+  0% {
+    transform: scale(1);
+  }
+  34% {
+    transform: scale(1.028);
+  }
+  68% {
+    transform: scale(0.994);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes wb-check-bounce {
+  0% {
+    transform: scale(0.76);
+  }
+  42% {
+    transform: scale(1.18);
+  }
+  74% {
+    transform: scale(0.95);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes wb-badge-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  45% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Multi-frequency damped horizontal impact shake for wrong answers */
+@keyframes wb-shake-error {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  16% {
+    transform: translate3d(-6px, 0, 0);
+  }
+  34% {
+    transform: translate3d(5px, 0, 0);
+  }
+  52% {
+    transform: translate3d(-3.5px, 0, 0);
+  }
+  70% {
+    transform: translate3d(2px, 0, 0);
+  }
+  86% {
+    transform: translate3d(-0.8px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wb-theme-icon-in {
+  from {
+    opacity: 0;
+    transform: rotate(-55deg) scale(0.68);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes wb-pulse-beacon {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes wb-focus-halo {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--text-accent, #c96442) 55%, transparent);
+  }
+  45% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--text-accent, #c96442) 18%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
+
+@keyframes wb-bar-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes wb-bar-grow-y {
+  from {
+    transform: scaleY(0.08);
+    opacity: 0.25;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes wb-radar-bloom {
+  from {
+    opacity: 0.15;
+    transform: scale(0.58);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes wb-orbit-drift {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wb-audio-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--eng-accent, var(--text-accent)) 42%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 10px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Shared sliding indicator base (GPU transform + size morph) */
+.wb-sliding-track {
+  position: relative;
+}
+
+.wb-sliding-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, width, height;
+}
+
+.wb-sliding-pill.is-animated {
+  transition:
+    transform var(--wb-dur-snap) var(--wb-spring-snappy),
+    width var(--wb-dur-snap) var(--wb-spring-snappy),
+    height var(--wb-dur-snap) var(--wb-spring-snappy),
+    opacity var(--wb-dur-fast) var(--wb-ease-out-expo);
+}
+
+/* Global accessibility guard: collapse all motion cleanly when user requests reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

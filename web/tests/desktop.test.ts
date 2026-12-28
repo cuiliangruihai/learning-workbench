@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TauriAdapter } from "@/contracts/ipc";

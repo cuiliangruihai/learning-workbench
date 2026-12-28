@@ -1,0 +1,301 @@
+@keyframes ink-radial-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.74);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes ink-radial-slot-bloom {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.62);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes ink-hub-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ink-radial-backdrop {
+  --ink-ease-out: var(--wb-ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+  --ink-spring-snappy: var(
+    --wb-spring-snappy,
+    linear(
+      0,
+      0.0779,
+      0.2542,
+      0.4621,
+      0.6584,
+      0.8202,
+      0.939,
+      1.0161,
+      1.0581,
+      1.0741,
+      1.0727,
+      1.0615,
+      1.0463,
+      1.031,
+      1.0177,
+      1.0076,
+      1.0006,
+      0.9966,
+      0.9947,
+      0.9944,
+      1
+    )
+  );
+  --ink-spring-bouncy: var(
+    --wb-spring-bouncy,
+    linear(
+      0,
+      0.0909,
+      0.2983,
+      0.5415,
+      0.7655,
+      0.9405,
+      1.0564,
+      1.1171,
+      1.1342,
+      1.1221,
+      1.0943,
+      1.0616,
+      1.0315,
+      1.008,
+      0.9925,
+      0.9843,
+      0.982,
+      0.9836,
+      0.9873,
+      0.9917,
+      0.9958,
+      0.9989,
+      1
+    )
+  );
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+}
+
+.ink-radial-backdrop.is-holding {
+  pointer-events: none;
+}
+
+.ink-radial-ring {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: color-mix(
+    in srgb,
+    var(--ink-radial-surface, var(--pw-surface, #faf9f5)) 86%,
+    transparent
+  );
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--ink-radial-text, var(--pw-text, #23221f)) 12%,
+      transparent
+    );
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.2),
+    0 2px 8px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 35%, transparent);
+  animation: ink-radial-pop 420ms var(--ink-spring-bouncy) both;
+  user-select: none;
+}
+
+.ink-radial-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ink-radial-wedge {
+  opacity: 0;
+  transition:
+    transform 320ms var(--ink-spring-snappy),
+    opacity 120ms var(--ink-ease-out);
+}
+
+.ink-radial-wedge.is-visible {
+  opacity: 1;
+}
+
+.ink-radial-wedge path {
+  fill: color-mix(
+    in srgb,
+    var(--ink-radial-accent, var(--pw-accent, #c44525)) 18%,
+    var(--ink-radial-text, var(--pw-text, #23221f)) 6%
+  );
+}
+
+.ink-radial-slot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-radial-text, var(--pw-text, #23221f));
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  padding: 0;
+  animation: ink-radial-slot-bloom 360ms var(--ink-spring-bouncy)
+    calc(var(--ink-slot-i, 0) * 16ms) backwards;
+  transition:
+    transform 320ms var(--ink-spring-bouncy),
+    color 120ms var(--ink-ease-out),
+    border-color 120ms var(--ink-ease-out),
+    background-color 120ms var(--ink-ease-out);
+}
+
+.ink-radial-slot.has-label {
+  width: 44px;
+  height: 44px;
+}
+
+.ink-radial-slot-label {
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ink-radial-slot.is-accent:not(:disabled) {
+  color: var(--ink-radial-accent, var(--pw-accent, #c44525));
+}
+
+.ink-radial-slot.is-hovered:not(:disabled) {
+  transform: translate(-50%, -50%) scale(1.2);
+  color: var(--ink-radial-accent, var(--pw-accent, #c44525));
+}
+
+.ink-radial-slot.is-active {
+  background: color-mix(
+    in srgb,
+    var(--ink-radial-accent, var(--pw-accent, #c44525)) 16%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--ink-radial-accent, var(--pw-accent, #c44525)) 55%,
+    transparent
+  );
+  color: var(--ink-radial-accent, var(--pw-accent, #c44525));
+}
+
+.ink-radial-slot:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.ink-radial-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #23221f;
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.45),
+    0 1px 4px rgba(0, 0, 0, 0.22);
+  border: 2px solid
+    color-mix(
+      in srgb,
+      var(--ink-radial-surface, var(--pw-surface, #faf9f5)) 92%,
+      transparent
+    );
+}
+
+.ink-radial-slot.is-active .ink-radial-swatch {
+  box-shadow:
+    0 0 0 2px var(--ink-radial-accent, var(--pw-accent, #c44525)),
+    0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+.ink-radial-hub {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--ink-radial-text, var(--pw-text, #23221f)) 10%,
+      transparent
+    );
+  background: color-mix(
+    in srgb,
+    var(--ink-radial-bg, var(--pw-bg, #f4f2ec)) 86%,
+    transparent
+  );
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
+  color: var(--ink-radial-text, var(--pw-text, #23221f));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.ink-radial-hub-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: ink-hub-pop 280ms var(--ink-spring-snappy) both;
+}
+
+.ink-radial-hub-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ink-radial-hub-close {
+  color: var(--ink-radial-muted, var(--pw-muted, #6e6c66));
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ink-radial-ring,
+  .ink-radial-slot,
+  .ink-radial-hub-label {
+    animation: none !important;
+  }
+  .ink-radial-wedge,
+  .ink-radial-slot {
+    transition-duration: 0.01ms !important;
+  }
+}

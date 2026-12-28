@@ -138,6 +138,9 @@ test('重启后保留连接设置，静态资源路由不公开配置文件', as
   });
   config.projects.math.url = 'http://localhost:4321/'.padEnd(2048, 'x');
   const input = structuredClone(config);
+  // Addresses pasted from rich text can include full-width and non-breaking spaces.
+  input.projects.english.url =
+    '\u3000' + config.projects.english.url + '\u00a0';
   input.projects.computer.url = '   ';
   const saved = await saveConfig(base, input, {
     'content-type': 'Application/JSON ; charset=utf-8',
@@ -295,4 +298,33 @@ test('配置请求过大或 JSON 残缺时返回 400 且不写入', async (t) =>
     assert.match((await res.json()).error, reason);
   }
   assert.deepEqual(await readConfig(base), initial);
+});
+
+test('带哈希的脚本和样式按客户端能力压缩，保留原文和 HEAD 语义', async (t) => {
+  const { base, assetDir } = await startWorkbench(t);
+  await mkdir(assetDir + '/assets');
+  const body = '/* 学习工作台 */\n'.repeat(500);
+  for (const ext of ['js', 'css']) {
+    const path = '/assets/main-a_2-xYz9.' + ext;
+    const get = (accept, method = 'GET') =>
+      fetch(base + path, { method, headers: { 'accept-encoding': accept } });
+    assert.equal((await get('gzip')).status, 404);
+    await writeFile(assetDir + path, body);
+    const encoded = await get('br, GZip; q=0.8');
+    assert.equal(encoded.headers.get('content-encoding'), 'gzip');
+    assert.equal(encoded.headers.get('vary'), 'Accept-Encoding');
+    const length = Number(encoded.headers.get('content-length'));
+    assert.ok(length > 0 && length < Buffer.byteLength(body));
+    assert.equal(await encoded.text(), body);
+    const head = await get('gzip', 'HEAD');
+    assert.equal(head.headers.get('content-encoding'), 'gzip');
+    assert.equal(Number(head.headers.get('content-length')), length);
+    assert.equal(await head.text(), '');
+    for (const accept of ['identity', 'gzip;q=0, *;q=1']) {
+      const plain = await get(accept);
+      assert.equal(plain.headers.get('content-encoding'), null);
+      assert.equal(plain.headers.get('vary'), 'Accept-Encoding');
+      assert.equal(await plain.text(), body);
+    }
+  }
 });

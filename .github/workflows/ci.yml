@@ -4,9 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
 
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -14,29 +16,64 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      contracts: ${{ steps.scope.outputs.contracts }}
+      rust: ${{ steps.scope.outputs.rust }}
+      browser: ${{ steps.scope.outputs.browser }}
+      native: ${{ steps.scope.outputs.native }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      # A superseded push may never have finished its checks.
+      - name: Find last successful main push
+        if: github.event_name == 'push'
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          base=$(gh api "$runs?event=push&branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty') || base=''
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Select checks
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || steps.main.outputs.sha }}
+        run: node scripts/ci-scope.mjs "$BASE" >> "$GITHUB_OUTPUT"
       - run: npm ci
         env:
           HUSKY: '0'
+      - name: Check formatting, documentation and analytics
+        if: steps.scope.outputs.code == 'false'
+        run: |
+          npm run format:check
+          npm run test:infra
+          npm run audit:analytics
       - run: npm run check -- --coverage
+        if: steps.scope.outputs.code == 'true'
       - name: Summarize changed lines
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.code == 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/coverage-changed.mjs --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
       - run: npx --no-install playwright install --with-deps --only-shell chromium
+        if: steps.scope.outputs.browser == 'true'
       - run: npm run test:e2e
+        if: steps.scope.outputs.browser == 'true'
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.scope.outputs.code == 'true'
         with:
           name: web-server-reports
           path: |
@@ -44,7 +81,7 @@ jobs:
             work/reports/
           retention-days: 5
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && steps.scope.outputs.browser == 'true'
         with:
           name: playwright-failures
           path: work/playwright/
@@ -52,6 +89,8 @@ jobs:
           retention-days: 5
 
   contracts:
+    needs: check
+    if: needs.check.outputs.contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -77,8 +116,12 @@ jobs:
           retention-days: 5
 
   desktop:
+    needs: check
+    if: needs.check.outputs.rust == 'true' || needs.check.outputs.browser == 'true' || needs.check.outputs.native == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      LLVM_COV_VERSION: '0.9.4'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,34 +129,54 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: actions/cache@v4
+        if: needs.check.outputs.rust == 'true'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: npm run test:rust
+        if: needs.check.outputs.rust == 'true'
       - run: rustup component add llvm-tools-preview
-      - run: cargo install cargo-llvm-cov --version 0.9.4 --locked
+        if: needs.check.outputs.rust == 'true'
+      - uses: actions/cache@v4
+        if: needs.check.outputs.rust == 'true'
+        id: llvm-cov
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-llvm-cov-${{ env.LLVM_COV_VERSION }}
+      - run: cargo install cargo-llvm-cov --version "$LLVM_COV_VERSION" --locked
+        if: needs.check.outputs.rust == 'true' && steps.llvm-cov.outputs.cache-hit != 'true'
       - run: npm run coverage:rust
+        if: needs.check.outputs.rust == 'true'
       - name: Summarize changed Rust lines
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.check.outputs.rust == 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/coverage-changed.mjs --rust --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && needs.check.outputs.rust == 'true'
         with:
           name: rust-coverage
           path: work/coverage/rust.info
           retention-days: 5
       - run: npm ci
+        if: needs.check.outputs.browser == 'true' || needs.check.outputs.native == 'true'
         env:
           HUSKY: '0'
+      - name: Check macOS tablet mapper and OCR, build and verify QuickInk
+        if: needs.check.outputs.browser == 'true' || needs.check.outputs.native == 'true'
+        run: |
+          node --test server/tablet-native.test.mjs server/handwriting-ocr.test.mjs
+          npm run build:quick-ink
       - run: npx --no-install playwright install --only-shell chromium
+        if: needs.check.outputs.browser == 'true'
       - run: npm run test:visual
+        if: needs.check.outputs.browser == 'true'
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && needs.check.outputs.browser == 'true'
         with:
           name: visual-diffs-macos
           path: work/playwright/

@@ -215,7 +215,9 @@ impl VaultIndex {
             }
         }
 
-        // Fast incremental warm-start path when vault was previously indexed.
+        // Fast incremental warm-start path when vault was previously indexed:
+        // parse changed/added files in parallel, then apply all deletes, upserts,
+        // and one deduplicated backlink recompute inside a single SQLite transaction.
         if !existing_stats.is_empty() {
             let deleted_paths: Vec<String> = existing_stats
                 .keys()
@@ -223,20 +225,26 @@ impl VaultIndex {
                 .cloned()
                 .collect();
 
-            for del in &deleted_paths {
-                if let Ok(vp) = VaultPath::parse(del) {
-                    self.remove_file(&vp)?;
-                }
-            }
-
-            for (vpath, _abs) in &md_entries {
-                let _ = self.reindex_file(vault_root, vpath);
-            }
-
+            let prepared_notes = prepare_index_rows(md_entries);
             let non_md_total_files = total_files.saturating_sub(seen_md_paths.len());
             let non_md_book_files = book_all_files.saturating_sub(book_md_files_total);
-            let duration_ms = started.elapsed().as_millis() as u64;
+
             let tx = self.conn.transaction().map_err(db_err)?;
+            let mut affected_targets: HashSet<String> = HashSet::new();
+
+            for del in &deleted_paths {
+                delete_note_in_tx(&tx, del, &mut affected_targets)?;
+            }
+
+            for row in &prepared_notes {
+                upsert_prepared_row_in_tx(&tx, row, &mut affected_targets)?;
+            }
+
+            if !affected_targets.is_empty() {
+                recompute_backlinks_for_targets(&tx, &affected_targets)?;
+            }
+
+            let duration_ms = started.elapsed().as_millis() as u64;
             set_meta(&tx, "vault_root", &vault_root_str)?;
             set_meta(&tx, "non_md_total_files", &non_md_total_files.to_string())?;
             set_meta(&tx, "non_md_book_files", &non_md_book_files.to_string())?;
@@ -246,42 +254,7 @@ impl VaultIndex {
         }
 
         // Parallel read + Markdown/YAML parsing + JSON/lowercasing preparation across CPU cores.
-        let prepared_notes: Vec<PreparedIndexRow> = md_entries
-            .into_par_iter()
-            .filter_map(|(vpath, abs_path)| {
-                let meta = std::fs::metadata(&abs_path).ok()?;
-                let raw_bytes = std::fs::read(&abs_path).ok()?;
-                let content = match String::from_utf8(raw_bytes) {
-                    Ok(s) => s,
-                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-                };
-                let size = meta.len();
-                let mtime_ms = system_time_to_ms(meta.modified());
-                let ctime_ms = system_time_to_ms_opt(meta.created()).unwrap_or(mtime_ms);
-                let parsed = parse_markdown_full(&vpath, &content, size, ctime_ms, mtime_ms);
-                let fields = IndexedNoteFields::from_parsed(&vpath, &parsed).ok()?;
-                let prop_keys: Vec<(String, String)> = parsed
-                    .record
-                    .properties
-                    .keys()
-                    .map(|k| (k.to_lowercase(), k.clone()))
-                    .collect();
-                let norm_links: Vec<NormalizedLinkTarget> = parsed
-                    .record
-                    .links
-                    .iter()
-                    .filter_map(|l| normalize_link_target(&l.target))
-                    .collect();
-                let is_book = vpath.as_str().starts_with("book/");
-                Some(PreparedIndexRow {
-                    fields,
-                    tags: parsed.record.tags,
-                    prop_keys,
-                    norm_links,
-                    is_book,
-                })
-            })
-            .collect();
+        let prepared_notes = prepare_index_rows(md_entries);
 
         let markdown_files = prepared_notes.len();
         let book_md_files = prepared_notes.iter().filter(|row| row.is_book).count();
@@ -483,211 +456,11 @@ impl VaultIndex {
         }
 
         let mut parsed = parse_markdown_full(rel, content, size, ctime_ms, mtime_ms);
-        let fields = IndexedNoteFields::from_parsed(rel, &parsed)?;
+        let row = PreparedIndexRow::from_parsed(rel, &parsed)?;
 
         let tx = self.conn.transaction().map_err(db_err)?;
-
-        let existing_rowid: Option<i64> = tx
-            .query_row(
-                "SELECT rowid FROM notes WHERE path = ?1",
-                params![fields.path],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-
         let mut affected_targets: HashSet<String> = HashSet::new();
-        affected_targets.insert(fields.title_lower.clone());
-
-        if existing_rowid.is_some() {
-            let mut stmt = tx
-                .prepare("SELECT target_stem_lower FROM note_links WHERE from_path = ?1")
-                .map_err(db_err)?;
-            let rows = stmt
-                .query_map(params![fields.path], |r| r.get::<_, String>(0))
-                .map_err(db_err)?;
-            for t in rows {
-                affected_targets.insert(t.map_err(db_err)?);
-            }
-        }
-
-        let rowid = if let Some(rid) = existing_rowid {
-            tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", params![rid])
-                .map_err(db_err)?;
-            tx.execute("DELETE FROM notes_cjk_fts WHERE rowid = ?1", params![rid])
-                .map_err(db_err)?;
-            tx.execute(
-                "UPDATE notes SET
-                    path_lower = ?2,
-                    path_no_ext_lower = ?3,
-                    title = ?4,
-                    title_lower = ?5,
-                    folder = ?6,
-                    folder_lower = ?7,
-                    ext = ?8,
-                    size = ?9,
-                    ctime_ms = ?10,
-                    mtime_ms = ?11,
-                    human_reviewed = ?12,
-                    is_draft = ?13,
-                    is_recent_excluded = ?14,
-                    snippet = ?15,
-                    tags_packed = ?16,
-                    tags_lower = ?17,
-                    headings_lower = ?18,
-                    record_json = ?19
-                 WHERE rowid = ?1",
-                params![
-                    rid,
-                    fields.path_lower,
-                    fields.path_no_ext_lower,
-                    fields.title,
-                    fields.title_lower,
-                    fields.folder,
-                    fields.folder_lower,
-                    fields.ext,
-                    fields.size,
-                    fields.ctime_ms,
-                    fields.mtime_ms,
-                    fields.human_reviewed,
-                    fields.is_draft,
-                    fields.is_recent_excluded,
-                    fields.snippet,
-                    fields.tags_packed,
-                    fields.tags_lower,
-                    fields.headings_lower,
-                    fields.record_json,
-                ],
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "INSERT INTO note_search_blob (note_id, blob) VALUES (?1, ?2)
-                 ON CONFLICT(note_id) DO UPDATE SET blob = excluded.blob",
-                params![rid, fields.search_blob],
-            )
-            .map_err(db_err)?;
-            tx.execute("DELETE FROM note_tags WHERE path = ?1", params![fields.path])
-                .map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM note_properties WHERE path = ?1",
-                params![fields.path],
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM note_links WHERE from_path = ?1",
-                params![fields.path],
-            )
-            .map_err(db_err)?;
-            rid
-        } else {
-            tx.execute(
-                "INSERT INTO notes (
-                    path, path_lower, path_no_ext_lower, title, title_lower,
-                    folder, folder_lower, ext, size, ctime_ms, mtime_ms,
-                    human_reviewed, is_draft, is_recent_excluded, backlinks_count,
-                    snippet, tags_packed, tags_lower, headings_lower, record_json
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5,
-                    ?6, ?7, ?8, ?9, ?10, ?11,
-                    ?12, ?13, ?14, 0,
-                    ?15, ?16, ?17, ?18, ?19
-                )",
-                params![
-                    fields.path,
-                    fields.path_lower,
-                    fields.path_no_ext_lower,
-                    fields.title,
-                    fields.title_lower,
-                    fields.folder,
-                    fields.folder_lower,
-                    fields.ext,
-                    fields.size,
-                    fields.ctime_ms,
-                    fields.mtime_ms,
-                    fields.human_reviewed,
-                    fields.is_draft,
-                    fields.is_recent_excluded,
-                    fields.snippet,
-                    fields.tags_packed,
-                    fields.tags_lower,
-                    fields.headings_lower,
-                    fields.record_json,
-                ],
-            )
-            .map_err(db_err)?;
-            let rid = tx.last_insert_rowid();
-            tx.execute(
-                "INSERT INTO note_search_blob (note_id, blob) VALUES (?1, ?2)",
-                params![rid, fields.search_blob],
-            )
-            .map_err(db_err)?;
-            rid
-        };
-
-        tx.execute(
-            "INSERT INTO notes_fts (rowid, path, title, path_text, tags, headings, body)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                rowid,
-                fields.path,
-                fields.title_lower,
-                fields.path_lower,
-                fields.tags_lower,
-                fields.headings_lower,
-                fields.body_lower,
-            ],
-        )
-        .map_err(db_err)?;
-
-        tx.execute(
-            "INSERT INTO notes_cjk_fts (rowid, content) VALUES (?1, ?2)",
-            params![rowid, fields.cjk_fts_text],
-        )
-        .map_err(db_err)?;
-
-        {
-            let mut stmt_tag = tx
-                .prepare("INSERT OR IGNORE INTO note_tags (path, tag) VALUES (?1, ?2)")
-                .map_err(db_err)?;
-            for tag in &parsed.record.tags {
-                stmt_tag.execute(params![fields.path, tag]).map_err(db_err)?;
-            }
-
-            let mut stmt_prop = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO note_properties (path, prop_key_lower, prop_key)
-                     VALUES (?1, ?2, ?3)",
-                )
-                .map_err(db_err)?;
-            for prop_key in parsed.record.properties.keys() {
-                stmt_prop
-                    .execute(params![fields.path, prop_key.to_lowercase(), prop_key])
-                    .map_err(db_err)?;
-            }
-
-            let mut stmt_link = tx
-                .prepare(
-                    "INSERT INTO note_links (
-                        from_path, target_stem_lower, raw_target, raw_target_no_ext_lower, has_slash
-                     ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                )
-                .map_err(db_err)?;
-            for link in &parsed.record.links {
-                if let Some(norm) = normalize_link_target(&link.target) {
-                    affected_targets.insert(norm.stem_lower.clone());
-                    stmt_link
-                        .execute(params![
-                            fields.path,
-                            norm.stem_lower,
-                            norm.raw_target,
-                            norm.raw_target_no_ext_lower,
-                            i32::from(norm.has_slash),
-                        ])
-                        .map_err(db_err)?;
-                }
-            }
-        }
-
+        let rowid = upsert_prepared_row_in_tx(&tx, &row, &mut affected_targets)?;
         recompute_backlinks_for_targets(&tx, &affected_targets)?;
 
         let backlinks_count: i64 = tx
@@ -707,43 +480,11 @@ impl VaultIndex {
     /// Removes a file from the index and updates affected backlink counts. Idempotent.
     pub fn remove_file(&mut self, rel: &VaultPath) -> MwResult<()> {
         let tx = self.conn.transaction().map_err(db_err)?;
-        let existing_rowid: Option<i64> = tx
-            .query_row(
-                "SELECT rowid FROM notes WHERE path = ?1",
-                params![rel.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_err)?;
-
-        let Some(rid) = existing_rowid else {
-            tx.commit().map_err(db_err)?;
-            return Ok(());
-        };
-
         let mut affected_targets: HashSet<String> = HashSet::new();
-        {
-            let mut stmt = tx
-                .prepare("SELECT target_stem_lower FROM note_links WHERE from_path = ?1")
-                .map_err(db_err)?;
-            let rows = stmt
-                .query_map(params![rel.as_str()], |r| r.get::<_, String>(0))
-                .map_err(db_err)?;
-            for t in rows {
-                affected_targets.insert(t.map_err(db_err)?);
-            }
+        delete_note_in_tx(&tx, rel.as_str(), &mut affected_targets)?;
+        if !affected_targets.is_empty() {
+            recompute_backlinks_for_targets(&tx, &affected_targets)?;
         }
-
-        tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", params![rid])
-            .map_err(db_err)?;
-        tx.execute("DELETE FROM notes_cjk_fts WHERE rowid = ?1", params![rid])
-            .map_err(db_err)?;
-        tx.execute("DELETE FROM note_search_blob WHERE note_id = ?1", params![rid])
-            .map_err(db_err)?;
-        tx.execute("DELETE FROM notes WHERE rowid = ?1", params![rid])
-            .map_err(db_err)?;
-
-        recompute_backlinks_for_targets(&tx, &affected_targets)?;
         tx.commit().map_err(db_err)?;
         Ok(())
     }
@@ -1417,6 +1158,313 @@ struct PreparedIndexRow {
     prop_keys: Vec<(String, String)>,
     norm_links: Vec<NormalizedLinkTarget>,
     is_book: bool,
+}
+
+impl PreparedIndexRow {
+    fn from_parsed(vpath: &VaultPath, parsed: &ParsedNote) -> MwResult<Self> {
+        let fields = IndexedNoteFields::from_parsed(vpath, parsed)?;
+        let prop_keys: Vec<(String, String)> = parsed
+            .record
+            .properties
+            .keys()
+            .map(|k| (k.to_lowercase(), k.clone()))
+            .collect();
+        let norm_links: Vec<NormalizedLinkTarget> = parsed
+            .record
+            .links
+            .iter()
+            .filter_map(|l| normalize_link_target(&l.target))
+            .collect();
+        let is_book = vpath.as_str().starts_with("book/");
+        Ok(Self {
+            fields,
+            tags: parsed.record.tags.clone(),
+            prop_keys,
+            norm_links,
+            is_book,
+        })
+    }
+}
+
+fn prepare_index_rows(md_entries: Vec<(VaultPath, PathBuf)>) -> Vec<PreparedIndexRow> {
+    if md_entries.is_empty() {
+        return Vec::new();
+    }
+    md_entries
+        .into_par_iter()
+        .filter_map(|(vpath, abs_path)| {
+            let meta = std::fs::metadata(&abs_path).ok()?;
+            let raw_bytes = std::fs::read(&abs_path).ok()?;
+            let content = match String::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            };
+            let size = meta.len();
+            let mtime_ms = system_time_to_ms(meta.modified());
+            let ctime_ms = system_time_to_ms_opt(meta.created()).unwrap_or(mtime_ms);
+            let parsed = parse_markdown_full(&vpath, &content, size, ctime_ms, mtime_ms);
+            PreparedIndexRow::from_parsed(&vpath, &parsed).ok()
+        })
+        .collect()
+}
+
+fn upsert_prepared_row_in_tx(
+    tx: &Transaction<'_>,
+    row: &PreparedIndexRow,
+    affected_targets: &mut HashSet<String>,
+) -> MwResult<i64> {
+    let fields = &row.fields;
+    let existing_rowid: Option<i64> = tx
+        .prepare_cached("SELECT rowid FROM notes WHERE path = ?1")
+        .map_err(db_err)?
+        .query_row(params![fields.path], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+
+    affected_targets.insert(fields.title_lower.clone());
+
+    if existing_rowid.is_some() {
+        let mut stmt = tx
+            .prepare_cached("SELECT target_stem_lower FROM note_links WHERE from_path = ?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![fields.path], |r| r.get::<_, String>(0))
+            .map_err(db_err)?;
+        for t in rows {
+            affected_targets.insert(t.map_err(db_err)?);
+        }
+    }
+
+    let rowid = if let Some(rid) = existing_rowid {
+        tx.prepare_cached("DELETE FROM notes_fts WHERE rowid = ?1")
+            .map_err(db_err)?
+            .execute(params![rid])
+            .map_err(db_err)?;
+        tx.prepare_cached("DELETE FROM notes_cjk_fts WHERE rowid = ?1")
+            .map_err(db_err)?
+            .execute(params![rid])
+            .map_err(db_err)?;
+        tx.prepare_cached(
+            "UPDATE notes SET
+                path_lower = ?2,
+                path_no_ext_lower = ?3,
+                title = ?4,
+                title_lower = ?5,
+                folder = ?6,
+                folder_lower = ?7,
+                ext = ?8,
+                size = ?9,
+                ctime_ms = ?10,
+                mtime_ms = ?11,
+                human_reviewed = ?12,
+                is_draft = ?13,
+                is_recent_excluded = ?14,
+                snippet = ?15,
+                tags_packed = ?16,
+                tags_lower = ?17,
+                headings_lower = ?18,
+                record_json = ?19
+             WHERE rowid = ?1",
+        )
+        .map_err(db_err)?
+        .execute(params![
+            rid,
+            fields.path_lower,
+            fields.path_no_ext_lower,
+            fields.title,
+            fields.title_lower,
+            fields.folder,
+            fields.folder_lower,
+            fields.ext,
+            fields.size,
+            fields.ctime_ms,
+            fields.mtime_ms,
+            fields.human_reviewed,
+            fields.is_draft,
+            fields.is_recent_excluded,
+            fields.snippet,
+            fields.tags_packed,
+            fields.tags_lower,
+            fields.headings_lower,
+            fields.record_json,
+        ])
+        .map_err(db_err)?;
+        tx.prepare_cached(
+            "INSERT INTO note_search_blob (note_id, blob) VALUES (?1, ?2)
+             ON CONFLICT(note_id) DO UPDATE SET blob = excluded.blob",
+        )
+        .map_err(db_err)?
+        .execute(params![rid, fields.search_blob])
+        .map_err(db_err)?;
+        tx.prepare_cached("DELETE FROM note_tags WHERE path = ?1")
+            .map_err(db_err)?
+            .execute(params![fields.path])
+            .map_err(db_err)?;
+        tx.prepare_cached("DELETE FROM note_properties WHERE path = ?1")
+            .map_err(db_err)?
+            .execute(params![fields.path])
+            .map_err(db_err)?;
+        tx.prepare_cached("DELETE FROM note_links WHERE from_path = ?1")
+            .map_err(db_err)?
+            .execute(params![fields.path])
+            .map_err(db_err)?;
+        rid
+    } else {
+        tx.prepare_cached(
+            "INSERT INTO notes (
+                path, path_lower, path_no_ext_lower, title, title_lower,
+                folder, folder_lower, ext, size, ctime_ms, mtime_ms,
+                human_reviewed, is_draft, is_recent_excluded, backlinks_count,
+                snippet, tags_packed, tags_lower, headings_lower, record_json
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, 0,
+                ?15, ?16, ?17, ?18, ?19
+            )",
+        )
+        .map_err(db_err)?
+        .execute(params![
+            fields.path,
+            fields.path_lower,
+            fields.path_no_ext_lower,
+            fields.title,
+            fields.title_lower,
+            fields.folder,
+            fields.folder_lower,
+            fields.ext,
+            fields.size,
+            fields.ctime_ms,
+            fields.mtime_ms,
+            fields.human_reviewed,
+            fields.is_draft,
+            fields.is_recent_excluded,
+            fields.snippet,
+            fields.tags_packed,
+            fields.tags_lower,
+            fields.headings_lower,
+            fields.record_json,
+        ])
+        .map_err(db_err)?;
+        let rid = tx.last_insert_rowid();
+        tx.prepare_cached("INSERT INTO note_search_blob (note_id, blob) VALUES (?1, ?2)")
+            .map_err(db_err)?
+            .execute(params![rid, fields.search_blob])
+            .map_err(db_err)?;
+        rid
+    };
+
+    tx.prepare_cached(
+        "INSERT INTO notes_fts (rowid, path, title, path_text, tags, headings, body)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .map_err(db_err)?
+    .execute(params![
+        rowid,
+        fields.path,
+        fields.title_lower,
+        fields.path_lower,
+        fields.tags_lower,
+        fields.headings_lower,
+        fields.body_lower,
+    ])
+    .map_err(db_err)?;
+
+    tx.prepare_cached("INSERT INTO notes_cjk_fts (rowid, content) VALUES (?1, ?2)")
+        .map_err(db_err)?
+        .execute(params![rowid, fields.cjk_fts_text])
+        .map_err(db_err)?;
+
+    {
+        let mut stmt_tag = tx
+            .prepare_cached("INSERT OR IGNORE INTO note_tags (path, tag) VALUES (?1, ?2)")
+            .map_err(db_err)?;
+        for tag in &row.tags {
+            stmt_tag.execute(params![fields.path, tag]).map_err(db_err)?;
+        }
+
+        let mut stmt_prop = tx
+            .prepare_cached(
+                "INSERT OR IGNORE INTO note_properties (path, prop_key_lower, prop_key)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .map_err(db_err)?;
+        for (key_lower, prop_key) in &row.prop_keys {
+            stmt_prop
+                .execute(params![fields.path, key_lower, prop_key])
+                .map_err(db_err)?;
+        }
+
+        let mut stmt_link = tx
+            .prepare_cached(
+                "INSERT INTO note_links (
+                    from_path, target_stem_lower, raw_target, raw_target_no_ext_lower, has_slash
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(db_err)?;
+        for norm in &row.norm_links {
+            affected_targets.insert(norm.stem_lower.clone());
+            stmt_link
+                .execute(params![
+                    fields.path,
+                    norm.stem_lower,
+                    norm.raw_target,
+                    norm.raw_target_no_ext_lower,
+                    i32::from(norm.has_slash),
+                ])
+                .map_err(db_err)?;
+        }
+    }
+
+    Ok(rowid)
+}
+
+fn delete_note_in_tx(
+    tx: &Transaction<'_>,
+    path: &str,
+    affected_targets: &mut HashSet<String>,
+) -> MwResult<()> {
+    let existing_rowid: Option<i64> = tx
+        .prepare_cached("SELECT rowid FROM notes WHERE path = ?1")
+        .map_err(db_err)?
+        .query_row(params![path], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(rid) = existing_rowid else {
+        return Ok(());
+    };
+
+    {
+        let mut stmt = tx
+            .prepare_cached("SELECT target_stem_lower FROM note_links WHERE from_path = ?1")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![path], |r| r.get::<_, String>(0))
+            .map_err(db_err)?;
+        for t in rows {
+            affected_targets.insert(t.map_err(db_err)?);
+        }
+    }
+
+    tx.prepare_cached("DELETE FROM notes_fts WHERE rowid = ?1")
+        .map_err(db_err)?
+        .execute(params![rid])
+        .map_err(db_err)?;
+    tx.prepare_cached("DELETE FROM notes_cjk_fts WHERE rowid = ?1")
+        .map_err(db_err)?
+        .execute(params![rid])
+        .map_err(db_err)?;
+    tx.prepare_cached("DELETE FROM note_search_blob WHERE note_id = ?1")
+        .map_err(db_err)?
+        .execute(params![rid])
+        .map_err(db_err)?;
+    tx.prepare_cached("DELETE FROM notes WHERE rowid = ?1")
+        .map_err(db_err)?
+        .execute(params![rid])
+        .map_err(db_err)?;
+
+    Ok(())
 }
 
 struct IndexedNoteFields {
@@ -2395,5 +2443,53 @@ created: 2026-01-{:02}\n\
             p99 < budget_ms,
             "expected P99 search latency < {budget_ms}ms, got P99={p99:.2}ms (P50={p50:.2}ms, P95={p95:.2}ms, max={max:.2}ms)"
         );
+    }
+
+    #[test]
+    fn batched_warm_start_index_vault_handles_adds_edits_and_deletes_atomically() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("knowledge")).unwrap();
+        std::fs::write(root.join("knowledge/目标.md"), "# 目标\n基础定义。").unwrap();
+        std::fs::write(root.join("knowledge/保留引用.md"), "引用 [[目标]]。").unwrap();
+        std::fs::write(root.join("knowledge/待删引用.md"), "旧引用 [[目标]]。").unwrap();
+
+        let db_path = root.join(".cache/index.db");
+        let mut idx = VaultIndex::open(&db_path).unwrap();
+        let initial = idx.index_vault(root).unwrap();
+        assert_eq!(initial.markdown_files, 3);
+        let target_vp = VaultPath::parse("knowledge/目标.md").unwrap();
+        assert_eq!(idx.get_note(&target_vp).unwrap().unwrap().backlinks_count, 2);
+
+        // Simultaneously delete one note, edit another, and add a new note between warm starts.
+        std::fs::remove_file(root.join("knowledge/待删引用.md")).unwrap();
+        std::fs::write(
+            root.join("knowledge/保留引用.md"),
+            "已更新内容，不再指向旧目标，包含独特关键词 batchwarm。",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("knowledge/新增引用.md"),
+            "新增笔记指向 [[目标]] 与 [[保留引用]]。",
+        )
+        .unwrap();
+
+        let warm = idx.index_vault(root).unwrap();
+        assert_eq!(warm.markdown_files, 3);
+        assert_eq!(idx.get_note(&target_vp).unwrap().unwrap().backlinks_count, 1);
+        assert_eq!(
+            idx.get_backlinks(&target_vp).unwrap(),
+            vec!["knowledge/新增引用.md".to_string()]
+        );
+        let keep_vp = VaultPath::parse("knowledge/保留引用.md").unwrap();
+        assert_eq!(idx.get_note(&keep_vp).unwrap().unwrap().backlinks_count, 1);
+        let hits = idx
+            .search(&SearchQuery {
+                text: "batchwarm".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "knowledge/保留引用.md");
     }
 }

@@ -1372,9 +1372,21 @@ function calloutIconSvg(type: string): string {
    8. KaTeX Math Rendering & Display Math Auto-Fit ([0.75, 1.25])
    ========================================================================== */
 
+const MATH_RENDER_CACHE_LIMIT = 256;
+const mathRenderCache = new Map<string, string>();
+
 export function renderMath(tex: string, displayMode: boolean): string {
+  const trimmed = tex.trim();
+  const key = `${displayMode ? "1" : "0"}:${trimmed}`;
+  const cached = mathRenderCache.get(key);
+  if (cached !== undefined) {
+    mathRenderCache.delete(key);
+    mathRenderCache.set(key, cached);
+    return cached;
+  }
+  let html: string;
   try {
-    return katex.renderToString(tex.trim(), {
+    html = katex.renderToString(trimmed, {
       displayMode,
       throwOnError: false,
       strict: "ignore",
@@ -1383,6 +1395,12 @@ export function renderMath(tex: string, displayMode: boolean): string {
   } catch {
     return `<span class="mw-math-error">${escapeHtml(tex)}</span>`;
   }
+  if (mathRenderCache.size >= MATH_RENDER_CACHE_LIMIT) {
+    const oldest = mathRenderCache.keys().next().value;
+    if (oldest !== undefined) mathRenderCache.delete(oldest);
+  }
+  mathRenderCache.set(key, html);
+  return html;
 }
 
 export function computeDisplayMathScale(

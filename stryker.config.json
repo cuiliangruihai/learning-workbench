@@ -5,11 +5,20 @@
     "server/media-type.mjs",
     "server/projects.mjs"
   ],
-  "ignorePatterns": ["/*", "!/server", "!/package.json"],
+  "ignorePatterns": [
+    "/*",
+    "!/server",
+    "!/package.json",
+    "!/packages",
+    "/packages/*",
+    "!/packages/ink-kit",
+    "/packages/ink-kit/*",
+    "!/packages/ink-kit/native"
+  ],
   "tempDirName": "work/stryker-tmp",
   "testRunner": "command",
   "commandRunner": {
-    "command": "node --test --test-force-exit server/*.test.mjs"
+    "command": "node --test --test-force-exit --experimental-test-isolation=none server/projects.test.mjs && node --test --test-force-exit --experimental-test-isolation=none server/workbench.test.mjs && node --test --test-force-exit \"server/!(projects|workbench).test.mjs\""
   },
   "coverageAnalysis": "off",
   "concurrency": 3,

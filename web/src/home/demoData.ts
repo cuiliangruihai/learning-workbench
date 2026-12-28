@@ -1,72 +1,6 @@
-import type { DeckSummary } from "@/contracts/types";
-
-export interface ManualTodoItem {
-  id: string;
-  text: string;
-  done: boolean;
-  createdAt: number;
-}
-
-export interface DemoDeckInsight {
-  deckPath: string;
-  displayName: string;
-  group: string;
-  dueCount: number;
-  learningCount: number;
-  newCount: number;
-  totalCount: number;
-}
-
-export interface HomeDemoSnapshot {
-  totalDue: number;
-  decks: DemoDeckInsight[];
-}
-
-export const DEMO_HOME_SNAPSHOT: HomeDemoSnapshot = {
-  totalDue: 15,
-  decks: [
-    {
-      deckPath: "#flashcards/考研数学/微积分",
-      displayName: "微积分",
-      group: "考研数学",
-      dueCount: 5,
-      learningCount: 0,
-      newCount: 0,
-      totalCount: 5,
-    },
-    {
-      deckPath: "#flashcards/计算机基础/操作系统",
-      displayName: "操作系统",
-      group: "计算机基础",
-      dueCount: 4,
-      learningCount: 0,
-      newCount: 0,
-      totalCount: 4,
-    },
-    {
-      deckPath: "#flashcards/考研数学/线性代数",
-      displayName: "线性代数",
-      group: "考研数学",
-      dueCount: 3,
-      learningCount: 0,
-      newCount: 0,
-      totalCount: 3,
-    },
-    {
-      deckPath: "#flashcards/机器学习/核心概念",
-      displayName: "核心概念",
-      group: "机器学习",
-      dueCount: 3,
-      learningCount: 0,
-      newCount: 0,
-      totalCount: 3,
-    },
-  ],
-};
-
 /**
- * Runnable demo Markdown files so clicking any knowledge card deck or opening the MD editor
- * works immediately without touching real `my_world`.
+ * Runnable demo Markdown files so opening the MD drawer or editor works immediately
+ * without touching the real Obsidian vault.
  */
 export const DEMO_VAULT_FILES: Record<string, string> = {
   "knowledge/积分理解.md": `---
@@ -115,7 +49,7 @@ tags:
   - 微积分
 ---
 
-#flashcards/考研数学/微积分
+#flashcards/数学/微积分
 
 二重积分什么时候必须把积分区域一分为二？::当积分区域的上边界或下边界在交点处从一条曲线切换到另一条曲线时，需要按交点拆成多个 X-型或 Y-型子区域分别定限。
 
@@ -143,62 +77,4 @@ tags:
 
 虚拟内存中局部性原理包含哪两种？::时间局部性（刚访问过的地址近期还会再访问）和空间局部性（相邻地址很快会被访问）。
 `,
-  "check/线性代数卡.md": `---
-tags:
-  - flashcards
-  - 线性代数
----
-
-#flashcards/考研数学/线性代数
-
-实对称矩阵不同特征值对应的特征向量有什么关系？::一定相互正交，且实对称矩阵必然可以正交对角化。
-
-矩阵 $A$ 可逆的等价条件有哪些（说出 3 个）？::$\\det(A) \\ne 0$、满秩 $r(A)=n$、$Ax=0$ 只有零解（也可看行/列向量线性无关）。
-
-行列式的几何意义是什么？::线性变换对面积（二维）或体积（三维）的有向缩放倍数，符号表示是否翻转定向。
-`,
-  "check/机器学习卡.md": `---
-tags:
-  - flashcards
-  - 机器学习
----
-
-#flashcards/机器学习/核心概念
-
-为什么对非负长尾特征做 log1p 变换而不是直接 log？::\`log1p(x) = ln(1 + x)\` 在 $x=0$ 处有定义且等于 $0$，不会产生 $-\\infty$，同时对大数值起到单调压缩作用，在 $x$ 很小时数值精度也更好。
-
-L1 正则化和 L2 正则化在参数上的直观差异是什么？::L1 倾向于产生稀疏解（部分权重恰好为 0，可做特征选择），L2 倾向于让权重整体变小但很少恰好为 0。
-
-偏差（Bias）与方差（Variance）分别对应什么问题？::高偏差对应欠拟合（模型假设过强，训练和验证误差都高）；高方差对应过拟合（模型对训练波动过于敏感，训练好但验证差）。
-`,
 };
-
-/** Helper to turn live DeckSummary trees into flat HomeView insight items. */
-export function flattenLiveDecks(decks: readonly DeckSummary[]): DemoDeckInsight[] {
-  const out: DemoDeckInsight[] = [];
-  const walk = (nodes: readonly DeckSummary[]) => {
-    for (const d of nodes) {
-      if (d.children.length === 0) {
-        const parts = d.path
-          .replace(/^#flashcards\/?/, "")
-          .split("/")
-          .filter(Boolean);
-        const group = parts.length > 1 ? parts.slice(0, -1).join(" / ") : "卡组";
-        const activeCount = d.dueCount + d.learningCount + d.newCount;
-        out.push({
-          deckPath: d.path,
-          displayName: d.name,
-          group,
-          dueCount: activeCount,
-          learningCount: d.learningCount,
-          newCount: d.newCount,
-          totalCount: d.totalCount,
-        });
-      } else {
-        walk(d.children);
-      }
-    }
-  };
-  walk(decks);
-  return out.sort((a, b) => b.dueCount - a.dueCount);
-}

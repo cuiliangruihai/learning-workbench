@@ -11,9 +11,16 @@ export async function listen(server) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-export async function startWorkbench(t) {
+export async function startWorkbench(t, extraOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'workbench-'));
-  const options = { configFile: join(dir, 'connections.json'), assetDir: dir };
+  const options = {
+    configFile: join(dir, 'connections.json'),
+    assetDir: dir,
+    vaultDir: join(dir, 'vault'),
+    mockStatePath: join(dir, 'mock-state.json'),
+    watchVault: false,
+    ...extraOptions,
+  };
   let server;
   async function restart() {
     if (server?.listening) await server[Symbol.asyncDispose]();

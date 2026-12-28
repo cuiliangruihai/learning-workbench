@@ -1,0 +1,91 @@
+import { git } from './changes.mjs';
+
+const full = {
+  code: true,
+  browser: true,
+  contracts: true,
+  rust: true,
+  native: true,
+};
+
+function select(files) {
+  const scope = {
+    code: false,
+    browser: false,
+    contracts: false,
+    rust: false,
+    native: false,
+  };
+  for (const path of files) {
+    if (/^(?:[^/]+|(?:docs|\.agents\/skills)\/.+)\.md$/.test(path)) continue;
+    if (/^(crates\/|src-tauri\/|Cargo\.(toml|lock)$)/.test(path)) {
+      scope.rust = true;
+    } else if (path === 'web/tests/desktop-commands.json') {
+      scope.code = scope.rust = true;
+    } else if (path.startsWith('packages/ink-kit/native/')) {
+      scope.code = scope.native = true;
+    } else if (path.startsWith('apps/quick-ink/macos/')) {
+      scope.native = true;
+    } else if (path.startsWith('packages/ink-kit/src/')) {
+      scope.code = scope.browser = true;
+    } else if (
+      /^apps\/quick-ink\/(?:src\/|index\.html$|vite\.config\.ts$|vitest\.config\.ts$|tsconfig\.json$)/.test(
+        path,
+      )
+    ) {
+      scope.code = true;
+    } else if (
+      /^web\/tests\//.test(path) ||
+      /^web\/src\/.+\.test\.tsx?$/.test(path)
+    ) {
+      scope.code = true;
+    } else if (
+      /^(web\/(src\/|public\/|index\.html$)|e2e\/|playwright\.config\.mjs$)/.test(
+        path,
+      )
+    ) {
+      scope.code = scope.browser = true;
+    } else if (path.startsWith('server/')) {
+      scope.code = scope.contracts = true;
+      if (!path.endsWith('.test.mjs')) scope.browser = true;
+      if (
+        /^server\/(?:(?:tablet-native|handwriting-ocr)\.test\.mjs|practice\/mac-tablet-mapper\.mjs|english\/handwriting-ocr\.mjs|testing\/tablet-replay\.swift)$/.test(
+          path,
+        )
+      ) {
+        scope.native = true;
+      }
+    } else {
+      // Shared inputs (including npm locks and the workflow itself) require every gate.
+      return full;
+    }
+  }
+  return scope;
+}
+
+function plan(base) {
+  if (!base) return full;
+  try {
+    git('merge-base', '--is-ancestor', base, 'HEAD');
+    // Compare committed trees only. Renames must include the old path too.
+    const files = git(
+      'diff',
+      '--name-only',
+      '--no-renames',
+      '-z',
+      base,
+      'HEAD',
+      '--',
+    )
+      .split('\0')
+      .filter(Boolean);
+    return select(files);
+  } catch {
+    console.warn('无法确认 CI 比较基准，运行全部检查。');
+    return full;
+  }
+}
+
+for (const [name, enabled] of Object.entries(plan(process.argv[2]))) {
+  console.log(`${name}=${enabled}`);
+}

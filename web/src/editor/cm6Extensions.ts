@@ -119,21 +119,35 @@ interface LineRange {
   endLine: number;
 }
 
-function getFrontmatterEndLine(doc: EditorState["doc"]): number {
-  if (doc.lines < 2) return -1;
-  if (!/^---\s*$/.test(doc.line(1).text)) return -1;
-  for (let ln = 2; ln <= doc.lines; ln++) {
-    if (/^(?:---|\.\.\.)\s*$/.test(doc.line(ln).text)) return ln - 1;
+function getFrontmatterEndLine(lines: readonly string[]): number {
+  if (lines.length < 2 || !/^---\s*$/.test(lines[0])) return -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (/^(?:---|\.\.\.)\s*$/.test(lines[i])) return i;
   }
   return -1;
 }
 
-function collectDocLines(doc: EditorState["doc"]): string[] {
-  const lines: string[] = new Array(doc.lines);
-  for (let ln = 1; ln <= doc.lines; ln++) {
-    lines[ln - 1] = doc.line(ln).text;
+// CodeMirror Text is immutable. Cursor movement keeps the same key, edits get a new one.
+const structures = new WeakMap<
+  EditorState["doc"],
+  {
+    lines: string[];
+    fmEnd: number;
+    blocks: FencedCodeBlockInfo[];
+    tables: TableRange[];
   }
-  return lines;
+>();
+
+function documentStructure(doc: EditorState["doc"]) {
+  const cached = structures.get(doc);
+  if (cached) return cached;
+  const lines = doc.toJSON();
+  const fmEnd = getFrontmatterEndLine(lines);
+  const blocks = parseFencedCodeBlocks(lines);
+  const tables = scanTableRanges(doc, lines, fmEnd, blocks);
+  const structure = { lines, fmEnd, blocks, tables };
+  structures.set(doc, structure);
+  return structure;
 }
 
 function findBlockForLine(
@@ -229,9 +243,7 @@ class MathWidget extends WidgetType {
 }
 
 function scanMathRanges(doc: EditorState["doc"]): MathRange[] {
-  const lines = collectDocLines(doc);
-  const fmEnd = getFrontmatterEndLine(doc);
-  const codeBlocks = parseFencedCodeBlocks(lines);
+  const { lines, fmEnd, blocks: codeBlocks } = documentStructure(doc);
   const ranges: MathRange[] = [];
 
   let i = fmEnd + 1;
@@ -242,8 +254,12 @@ function scanMathRanges(doc: EditorState["doc"]): MathRange[] {
       continue;
     }
 
+    const text = lines[i];
+    if (!text.includes("$")) {
+      i++;
+      continue;
+    }
     const line = doc.line(i + 1);
-    const text = line.text;
     const trimmed = text.trim();
 
     // Multi-line display math starting on this line
@@ -347,14 +363,43 @@ const mathRangesField = StateField.define<MathRange[]>({
   },
 });
 
-function buildMathDecorations(state: EditorState): DecorationSet {
+function computeMathHiddenKey(state: EditorState, ranges: readonly MathRange[]): string {
+  if (ranges.length === 0) return "";
+  const selRanges = state.selection.ranges;
+  let key = "";
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i];
+    for (let s = 0; s < selRanges.length; s++) {
+      const sel = selRanges[s];
+      if (sel.from <= r.to && sel.to >= r.from) {
+        key += key ? `,${i}` : `${i}`;
+        break;
+      }
+    }
+  }
+  return key;
+}
+
+function buildMathDecorations(state: EditorState): { decos: DecorationSet; hiddenKey: string } {
   const ranges = state.field(mathRangesField);
   const builder = new RangeSetBuilder<Decoration>();
   const selRanges = state.selection.ranges;
+  let hiddenKey = "";
 
-  for (const r of ranges) {
-    const cursorInside = selRanges.some((s) => s.from <= r.to && s.to >= r.from);
-    if (cursorInside) continue;
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i];
+    let cursorInside = false;
+    for (let s = 0; s < selRanges.length; s++) {
+      const sel = selRanges[s];
+      if (sel.from <= r.to && sel.to >= r.from) {
+        cursorInside = true;
+        break;
+      }
+    }
+    if (cursorInside) {
+      hiddenKey += hiddenKey ? `,${i}` : `${i}`;
+      continue;
+    }
     builder.add(
       r.from,
       r.to,
@@ -364,22 +409,27 @@ function buildMathDecorations(state: EditorState): DecorationSet {
       }),
     );
   }
-  return builder.finish();
+  return { decos: builder.finish(), hiddenKey };
 }
 
 export const mathLivePreviewExtension: Extension = [
   mathRangesField,
-  StateField.define<DecorationSet>({
+  StateField.define<{ decos: DecorationSet; hiddenKey: string }>({
     create(state) {
       return buildMathDecorations(state);
     },
-    update(decos, tr) {
-      if (tr.docChanged || tr.selection) {
+    update(prev, tr) {
+      if (tr.docChanged) {
         return buildMathDecorations(tr.state);
       }
-      return decos;
+      if (tr.selection) {
+        const nextKey = computeMathHiddenKey(tr.state, tr.state.field(mathRangesField));
+        if (nextKey === prev.hiddenKey) return prev;
+        return buildMathDecorations(tr.state);
+      }
+      return prev;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
   }),
 ];
 
@@ -395,9 +445,8 @@ interface CalloutLineMeta {
 
 function scanCalloutLines(doc: EditorState["doc"]): Map<number, CalloutLineMeta> {
   const map = new Map<number, CalloutLineMeta>();
-  const lines = collectDocLines(doc);
-  const codeBlocks = parseFencedCodeBlocks(lines);
-  let i = getFrontmatterEndLine(doc) + 1;
+  const { lines, fmEnd, blocks: codeBlocks } = documentStructure(doc);
+  let i = fmEnd + 1;
 
   while (i < lines.length) {
     const cb = findBlockForLine(codeBlocks, i);
@@ -494,22 +543,14 @@ const commentTextDeco = Decoration.mark({ class: "mw-cm-comment-text" });
 
 export const commentLivePreviewExtension: Extension = ViewPlugin.fromClass(
   class {
-    blocks: FencedCodeBlockInfo[];
-    fmEnd: number;
     decorations: DecorationSet;
 
     constructor(view: EditorView) {
-      this.blocks = parseFencedCodeBlocks(collectDocLines(view.state.doc));
-      this.fmEnd = getFrontmatterEndLine(view.state.doc);
       this.decorations = this.build(view);
     }
 
     update(update: ViewUpdate) {
-      if (update.docChanged) {
-        this.blocks = parseFencedCodeBlocks(collectDocLines(update.state.doc));
-        this.fmEnd = getFrontmatterEndLine(update.state.doc);
-        this.decorations = this.build(update.view);
-      } else if (update.viewportChanged) {
+      if (update.docChanged || update.viewportChanged) {
         this.decorations = this.build(update.view);
       }
     }
@@ -517,6 +558,7 @@ export const commentLivePreviewExtension: Extension = ViewPlugin.fromClass(
     private build(view: EditorView): DecorationSet {
       const builder = new RangeSetBuilder<Decoration>();
       const doc = view.state.doc;
+      const { blocks, fmEnd } = documentStructure(doc);
       let lastLine = 0;
 
       for (const { from, to } of view.visibleRanges) {
@@ -526,7 +568,7 @@ export const commentLivePreviewExtension: Extension = ViewPlugin.fromClass(
           if (line.number > lastLine) {
             lastLine = line.number;
             const idx = line.number - 1;
-            if (idx > this.fmEnd && !findBlockForLine(this.blocks, idx)) {
+            if (idx > fmEnd && !findBlockForLine(blocks, idx)) {
               const kind = classifyCommentLine(line.text);
               if (kind !== "none") {
                 builder.add(
@@ -574,20 +616,15 @@ const codeblockEndDeco = Decoration.line({ class: "mw-codeblock-line mw-codebloc
 
 export const codeblockLivePreviewExtension: Extension = ViewPlugin.fromClass(
   class {
-    blocks: FencedCodeBlockInfo[];
     decorations: DecorationSet;
     private langLineCache = new Map<string, Decoration>();
 
     constructor(view: EditorView) {
-      this.blocks = parseFencedCodeBlocks(collectDocLines(view.state.doc));
       this.decorations = this.build(view);
     }
 
     update(update: ViewUpdate) {
-      if (update.docChanged) {
-        this.blocks = parseFencedCodeBlocks(collectDocLines(update.state.doc));
-        this.decorations = this.build(update.view);
-      } else if (update.viewportChanged) {
+      if (update.docChanged || update.viewportChanged) {
         this.decorations = this.build(update.view);
       }
     }
@@ -606,8 +643,9 @@ export const codeblockLivePreviewExtension: Extension = ViewPlugin.fromClass(
 
     private build(view: EditorView): DecorationSet {
       const builder = new RangeSetBuilder<Decoration>();
-      if (this.blocks.length === 0) return builder.finish();
       const doc = view.state.doc;
+      const { blocks } = documentStructure(doc);
+      if (blocks.length === 0) return builder.finish();
       let lastLine = 0;
 
       for (const { from, to } of view.visibleRanges) {
@@ -617,7 +655,7 @@ export const codeblockLivePreviewExtension: Extension = ViewPlugin.fromClass(
           if (line.number > lastLine) {
             lastLine = line.number;
             const idx = line.number - 1;
-            const block = findBlockForLine(this.blocks, idx);
+            const block = findBlockForLine(blocks, idx);
             if (block && !block.skip) {
               if (idx === block.openLine) {
                 builder.add(
@@ -665,22 +703,14 @@ export type WikiLinkClickHandler = (
 export function createWikilinkExtension(onOpenLink?: WikiLinkClickHandler): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
-      blocks: FencedCodeBlockInfo[];
-      fmEnd: number;
       decorations: DecorationSet;
 
       constructor(view: EditorView) {
-        this.blocks = parseFencedCodeBlocks(collectDocLines(view.state.doc));
-        this.fmEnd = getFrontmatterEndLine(view.state.doc);
         this.decorations = this.build(view);
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged) {
-          this.blocks = parseFencedCodeBlocks(collectDocLines(update.state.doc));
-          this.fmEnd = getFrontmatterEndLine(update.state.doc);
-          this.decorations = this.build(update.view);
-        } else if (update.viewportChanged) {
+        if (update.docChanged || update.viewportChanged) {
           this.decorations = this.build(update.view);
         }
       }
@@ -688,6 +718,7 @@ export function createWikilinkExtension(onOpenLink?: WikiLinkClickHandler): Exte
       private build(view: EditorView): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
         const doc = view.state.doc;
+        const { blocks, fmEnd } = documentStructure(doc);
         let lastLine = 0;
 
         for (const { from, to } of view.visibleRanges) {
@@ -697,7 +728,7 @@ export function createWikilinkExtension(onOpenLink?: WikiLinkClickHandler): Exte
             if (line.number > lastLine) {
               lastLine = line.number;
               const idx = line.number - 1;
-              if (idx > this.fmEnd && !findBlockForLine(this.blocks, idx)) {
+              if (idx > fmEnd && !findBlockForLine(blocks, idx)) {
                 const text = line.text;
                 if (text.includes("[[")) {
                   const codeSpans = getInlineCodeSpans(text);
@@ -777,22 +808,14 @@ const highlightMarkDeco = Decoration.mark({ class: "cm-highlight" });
 
 export const editorialStructureExtension: Extension = ViewPlugin.fromClass(
   class {
-    blocks: FencedCodeBlockInfo[];
-    fmEnd: number;
     decorations: DecorationSet;
 
     constructor(view: EditorView) {
-      this.blocks = parseFencedCodeBlocks(collectDocLines(view.state.doc));
-      this.fmEnd = getFrontmatterEndLine(view.state.doc);
       this.decorations = this.build(view);
     }
 
     update(update: ViewUpdate) {
-      if (update.docChanged) {
-        this.blocks = parseFencedCodeBlocks(collectDocLines(update.state.doc));
-        this.fmEnd = getFrontmatterEndLine(update.state.doc);
-        this.decorations = this.build(update.view);
-      } else if (update.viewportChanged) {
+      if (update.docChanged || update.viewportChanged) {
         this.decorations = this.build(update.view);
       }
     }
@@ -800,6 +823,7 @@ export const editorialStructureExtension: Extension = ViewPlugin.fromClass(
     private build(view: EditorView): DecorationSet {
       const builder = new RangeSetBuilder<Decoration>();
       const doc = view.state.doc;
+      const { blocks, fmEnd } = documentStructure(doc);
       let lastLine = 0;
 
       for (const { from, to } of view.visibleRanges) {
@@ -809,7 +833,7 @@ export const editorialStructureExtension: Extension = ViewPlugin.fromClass(
           if (line.number > lastLine) {
             lastLine = line.number;
             const idx = line.number - 1;
-            if (idx > this.fmEnd && !findBlockForLine(this.blocks, idx)) {
+            if (idx > fmEnd && !findBlockForLine(blocks, idx)) {
               const text = line.text;
               const hm = /^(#{1,6})\s+/.exec(text);
               if (hm) {
@@ -1082,24 +1106,23 @@ function isTableSeparatorLine(line: string): boolean {
 
 function scanTableRanges(
   doc: EditorState["doc"],
+  lines: readonly string[],
   fmEnd: number,
   blocks: readonly FencedCodeBlockInfo[],
 ): TableRange[] {
   const out: TableRange[] = [];
   let i = fmEnd + 1;
   while (i + 1 < doc.lines) {
-    if (findBlockForLine(blocks, i)) {
-      i++;
-      continue;
-    }
-    const header = doc.line(i + 1);
-    const sep = doc.line(i + 2);
-    if (header.text.includes("|") && isTableSeparatorLine(sep.text)) {
+    if (
+      lines[i].includes("|") &&
+      !findBlockForLine(blocks, i) &&
+      isTableSeparatorLine(lines[i + 1])
+    ) {
+      const header = doc.line(i + 1);
       let endIdx = i + 1;
       while (endIdx + 1 < doc.lines) {
         if (findBlockForLine(blocks, endIdx + 1)) break;
-        const nextLine = doc.line(endIdx + 2);
-        if (!nextLine.text.trim() || !nextLine.text.includes("|")) break;
+        if (!lines[endIdx + 1].includes("|")) break;
         endIdx++;
       }
       const endLine = doc.line(endIdx + 1);
@@ -1132,6 +1155,17 @@ const emMarkDeco = Decoration.mark({ class: "mw-cm-em" });
 const strikeMarkDeco = Decoration.mark({ class: "mw-cm-strike" });
 const inlineCodeDeco = Decoration.mark({ class: "mw-cm-inline-code" });
 
+const EMBED_WIKI_RE = /!\[\[([^\[\]\n]+)\]\]/g;
+const EMBED_MD_RE = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
+const MD_LINK_RE = /(?<!!)\[([^\[\]\n]+)\]\(([^)\n]+)\)/g;
+const INLINE_MARKER_RE = /[-#*_~=`[]/;
+const INLINE_SPECS: ReadonlyArray<{ re: RegExp; delim: number; mark: Decoration }> = [
+  { re: /\*\*([^*\n]+?)\*\*/g, delim: 2, mark: strongMarkDeco },
+  { re: /~~([^~\n]+?)~~/g, delim: 2, mark: strikeMarkDeco },
+  { re: /==([^=\n]+?)==/g, delim: 2, mark: highlightMarkDeco },
+  { re: /(?<!\*)\*([^*\n]+?)\*(?!\*)/g, delim: 1, mark: emMarkDeco },
+];
+
 interface PendingDeco {
   from: number;
   to: number;
@@ -1145,29 +1179,54 @@ function createObsidianLivePreviewExtension(options: {
 }): Extension {
   const notePath = options.notePath ?? "";
 
-  // 1. Block-level StateField: Frontmatter pill + GFM Table widgets
-  const blockField = StateField.define<DecorationSet>({
+  function computeBlockHiddenKey(state: EditorState): string {
+    const doc = state.doc;
+    const { fmEnd, tables } = documentStructure(doc);
+    let key = "";
+    if (fmEnd >= 1) {
+      const fmTo = doc.line(fmEnd + 1).to;
+      key = selectionOverlaps(state, 0, fmTo) ? "f1" : "f0";
+    }
+    for (let i = 0; i < tables.length; i++) {
+      const t = tables[i];
+      if (selectionOverlaps(state, t.from, t.to)) {
+        key += `|${i}`;
+      }
+    }
+    return key;
+  }
+
+  // 1. Block-level StateField: Frontmatter pill + GFM Table widgets (skips rebuild when selection overlap is unchanged)
+  const blockField = StateField.define<{ decos: DecorationSet; hiddenKey: string }>({
     create(state) {
       return buildBlockDecos(state);
     },
-    update(decos, tr) {
-      if (tr.docChanged || tr.selection) {
+    update(prev, tr) {
+      if (tr.docChanged) {
         return buildBlockDecos(tr.state);
       }
-      return decos;
+      if (tr.selection) {
+        const nextKey = computeBlockHiddenKey(tr.state);
+        if (nextKey === prev.hiddenKey) return prev;
+        return buildBlockDecos(tr.state);
+      }
+      return prev;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
   });
 
-  function buildBlockDecos(state: EditorState): DecorationSet {
+  function buildBlockDecos(state: EditorState): { decos: DecorationSet; hiddenKey: string } {
     const builder = new RangeSetBuilder<Decoration>();
     const doc = state.doc;
-    const fmEnd = getFrontmatterEndLine(doc);
+    const { fmEnd, tables } = documentStructure(doc);
     const items: Array<{ from: number; to: number; deco: Decoration }> = [];
+    let hiddenKey = "";
 
     if (fmEnd >= 1) {
       const fmTo = doc.line(fmEnd + 1).to;
-      if (!selectionOverlaps(state, 0, fmTo)) {
+      const overlaps = selectionOverlaps(state, 0, fmTo);
+      hiddenKey = overlaps ? "f1" : "f0";
+      if (!overlaps) {
         let propCount = 0;
         for (let ln = 2; ln <= fmEnd; ln++) {
           if (/^[A-Za-z0-9_-]+\s*:/.test(doc.line(ln).text)) propCount++;
@@ -1183,11 +1242,11 @@ function createObsidianLivePreviewExtension(options: {
       }
     }
 
-    const lines = collectDocLines(doc);
-    const blocks = parseFencedCodeBlocks(lines);
-    const tables = scanTableRanges(doc, fmEnd, blocks);
-    for (const t of tables) {
-      if (!selectionOverlaps(state, t.from, t.to)) {
+    for (let i = 0; i < tables.length; i++) {
+      const t = tables[i];
+      if (selectionOverlaps(state, t.from, t.to)) {
+        hiddenKey += `|${i}`;
+      } else {
         items.push({
           from: t.from,
           to: t.to,
@@ -1203,29 +1262,31 @@ function createObsidianLivePreviewExtension(options: {
     for (const it of items) {
       builder.add(it.from, it.to, it.deco);
     }
-    return builder.finish();
+    return { decos: builder.finish(), hiddenKey };
   }
 
-  // 2. Inline Live Preview StateField: Headings, Bold/Italic/Strike/Code, Links, HR, Media Embeds
-  const inlineField = StateField.define<DecorationSet>({
-    create(state) {
-      return buildInlineDecos(state);
-    },
-    update(decos, tr) {
-      if (tr.docChanged || tr.selection) {
-        return buildInlineDecos(tr.state);
-      }
-      return decos;
-    },
-    provide: (f) => EditorView.decorations.from(f),
-  });
+  // 2. Inline Live Preview ViewPlugin: scans only visible viewport ranges instead of full document
+  const inlinePlugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
 
-  function buildInlineDecos(state: EditorState): DecorationSet {
+      constructor(view: EditorView) {
+        this.decorations = buildInlineDecos(view);
+      }
+
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged || update.selectionSet) {
+          this.decorations = buildInlineDecos(update.view);
+        }
+      }
+    },
+    { decorations: (p) => p.decorations },
+  );
+
+  function buildInlineDecos(view: EditorView): DecorationSet {
+    const state = view.state;
     const doc = state.doc;
-    const lines = collectDocLines(doc);
-    const fmEnd = getFrontmatterEndLine(doc);
-    const blocks = parseFencedCodeBlocks(lines);
-    const tables = scanTableRanges(doc, fmEnd, blocks);
+    const { fmEnd, blocks, tables } = documentStructure(doc);
 
     const hiddenTableLines = new Set<number>();
     for (const t of tables) {
@@ -1235,159 +1296,191 @@ function createObsidianLivePreviewExtension(options: {
     }
 
     const pending: PendingDeco[] = [];
+    let lastLine = 0;
 
-    for (let idx = fmEnd + 1; idx < lines.length; idx++) {
-      if (hiddenTableLines.has(idx) || findBlockForLine(blocks, idx)) continue;
-      const line = doc.line(idx + 1);
-      const text = line.text;
-      if (!text) continue;
-      const cursorHere = selectionOnLine(state, line.from, line.to);
+    for (const { from: rangeFrom, to: rangeTo } of view.visibleRanges) {
+      let pos = rangeFrom;
+      while (pos <= rangeTo) {
+        const line = doc.lineAt(pos);
+        if (line.number > lastLine) {
+          lastLine = line.number;
+          const idx = line.number - 1;
+          const text = line.text;
+          if (
+            idx > fmEnd &&
+            INLINE_MARKER_RE.test(text) &&
+            !hiddenTableLines.has(idx) &&
+            !findBlockForLine(blocks, idx)
+          ) {
+            const cursorHere = selectionOnLine(state, line.from, line.to);
 
-      // Horizontal rule
-      if (!cursorHere && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) {
-        pending.push({
-          from: line.from,
-          to: line.to,
-          deco: Decoration.replace({ widget: new HrWidget(line.from) }),
-          isReplace: true,
-        });
-        continue;
-      }
+            // Horizontal rule
+            if (!cursorHere && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(text)) {
+              pending.push({
+                from: line.from,
+                to: line.to,
+                deco: Decoration.replace({ widget: new HrWidget(line.from) }),
+                isReplace: true,
+              });
+            } else {
+              // Heading hash prefix
+              const hm = /^(#{1,6}\s+)/.exec(text);
+              if (hm && !cursorHere) {
+                pending.push({
+                  from: line.from,
+                  to: line.from + hm[1].length,
+                  deco: hiddenSyntaxDeco,
+                  isReplace: true,
+                });
+              }
 
-      // Heading hash prefix
-      const hm = /^(#{1,6}\s+)/.exec(text);
-      if (hm && !cursorHere) {
-        pending.push({
-          from: line.from,
-          to: line.from + hm[1].length,
-          deco: hiddenSyntaxDeco,
-          isReplace: true,
-        });
-      }
+              // Skip inline scanning inside code spans and math spans
+              const codeSpans = getInlineCodeSpans(text);
+              const protectedSpans: Array<[number, number]> = [...codeSpans];
 
-      // Skip inline scanning inside code spans and math spans
-      const codeSpans = getInlineCodeSpans(text);
-      const protectedSpans: Array<[number, number]> = [...codeSpans];
+              // Inline code backtick hiding
+              for (const [cs, ce] of codeSpans) {
+                if (ce - cs >= 2) {
+                  let tickLen = 1;
+                  while (cs + tickLen < ce && text[cs + tickLen] === "`") tickLen++;
+                  const innerStart = cs + tickLen;
+                  const innerEnd = ce - tickLen;
+                  if (
+                    innerEnd > innerStart &&
+                    !selectionOverlaps(state, line.from + cs, line.from + ce)
+                  ) {
+                    pending.push({
+                      from: line.from + cs,
+                      to: line.from + innerStart,
+                      deco: hiddenSyntaxDeco,
+                      isReplace: true,
+                    });
+                    pending.push({
+                      from: line.from + innerStart,
+                      to: line.from + innerEnd,
+                      deco: inlineCodeDeco,
+                      isReplace: false,
+                    });
+                    pending.push({
+                      from: line.from + innerEnd,
+                      to: line.from + ce,
+                      deco: hiddenSyntaxDeco,
+                      isReplace: true,
+                    });
+                  }
+                }
+              }
 
-      // Inline code backtick hiding
-      for (const [cs, ce] of codeSpans) {
-        if (ce - cs >= 2) {
-          let tickLen = 1;
-          while (cs + tickLen < ce && text[cs + tickLen] === "`") tickLen++;
-          const innerStart = cs + tickLen;
-          const innerEnd = ce - tickLen;
-          if (innerEnd > innerStart && !selectionOverlaps(state, line.from + cs, line.from + ce)) {
-            pending.push({
-              from: line.from + cs,
-              to: line.from + innerStart,
-              deco: hiddenSyntaxDeco,
-              isReplace: true,
-            });
-            pending.push({
-              from: line.from + innerStart,
-              to: line.from + innerEnd,
-              deco: inlineCodeDeco,
-              isReplace: false,
-            });
-            pending.push({
-              from: line.from + innerEnd,
-              to: line.from + ce,
-              deco: hiddenSyntaxDeco,
-              isReplace: true,
-            });
+              // Media embeds: ![[path|meta]] and ![alt](path)
+              let m: RegExpExecArray | null;
+              if (text.includes("![[")) {
+                EMBED_WIKI_RE.lastIndex = 0;
+                while ((m = EMBED_WIKI_RE.exec(text)) !== null) {
+                  if (isInsideSpans(m.index, codeSpans)) continue;
+                  const from = line.from + m.index;
+                  const to = from + m[0].length;
+                  protectedSpans.push([m.index, m.index + m[0].length]);
+                  if (!selectionOverlaps(state, from, to)) {
+                    const inner = m[1];
+                    const sepIdx = inner.indexOf("|");
+                    const srcRaw = sepIdx >= 0 ? inner.slice(0, sepIdx) : inner;
+                    const meta = sepIdx >= 0 ? inner.slice(sepIdx + 1) : "";
+                    pending.push({
+                      from,
+                      to,
+                      deco: Decoration.replace({
+                        widget: new LiveMediaWidget(srcRaw, meta, from, options.resolveAssetUrl),
+                      }),
+                      isReplace: true,
+                    });
+                  }
+                }
+              }
+
+              if (text.includes("![")) {
+                EMBED_MD_RE.lastIndex = 0;
+                while ((m = EMBED_MD_RE.exec(text)) !== null) {
+                  if (isInsideSpans(m.index, protectedSpans)) continue;
+                  const from = line.from + m.index;
+                  const to = from + m[0].length;
+                  protectedSpans.push([m.index, m.index + m[0].length]);
+                  if (!selectionOverlaps(state, from, to)) {
+                    pending.push({
+                      from,
+                      to,
+                      deco: Decoration.replace({
+                        widget: new LiveMediaWidget(m[2], m[1], from, options.resolveAssetUrl),
+                      }),
+                      isReplace: true,
+                    });
+                  }
+                }
+              }
+
+              // External Markdown links: [label](url)
+              if (text.includes("](")) {
+                MD_LINK_RE.lastIndex = 0;
+                while ((m = MD_LINK_RE.exec(text)) !== null) {
+                  if (isInsideSpans(m.index, protectedSpans)) continue;
+                  const from = line.from + m.index;
+                  const to = from + m[0].length;
+                  const labelStart = from + 1;
+                  const labelEnd = labelStart + m[1].length;
+                  protectedSpans.push([m.index, m.index + m[0].length]);
+                  if (!selectionOverlaps(state, from, to)) {
+                    pending.push({
+                      from,
+                      to: labelStart,
+                      deco: hiddenSyntaxDeco,
+                      isReplace: true,
+                    });
+                    pending.push({
+                      from: labelStart,
+                      to: labelEnd,
+                      deco: Decoration.mark({
+                        class: "mw-cm-md-link",
+                        attributes: { "data-href": m[2].trim(), title: m[2].trim() },
+                      }),
+                      isReplace: false,
+                    });
+                    pending.push({ from: labelEnd, to, deco: hiddenSyntaxDeco, isReplace: true });
+                  }
+                }
+              }
+
+              // Hide **bold**, ~~strike~~, ==highlight==, *italic* markers when cursor is outside
+              for (const spec of INLINE_SPECS) {
+                spec.re.lastIndex = 0;
+                while ((m = spec.re.exec(text)) !== null) {
+                  if (isInsideSpans(m.index, protectedSpans)) continue;
+                  const from = line.from + m.index;
+                  const to = from + m[0].length;
+                  if (selectionOverlaps(state, from, to)) continue;
+                  pending.push({
+                    from,
+                    to: from + spec.delim,
+                    deco: hiddenSyntaxDeco,
+                    isReplace: true,
+                  });
+                  pending.push({
+                    from: from + spec.delim,
+                    to: to - spec.delim,
+                    deco: spec.mark,
+                    isReplace: false,
+                  });
+                  pending.push({
+                    from: to - spec.delim,
+                    to,
+                    deco: hiddenSyntaxDeco,
+                    isReplace: true,
+                  });
+                }
+              }
+            }
           }
         }
-      }
-
-      // Media embeds: ![[path|meta]] and ![alt](path)
-      const embedWikiRe = /!\[\[([^\[\]\n]+)\]\]/g;
-      let m: RegExpExecArray | null;
-      while ((m = embedWikiRe.exec(text)) !== null) {
-        if (isInsideSpans(m.index, codeSpans)) continue;
-        const from = line.from + m.index;
-        const to = from + m[0].length;
-        protectedSpans.push([m.index, m.index + m[0].length]);
-        if (!selectionOverlaps(state, from, to)) {
-          const inner = m[1];
-          const sepIdx = inner.indexOf("|");
-          const srcRaw = sepIdx >= 0 ? inner.slice(0, sepIdx) : inner;
-          const meta = sepIdx >= 0 ? inner.slice(sepIdx + 1) : "";
-          pending.push({
-            from,
-            to,
-            deco: Decoration.replace({
-              widget: new LiveMediaWidget(srcRaw, meta, from, options.resolveAssetUrl),
-            }),
-            isReplace: true,
-          });
-        }
-      }
-
-      const embedMdRe = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
-      while ((m = embedMdRe.exec(text)) !== null) {
-        if (isInsideSpans(m.index, protectedSpans)) continue;
-        const from = line.from + m.index;
-        const to = from + m[0].length;
-        protectedSpans.push([m.index, m.index + m[0].length]);
-        if (!selectionOverlaps(state, from, to)) {
-          pending.push({
-            from,
-            to,
-            deco: Decoration.replace({
-              widget: new LiveMediaWidget(m[2], m[1], from, options.resolveAssetUrl),
-            }),
-            isReplace: true,
-          });
-        }
-      }
-
-      // External Markdown links: [label](url)
-      const linkRe = /(?<!!)\[([^\[\]\n]+)\]\(([^)\n]+)\)/g;
-      while ((m = linkRe.exec(text)) !== null) {
-        if (isInsideSpans(m.index, protectedSpans)) continue;
-        const from = line.from + m.index;
-        const to = from + m[0].length;
-        const labelStart = from + 1;
-        const labelEnd = labelStart + m[1].length;
-        protectedSpans.push([m.index, m.index + m[0].length]);
-        if (!selectionOverlaps(state, from, to)) {
-          pending.push({ from, to: labelStart, deco: hiddenSyntaxDeco, isReplace: true });
-          pending.push({
-            from: labelStart,
-            to: labelEnd,
-            deco: Decoration.mark({
-              class: "mw-cm-md-link",
-              attributes: { "data-href": m[2].trim(), title: m[2].trim() },
-            }),
-            isReplace: false,
-          });
-          pending.push({ from: labelEnd, to, deco: hiddenSyntaxDeco, isReplace: true });
-        }
-      }
-
-      // Hide **bold**, ~~strike~~, ==highlight==, *italic* markers when cursor is outside
-      const inlineSpecs: Array<{ re: RegExp; delim: number; mark: Decoration }> = [
-        { re: /\*\*([^*\n]+?)\*\*/g, delim: 2, mark: strongMarkDeco },
-        { re: /~~([^~\n]+?)~~/g, delim: 2, mark: strikeMarkDeco },
-        { re: /==([^=\n]+?)==/g, delim: 2, mark: highlightMarkDeco },
-        { re: /(?<!\*)\*([^*\n]+?)\*(?!\*)/g, delim: 1, mark: emMarkDeco },
-      ];
-      for (const spec of inlineSpecs) {
-        spec.re.lastIndex = 0;
-        while ((m = spec.re.exec(text)) !== null) {
-          if (isInsideSpans(m.index, protectedSpans)) continue;
-          const from = line.from + m.index;
-          const to = from + m[0].length;
-          if (selectionOverlaps(state, from, to)) continue;
-          pending.push({ from, to: from + spec.delim, deco: hiddenSyntaxDeco, isReplace: true });
-          pending.push({
-            from: from + spec.delim,
-            to: to - spec.delim,
-            deco: spec.mark,
-            isReplace: false,
-          });
-          pending.push({ from: to - spec.delim, to, deco: hiddenSyntaxDeco, isReplace: true });
-        }
+        if (line.to >= rangeTo || line.to >= doc.length) break;
+        pos = line.to + 1;
       }
     }
 
@@ -1427,7 +1520,7 @@ function createObsidianLivePreviewExtension(options: {
     },
   });
 
-  return [blockField, inlineField, linkClickHandler];
+  return [blockField, inlinePlugin, linkClickHandler];
 }
 
 /* ==========================================================================

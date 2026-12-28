@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+function check(t, scripts, ...args) {
+  const cwd = mkdtempSync(join(tmpdir(), 'workbench-check-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts'));
+  copyFileSync('scripts/check-all.mjs', join(cwd, 'scripts/check-all.mjs'));
+  writeFileSync(
+    join(cwd, 'package.json'),
+    JSON.stringify({
+      scripts: {
+        check: 'node scripts/check-all.mjs',
+        'check:syntax': 'echo syntax',
+        'audit:analytics': 'echo analytics',
+        'test:infra': 'echo infra',
+        lint: 'echo lint',
+        'format:check': 'echo format',
+        typecheck: 'echo types',
+        'test:server': 'echo server-tests',
+        'test:web': 'echo web-tests',
+        'test:quick-ink': 'echo quick-ink-tests',
+        ...scripts,
+      },
+    }),
+  );
+  return spawnSync(process.execPath, ['--run', 'check', '--', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
+
+test('并行检查保留每项诊断，在结束时汇总全部失败和复现命令', (t) => {
+  const result = check(t, {
+    lint: 'echo bad-lint >&2 && exit 1',
+    typecheck: 'echo bad-types >&2 && exit 2',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[lint\] bad-lint/);
+  assert.match(result.stderr, /\[typecheck\] bad-types/);
+  assert.match(result.stdout, /7\/9/);
+  const summary = result.stderr.split('以下检查失败')[1];
+  assert.match(summary, /^ +npm run lint$/m);
+  assert.match(summary, /^ +npm run typecheck$/m);
+});
+
+test('限制并发时覆盖率模式只替换前后端测试，其余检查仍执行', (t) => {
+  const result = check(
+    t,
+    {
+      'coverage:server': 'echo server-report',
+      'coverage:web': 'echo web-report',
+    },
+    '--coverage',
+    '--jobs',
+    '1',
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /最多同时运行 1 项/);
+  assert.match(result.stdout, /\[coverage:server\] server-report/);
+  assert.match(result.stdout, /\[coverage:web\] web-report/);
+  assert.doesNotMatch(result.stdout, /server-tests|web-tests/);
+  assert.match(result.stdout, /9\/9 项检查通过/);
+});
+
+test('参数拼错或并发数无效时直接失败，不静默改跑默认检查', (t) => {
+  for (const arg of ['--coverge', '--jobs=0', '--jobs=1.5']) {
+    const result = check(t, {}, arg);
+    assert.equal(result.status, 1, arg);
+    assert.match(result.stderr, /用法：npm run check/);
+    assert.equal(result.stdout, '');
+  }
+});

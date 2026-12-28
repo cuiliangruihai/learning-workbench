@@ -1,0 +1,164 @@
+import { render } from "@testing-library/react";
+import { useRef } from "react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  SPRING_CURVES,
+  createDragTiltController,
+  prefersReducedMotion,
+  useFlipGroup,
+  useSlidingIndicator,
+} from "../motion";
+
+describe("design-system motion primitives", () => {
+  it("exposes valid linear() spring curves", () => {
+    for (const curve of Object.values(SPRING_CURVES)) {
+      expect(curve.startsWith("linear(0,")).toBe(true);
+      expect(curve.endsWith(", 1)")).toBe(true);
+    }
+  });
+
+  it("detects prefers-reduced-motion safely", () => {
+    const orig = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as typeof window.matchMedia;
+    expect(prefersReducedMotion()).toBe(true);
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as typeof window.matchMedia;
+    expect(prefersReducedMotion()).toBe(false);
+    window.matchMedia = orig;
+  });
+
+  it("computes velocity-coupled tilt and pickup scale with clamping", () => {
+    const el = document.createElement("div");
+    const ctrl = createDragTiltController(() => el, { maxTiltDeg: 8 });
+    ctrl.start(100, 100);
+    ctrl.move(260, 100);
+    for (let i = 0; i < 8; i++) {
+      ctrl.step(1 / 60);
+    }
+    const mid = ctrl.getState();
+    expect(mid.tiltDeg).toBeGreaterThan(0);
+    expect(mid.tiltDeg).toBeLessThanOrEqual(8);
+    expect(mid.scale).toBeGreaterThan(1);
+    expect(el.style.transform).toContain("rotate(");
+
+    // After pointer stops moving, tilt decays smoothly back toward 0
+    for (let i = 0; i < 60; i++) {
+      ctrl.step(1 / 60);
+    }
+    expect(Math.abs(ctrl.getState().tiltDeg)).toBeLessThan(0.5);
+    ctrl.stop();
+  });
+
+  it("tracks active element geometry in useSlidingIndicator", () => {
+    function Harness({ active }: { active: number }) {
+      const ref = useRef<HTMLDivElement | null>(null);
+      const glider = useSlidingIndicator(ref, active);
+      return (
+        <div ref={ref} data-testid="track">
+          <span
+            data-testid="pill"
+            data-visible={String(glider.visible)}
+            data-animated={String(glider.animated)}
+            style={glider.style}
+          />
+          <button type="button" className={active === 0 ? "is-active" : ""}>
+            A
+          </button>
+          <button type="button" className={active === 1 ? "is-active" : ""}>
+            B
+          </button>
+        </div>
+      );
+    }
+
+    const { getByTestId, rerender } = render(<Harness active={0} />);
+    const track = getByTestId("track");
+    const buttons = track.querySelectorAll("button");
+    vi.spyOn(track, "getBoundingClientRect").mockReturnValue({
+      left: 10,
+      top: 20,
+      width: 200,
+      height: 32,
+      right: 210,
+      bottom: 52,
+      x: 10,
+      y: 20,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(buttons[0], "getBoundingClientRect").mockReturnValue({
+      left: 14,
+      top: 22,
+      width: 80,
+      height: 28,
+      right: 94,
+      bottom: 50,
+      x: 14,
+      y: 22,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(buttons[1], "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 22,
+      width: 90,
+      height: 28,
+      right: 190,
+      bottom: 50,
+      x: 100,
+      y: 22,
+      toJSON: () => ({}),
+    });
+
+    rerender(<Harness active={1} />);
+    const pill = getByTestId("pill");
+    expect(pill.dataset.visible).toBe("true");
+    expect(pill.dataset.animated).toBe("false");
+    expect(pill.style.transform).toBe("translate3d(90px, 2px, 0)");
+    expect(pill.style.width).toBe("90px");
+
+    rerender(<Harness active={0} />);
+    expect(pill.dataset.animated).toBe("true");
+    expect(pill.style.transform).toBe("translate3d(4px, 2px, 0)");
+    expect(pill.style.width).toBe("80px");
+  });
+
+  it("calls WAAPI animate on moved FLIP items when animate is supported", () => {
+    const animateSpy = vi.fn();
+
+    function FlipHarness({ order }: { order: string[] }) {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useFlipGroup(ref, order.join(","));
+      return (
+        <div ref={ref}>
+          {order.map((id) => (
+            <div key={id} data-flip-id={id} data-testid={`item-${id}`}>
+              {id}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const { getByTestId, rerender } = render(<FlipHarness order={["a", "b"]} />);
+    const a = getByTestId("item-a");
+    const b = getByTestId("item-b");
+    a.animate = animateSpy;
+    b.animate = animateSpy;
+    let posA = 0;
+    vi.spyOn(a, "getBoundingClientRect").mockImplementation(() => ({
+      left: posA,
+      top: 0,
+      width: 100,
+      height: 40,
+      right: posA + 100,
+      bottom: 40,
+      x: posA,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+
+    rerender(<FlipHarness order={["a", "b"]} />);
+    posA = 120;
+    rerender(<FlipHarness order={["b", "a"]} />);
+
+    expect(animateSpy).toHaveBeenCalled();
+  });
+});

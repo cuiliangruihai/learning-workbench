@@ -1,404 +1,923 @@
-import React, { useMemo, useState } from "react";
+import { LiveIllustration } from "@/illustration/LiveIllustration";
+import { createDragTiltController, useFlipGroup, type DragTiltController } from "@/design-system";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   ArrowRight,
-  BookOpenCheck,
-  Check,
-  GraduationCap,
-  ListTodo,
+  CalendarPlus,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  GripVertical,
+  Maximize2,
+  Minimize2,
   Plus,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
-import type { HomeDemoSnapshot, ManualTodoItem } from "./demoData";
+import type { Practice } from "@/practice/usePractice";
+import type { TodayTodos } from "./useTodayTodos";
 import type { Projects } from "./projects";
 import { ProjectLinks } from "./ProjectLinks";
+import {
+  TimelineAtlas,
+  currentMinuteOfDay,
+  type ResolvedTimelineItem,
+  type TimelineAtlasHandle,
+} from "./TimelineAtlas";
+import {
+  TIMELINE_PERIODS,
+  computeDropTarget,
+  computeTimelineLayout,
+  formatMinute,
+  periodForMinute,
+  timelineItemId,
+  type TimelineDropTarget,
+  type TimelineNode,
+  type TimelinePeriodId,
+} from "./timelineLayout";
+import { useTimelinePlan } from "./useTimelinePlan";
 import "./home.css";
 
 export interface HomeViewProps {
-  snapshot: HomeDemoSnapshot;
-  isDemoMode: boolean;
-  manualTodos: ManualTodoItem[];
-  checkedDeckPaths: readonly string[];
+  practice: Pick<Practice, "source" | "loading" | "error" | "switchSource" | "reload">;
+  todos: TodayTodos;
   projects: Projects;
-  onChooseVault: () => void;
-  englishChecked: boolean;
-  onAddManualTodo: (text: string) => void;
-  onToggleManualTodo: (id: string) => void;
-  onDeleteManualTodo: (id: string) => void;
-  onToggleDeckChecked: (deckPath: string) => void;
-  onStartReview: (deckPath?: string) => void;
-  onToggleEnglishChecked: () => void;
+  onStartPractice: (subject?: string) => void;
   onOpenEnglish: (skillKey?: string) => void;
 }
 
-function formatTodayHeading(): string {
-  const now = new Date();
-  const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  return `${now.getMonth() + 1}月${now.getDate()}日 · ${weekdays[now.getDay()]}`;
+interface ActiveDrag {
+  item: ResolvedTimelineItem;
+  fromTimeline: boolean;
+  sourceEl: HTMLElement | null;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  clientX: number;
+  clientY: number;
+  moved: boolean;
 }
 
-const PROGRESS_RING_RADIUS = 5.5;
-const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RING_RADIUS;
+const DRAG_THRESHOLD_PX = 6;
+const EDGE_AUTOSCROLL_PX = 48;
+
+function isSameDropTarget(a: TimelineDropTarget | null, b: TimelineDropTarget | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.mode !== b.mode) return false;
+  if (a.mode === "main" && b.mode === "main") {
+    return a.minuteOfDay === b.minuteOfDay && a.x === b.x;
+  }
+  if (a.mode === "branch" && b.mode === "branch") {
+    return a.parentId === b.parentId && a.branchOrder === b.branchOrder;
+  }
+  return false;
+}
 
 export const HomeView: React.FC<HomeViewProps> = ({
-  snapshot,
-  isDemoMode,
-  manualTodos,
-  checkedDeckPaths,
+  practice,
+  todos,
   projects,
-  onChooseVault,
-  englishChecked,
-  onAddManualTodo,
-  onToggleManualTodo,
-  onDeleteManualTodo,
-  onToggleDeckChecked,
-  onStartReview,
-  onToggleEnglishChecked,
+  onStartPractice,
   onOpenEnglish,
 }) => {
+  const {
+    manualTodos,
+    subjectItems,
+    englishDone,
+    progress,
+    changeManual,
+    toggleSubject,
+    toggleEnglish,
+  } = todos;
   const [draftTodo, setDraftTodo] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const [activePeriod, setActivePeriod] = useState<TimelinePeriodId>(() =>
+    periodForMinute(currentMinuteOfDay()),
+  );
+  const [atlasExpanded, setAtlasExpanded] = useState(false);
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
+  const [dropTarget, setDropTarget] = useState<TimelineDropTarget | null>(null);
+
+  const atlasRef = useRef<TimelineAtlasHandle | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const manualListRef = useRef<HTMLElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragTiltRef = useRef<DragTiltController | null>(null);
+  const activeDragRef = useRef<ActiveDrag | null>(null);
+  const dropTargetRef = useRef<TimelineDropTarget | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const manualTodoOrderKey = manualTodos.map((t) => t.id).join(",");
+  useFlipGroup(manualListRef, manualTodoOrderKey, { duration: 360, enterDuration: 420 });
+
+  const timeline = useTimelinePlan(true);
+  const { placeOnMain, placeAsBranch, removeNode, pruneInvalid } = timeline;
+
+  const scopeId = practice.source;
   const english = projects.states.english;
-  const canOpen = english?.availability.status === "available";
   const summary = english?.today?.data;
-  const checkedDeckSet = useMemo(() => new Set(checkedDeckPaths), [checkedDeckPaths]);
+  const canOpen = Boolean(summary) || english?.availability.status === "available";
+  const visibleEnglishSkills = useMemo(
+    () => (summary ? summary.skills.filter((skill) => skill.key !== "course") : []),
+    [summary],
+  );
+  const isMock = practice.source === "mock";
+  const sourceLabel = isMock ? "模拟库" : "真实库";
+  const switchLabel = isMock ? "切到真实库" : "切到模拟库";
+  const now = new Date();
+  const today = `${now.getMonth() + 1}月${now.getDate()}日 ${now.toLocaleDateString("zh-CN", { weekday: "short" })}`;
 
-  const deckItems = useMemo(
-    () =>
-      snapshot.decks.map((deck) => ({
-        ...deck,
-        done: deck.dueCount === 0 || checkedDeckSet.has(deck.deckPath),
-      })),
-    [checkedDeckSet, snapshot.decks],
+  useEffect(() => {
+    const manualIds = new Set(manualTodos.map((t) => t.id));
+    pruneInvalid((node) => {
+      if (node.ref.kind === "manual") return manualIds.has(node.ref.todoId);
+      return true;
+    });
+  }, [manualTodos, pruneInvalid]);
+
+  const itemsById = useMemo(() => {
+    const map = new Map<string, ResolvedTimelineItem>();
+
+    for (const todo of manualTodos) {
+      const ref = { kind: "manual" as const, todoId: todo.id };
+      const id = timelineItemId(ref);
+      map.set(id, {
+        id,
+        ref,
+        title: todo.text,
+        tone: "manual",
+        done: todo.done,
+        onToggleDone: () => changeManual(todo.id, "toggle"),
+      });
+    }
+
+    for (const subj of subjectItems) {
+      const ref = { kind: "subject" as const, scopeId, subject: subj.subject };
+      const id = timelineItemId(ref);
+      map.set(id, {
+        id,
+        ref,
+        title: subj.subject,
+        tone: "subject",
+        done: subj.done,
+        badge: subj.done ? "已完成" : undefined,
+        onToggleDone: () => toggleSubject(subj.subject),
+        onOpen: () => onStartPractice(subj.subject),
+      });
+    }
+
+    if (summary || canOpen) {
+      const ref = { kind: "english" as const };
+      const id = timelineItemId(ref);
+      map.set(id, {
+        id,
+        ref,
+        title: "英语单词",
+        tone: "english",
+        done: englishDone,
+        badge: summary ? `${summary.pending} 项待练` : undefined,
+        progress: summary ? { completed: summary.completed, total: summary.total } : undefined,
+        onToggleDone: summary ? toggleEnglish : undefined,
+        onOpen: canOpen ? () => onOpenEnglish() : undefined,
+      });
+    }
+
+    for (const skill of visibleEnglishSkills) {
+      const ref = { kind: "english-skill" as const, skillKey: skill.key };
+      const id = timelineItemId(ref);
+      map.set(id, {
+        id,
+        ref,
+        title: `英语 · ${skill.label}`,
+        tone: "skill",
+        done: skill.count === 0,
+        badge: `${skill.count} 项`,
+        onOpen: canOpen ? () => onOpenEnglish(skill.key) : undefined,
+      });
+    }
+
+    return map;
+  }, [
+    canOpen,
+    changeManual,
+    englishDone,
+    manualTodos,
+    onOpenEnglish,
+    onStartPractice,
+    scopeId,
+    subjectItems,
+    summary,
+    toggleEnglish,
+    toggleSubject,
+    visibleEnglishSkills,
+  ]);
+
+  const visibleNodes = useMemo<TimelineNode[]>(
+    () => timeline.nodes.filter((node) => itemsById.has(node.id)),
+    [itemsById, timeline.nodes],
   );
 
-  const remainingCardsCount = useMemo(
-    () => deckItems.reduce((sum, d) => sum + (d.done ? 0 : d.dueCount), 0),
-    [deckItems],
+  const layout = useMemo(() => computeTimelineLayout(visibleNodes), [visibleNodes]);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const evaluateDropAt = useCallback(
+    (clientX: number, clientY: number, drag: ActiveDrag): TimelineDropTarget | null => {
+      const vp = viewportRef.current;
+      if (!vp) return null;
+      const vpRect = vp.getBoundingClientRect();
+      const inside =
+        clientX >= vpRect.left &&
+        clientX <= vpRect.right &&
+        clientY >= vpRect.top &&
+        clientY <= vpRect.bottom;
+      if (!inside) return null;
+
+      const currentZoom = zoomRef.current;
+      const worldEl = worldRef.current;
+      let worldX: number;
+      let worldY: number;
+      if (worldEl) {
+        const wRect = worldEl.getBoundingClientRect();
+        if (wRect.width > 0 && wRect.height > 0) {
+          worldX = (clientX - wRect.left) / currentZoom;
+          worldY = (clientY - wRect.top) / currentZoom;
+        } else {
+          worldX = (clientX - vpRect.left + vp.scrollLeft) / currentZoom;
+          worldY = (clientY - vpRect.top + vp.scrollTop) / currentZoom;
+        }
+      } else {
+        worldX = (clientX - vpRect.left + vp.scrollLeft) / currentZoom;
+        worldY = (clientY - vpRect.top + vp.scrollTop) / currentZoom;
+      }
+      return computeDropTarget(
+        worldX,
+        worldY,
+        layoutRef.current,
+        drag.fromTimeline ? drag.item.id : null,
+        currentZoom,
+      );
+    },
+    [],
   );
 
-  const englishDone =
-    englishChecked ||
-    (summary?.pending === 0 && !summary.skills.some((skill) => skill.key === "course"));
+  const beginDrag = useCallback(
+    (e: React.PointerEvent, item: ResolvedTimelineItem, fromTimeline: boolean) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, a, [data-no-drag='true']")) return;
 
-  const progress = useMemo(() => {
-    const manualDone = manualTodos.filter((t) => t.done).length;
-    const decksDone = isDemoMode ? 0 : deckItems.filter((d) => d.done).length;
-    const total = manualTodos.length + (isDemoMode ? 0 : deckItems.length) + (summary ? 1 : 0);
-    const done = manualDone + decksDone + (summary && englishDone ? 1 : 0);
-    return { done, total };
-  }, [deckItems, englishDone, manualTodos, summary, isDemoMode]);
-
-  const progressRatio = progress.total > 0 ? progress.done / progress.total : 0;
-  const progressOffset = PROGRESS_RING_CIRCUMFERENCE * (1 - progressRatio);
-  const allComplete = progress.total > 0 && progress.done === progress.total;
-  const remainingManualCount = useMemo(
-    () => manualTodos.filter((t) => !t.done).length,
-    [manualTodos],
+      const nextDrag: ActiveDrag = {
+        item,
+        fromTimeline,
+        sourceEl: e.currentTarget as HTMLElement | null,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        moved: false,
+      };
+      suppressClickRef.current = false;
+      activeDragRef.current = nextDrag;
+      setActiveDrag(nextDrag);
+    },
+    [],
   );
+
+  const handleStartNodeDrag = useCallback(
+    (e: React.PointerEvent, item: ResolvedTimelineItem) => {
+      beginDrag(e, item, true);
+    },
+    [beginDrag],
+  );
+
+  const hasActiveDrag = activeDrag !== null;
+
+  useEffect(() => {
+    if (!hasActiveDrag) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const current = activeDragRef.current;
+      if (!current || e.pointerId !== current.pointerId) return;
+      const dx = e.clientX - current.startX;
+      const dy = e.clientY - current.startY;
+      const moved = current.moved || Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX;
+      const updated: ActiveDrag = {
+        ...current,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        moved,
+      };
+      activeDragRef.current = updated;
+
+      if (moved) {
+        if (!current.moved) {
+          window.getSelection?.()?.removeAllRanges();
+          setActiveDrag(updated);
+        } else {
+          dragTiltRef.current?.move(e.clientX, e.clientY);
+        }
+        const nextDrop = evaluateDropAt(e.clientX, e.clientY, updated);
+        if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
+          dropTargetRef.current = nextDrop;
+          setDropTarget(nextDrop);
+        }
+      }
+    };
+
+    const finishDrag = (e: PointerEvent, cancelled: boolean) => {
+      const current = activeDragRef.current;
+      if (!current || e.pointerId !== current.pointerId) return;
+
+      const finalDrop = cancelled
+        ? null
+        : current.moved
+          ? evaluateDropAt(e.clientX, e.clientY, current)
+          : null;
+
+      if (current.moved && e.target instanceof Node && current.sourceEl?.contains(e.target)) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+
+      if (!cancelled && current.moved) {
+        if (finalDrop) {
+          if (finalDrop.mode === "main") {
+            placeOnMain(current.item.ref, finalDrop.minuteOfDay);
+          } else {
+            placeAsBranch(current.item.ref, finalDrop.parentId, finalDrop.branchOrder);
+          }
+        } else if (current.fromTimeline) {
+          removeNode(current.item.id);
+        }
+      }
+
+      activeDragRef.current = null;
+      dropTargetRef.current = null;
+      setActiveDrag(null);
+      setDropTarget(null);
+    };
+
+    const handleUp = (e: PointerEvent) => finishDrag(e, false);
+    const handleCancel = (e: PointerEvent) => finishDrag(e, true);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        activeDragRef.current = null;
+        dropTargetRef.current = null;
+        setActiveDrag(null);
+        setDropTarget(null);
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hasActiveDrag, evaluateDropAt, placeOnMain, placeAsBranch, removeNode]);
+
+  useEffect(() => {
+    if (!activeDrag?.moved) {
+      dragTiltRef.current?.stop();
+      dragTiltRef.current = null;
+      return;
+    }
+    const ctrl = createDragTiltController(() => dragGhostRef.current, {
+      maxTiltDeg: 9,
+      velocityGain: 0.011,
+      pickupScale: 1.045,
+    });
+    dragTiltRef.current = ctrl;
+    const cur = activeDragRef.current;
+    if (cur) {
+      ctrl.start(cur.clientX, cur.clientY);
+    }
+    return () => {
+      ctrl.stop();
+      if (dragTiltRef.current === ctrl) {
+        dragTiltRef.current = null;
+      }
+    };
+  }, [activeDrag?.moved]);
+
+  useEffect(() => {
+    if (!activeDrag?.moved) return;
+    let rafId = 0;
+    const tick = () => {
+      const current = activeDragRef.current;
+      const vp = viewportRef.current;
+      if (!current?.moved || !vp) return;
+      const rect = vp.getBoundingClientRect();
+      const insideY = current.clientY >= rect.top && current.clientY <= rect.bottom;
+      if (insideY) {
+        let delta = 0;
+        if (current.clientX > rect.left && current.clientX < rect.left + EDGE_AUTOSCROLL_PX) {
+          delta = -9;
+        } else if (
+          current.clientX < rect.right &&
+          current.clientX > rect.right - EDGE_AUTOSCROLL_PX
+        ) {
+          delta = 9;
+        }
+        if (delta !== 0) {
+          vp.scrollLeft += delta;
+          const nextDrop = evaluateDropAt(current.clientX, current.clientY, current);
+          if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
+            dropTargetRef.current = nextDrop;
+            setDropTarget(nextDrop);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeDrag?.moved, evaluateDropAt]);
 
   const handleSubmitTodo = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = draftTodo.trim();
     if (!cleaned) return;
-    onAddManualTodo(cleaned);
+    todos.addManual(cleaned);
     setDraftTodo("");
   };
 
+  const stepPeriod = (delta: -1 | 1) => {
+    const idx = TIMELINE_PERIODS.findIndex((p) => p.id === activePeriod);
+    const nextIdx = Math.max(0, Math.min(TIMELINE_PERIODS.length - 1, idx + delta));
+    atlasRef.current?.jumpToPeriod(TIMELINE_PERIODS[nextIdx].id);
+  };
+
+  const renderScheduleChip = (item: ResolvedTimelineItem | undefined) => {
+    if (!item) return null;
+    const placed = timeline.nodeById.get(item.id);
+    if (placed) {
+      return (
+        <button
+          type="button"
+          data-no-drag="true"
+          className="mw-dock-time-chip"
+          aria-label="定位到时间轴"
+          title="定位到时间轴"
+          onClick={() => atlasRef.current?.focusNode(item.id)}
+        >
+          {placed.parentId ? "支线" : formatMinute(placed.minuteOfDay)}
+        </button>
+      );
+    }
+    return (
+      <button
+        type="button"
+        data-no-drag="true"
+        className="mw-dock-pin-btn"
+        aria-label="加入时间轴"
+        title="加入时间轴"
+        onClick={() => {
+          timeline.quickSchedule(item.ref);
+          window.requestAnimationFrame(() => atlasRef.current?.focusNode(item.id));
+        }}
+      >
+        <CalendarPlus size={14} aria-hidden="true" />
+      </button>
+    );
+  };
+
+  const activePeriodIndex = TIMELINE_PERIODS.findIndex((p) => p.id === activePeriod);
+  const scheduledCount = layout.nodes.length;
+  const draggingItem = activeDrag?.moved ? activeDrag.item : null;
+  const englishItem = itemsById.get("english");
+  const englishPlaced = timeline.nodeById.get("english");
+
   return (
-    <div className="mw-home" data-testid="home-view">
-      <div className="mw-home-inner">
-        {/* Header */}
-        <header className="mw-home-header">
-          <div className="mw-home-title-block">
-            <div className="mw-home-eyebrow">
-              <span>{formatTodayHeading()}</span>
-            </div>
-            <h1>今日待办</h1>
-          </div>
-          <div
-            className={`mw-todo-progress ${allComplete ? "is-complete" : ""}`}
-            aria-label="今日完成进度"
-          >
+    <div
+      className={`mw-home${draggingItem ? " is-dragging-todo" : ""}${atlasExpanded ? " is-atlas-expanded" : ""}`}
+      data-testid="home-view"
+    >
+      <div className="mw-home-shell">
+        <LiveIllustration />
+
+        {/* Single Unified Top Bar — Title + Fate's Atlas Period Scrubber + Progress */}
+        <header className="mw-home-topbar">
+          <div className="mw-home-brand">
             <svg
-              className="mw-progress-ring"
-              width="15"
-              height="15"
-              viewBox="0 0 16 16"
+              className="mw-atlas-emblem"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
               aria-hidden="true"
             >
-              <circle className="mw-progress-ring-track" cx="8" cy="8" r={PROGRESS_RING_RADIUS} />
               <circle
-                className="mw-progress-ring-fill"
-                cx="8"
-                cy="8"
-                r={PROGRESS_RING_RADIUS}
-                strokeDasharray={PROGRESS_RING_CIRCUMFERENCE}
-                strokeDashoffset={progressOffset}
+                cx="12"
+                cy="12"
+                r="8.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.2"
+                opacity="0.55"
               />
+              <path d="M5 17L19 7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+              <polygon points="12,8.4 15.6,12 12,15.6 8.4,12" fill="currentColor" />
             </svg>
-            <span className="mw-todo-progress-text">
-              已完成 <strong>{progress.done}</strong> / {progress.total}
-            </span>
+            <h1>今日待办</h1>
+            <span className="mw-home-date">{today}</span>
+          </div>
+
+          <div className="mw-atlas-scrubber" role="tablist" aria-label="今日时段">
+            <button
+              type="button"
+              className="mw-atlas-step"
+              aria-label="上一时段"
+              disabled={activePeriodIndex <= 0}
+              onClick={() => stepPeriod(-1)}
+            >
+              <ChevronLeft size={14} aria-hidden="true" />
+            </button>
+
+            <div className="mw-atlas-periods">
+              <div className="mw-atlas-period-buttons">
+                {TIMELINE_PERIODS.map((period) => {
+                  const selected = period.id === activePeriod;
+                  return (
+                    <button
+                      key={period.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      className={`mw-atlas-period-btn${selected ? " is-active" : ""}`}
+                      onClick={() => atlasRef.current?.jumpToPeriod(period.id)}
+                    >
+                      {period.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mw-atlas-period-rail" aria-hidden="true">
+                <span
+                  className="mw-atlas-period-indicator"
+                  style={{
+                    width: `${100 / TIMELINE_PERIODS.length}%`,
+                    transform: `translateX(${Math.max(0, activePeriodIndex) * 100}%)`,
+                  }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="mw-atlas-step"
+              aria-label="下一时段"
+              disabled={activePeriodIndex >= TIMELINE_PERIODS.length - 1}
+              onClick={() => stepPeriod(1)}
+            >
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="mw-home-topbar-right">
+            {scheduledCount > 0 && (
+              <span
+                className="mw-atlas-count"
+                data-testid="timeline-scheduled-count"
+                aria-label="已排入时间轴数"
+              >
+                {scheduledCount}
+              </span>
+            )}
+            {progress.total > 0 && (
+              <span className="mw-todo-progress" aria-label="今日完成进度">
+                已完成 {progress.done} / {progress.total}
+              </span>
+            )}
+            <button
+              type="button"
+              className="mw-atlas-icon-btn"
+              aria-label="定位当前时间"
+              title="定位当前时间"
+              onClick={() => atlasRef.current?.jumpToNow()}
+            >
+              <Compass size={14} aria-hidden="true" />
+            </button>
+            {scheduledCount > 0 && (
+              <button
+                type="button"
+                className="mw-atlas-icon-btn"
+                aria-label="清空时间轴排程"
+                title="清空排程"
+                onClick={timeline.clearAll}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="mw-atlas-icon-btn"
+              aria-label={atlasExpanded ? "恢复默认视图" : "专注时间轴"}
+              title={atlasExpanded ? "恢复默认视图" : "专注时间轴"}
+              onClick={() => setAtlasExpanded((prev) => !prev)}
+            >
+              {atlasExpanded ? (
+                <Minimize2 size={13} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={13} aria-hidden="true" />
+              )}
+            </button>
           </div>
         </header>
 
-        <ProjectLinks {...projects} />
-
-        {/* Quick Add Todo */}
-        <form className="mw-todo-add-form" onSubmit={handleSubmitTodo}>
-          <Plus size={15} strokeWidth={2.2} className="mw-todo-add-icon" aria-hidden="true" />
-          <input
-            type="text"
-            className="mw-todo-add-input"
-            placeholder="添加一条今日待办，回车加入列表…"
-            value={draftTodo}
-            onChange={(e) => setDraftTodo(e.target.value)}
-            aria-label="添加今日待办"
+        {/* Edge-to-Edge Unified Fate's Atlas Horizon Stage */}
+        <div className="mw-home-horizon">
+          <TimelineAtlas
+            ref={atlasRef}
+            layout={layout}
+            itemsById={itemsById}
+            zoom={zoom}
+            onZoomChange={setZoom}
+            viewportRef={viewportRef}
+            worldRef={worldRef}
+            dropTarget={dropTarget}
+            draggingItem={draggingItem}
+            draggingNodeId={
+              activeDrag?.moved && activeDrag.fromTimeline ? activeDrag.item.id : null
+            }
+            onActivePeriodChange={setActivePeriod}
+            onStartNodeDrag={handleStartNodeDrag}
+            onRemoveNode={removeNode}
           />
-          {draftTodo.trim() && (
-            <button type="submit" className="mw-todo-add-submit">
-              添加
-            </button>
-          )}
-        </form>
+        </div>
 
-        {/* Block 1: Knowledge Cards Todo Component */}
-        <section className="mw-todo-section" aria-label="知识卡片待刷">
-          <div className="mw-todo-section-head">
-            <div className="mw-todo-section-title">
-              <GraduationCap size={15} className="mw-section-icon is-card" aria-hidden="true" />
-              <h2>知识卡片</h2>
-              {isDemoMode && (
-                <span className="mw-home-badge is-demo" title="演示卡组不计入今日进度">
-                  演示卡组
-                </span>
-              )}
-              <span className="mw-section-count">
-                {remainingCardsCount > 0 ? `${remainingCardsCount} 张待刷` : "已全部完成"}
-              </span>
-            </div>
-            <div className="mw-section-actions">
-              <button className="mw-project-settings" type="button" onClick={onChooseVault}>
-                {isDemoMode ? "打开笔记目录" : "切换目录"}
-              </button>
-              {remainingCardsCount > 0 && (
-                <button
-                  type="button"
-                  className="mw-section-cta"
-                  onClick={() => onStartReview()}
-                  data-testid="home-start-review"
-                >
-                  <span>开始刷卡</span>
-                  <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="mw-home-panel">
-            {deckItems.length === 0 ? (
-              <div className="mw-home-empty">
-                <p className="mw-muted">今天没有需要刷的知识卡片。</p>
-              </div>
-            ) : (
-              <div className="mw-todo-list">
-                {deckItems.map((deck) => (
-                  <div
-                    key={deck.deckPath}
-                    className={`mw-todo-row mw-todo-row-card ${deck.done ? "is-done" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={deck.done}
-                      aria-label={`标记卡组「${deck.displayName}」已完成`}
-                      className={`mw-todo-check ${deck.done ? "is-checked" : ""}`}
-                      onClick={() => onToggleDeckChecked(deck.deckPath)}
-                    >
-                      {deck.done && <Check size={11} strokeWidth={2.8} aria-hidden="true" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="mw-todo-row-body"
-                      onClick={() => onStartReview(deck.deckPath)}
-                    >
-                      <span className="mw-deck-row-title">
-                        <strong className="mw-deck-name">{deck.displayName}</strong>
-                        <span className="mw-deck-group">{deck.group}</span>
-                      </span>
-                      <span className="mw-todo-row-right">
-                        <span className={`mw-count-pill ${deck.done ? "is-done" : ""}`}>
-                          {deck.done ? "已完成" : `${deck.dueCount} 张`}
-                        </span>
-                        <ArrowRight size={13} className="mw-deck-arrow" aria-hidden="true" />
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Block 2: English Vocabulary Todo Component */}
-        <section
-          className="mw-todo-section"
-          aria-label="英语单词待刷"
-          data-testid="english-todo-section"
-        >
-          <div className="mw-todo-section-head">
-            <div className="mw-todo-section-title">
-              <BookOpenCheck size={15} className="mw-section-icon is-english" aria-hidden="true" />
-              <h2>英语单词</h2>
-              {summary && <span className="mw-source-pill is-live">词汇内化 · 实时</span>}
-            </div>
-
-            <div className="mw-section-actions">
-              <button
-                type="button"
-                className="mw-section-cta is-english"
-                onClick={() => onOpenEnglish()}
-                disabled={!canOpen}
-                data-testid="home-start-english"
-              >
-                <span>{summary?.nextAction ?? "打开英语首页"}</span>
-                <ArrowRight size={13} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div className="mw-home-panel">
-            {!summary ? (
-              <p className="mw-english-message">
-                {english
-                  ? (english.today?.message ?? "今日数据暂不可用，请刷新重试。")
-                  : "正在读取今日任务…"}
-              </p>
-            ) : (
-              <div className={`mw-english-todo-card ${englishDone ? "is-done" : ""}`}>
-                <div className={`mw-todo-row mw-todo-row-english ${englishDone ? "is-done" : ""}`}>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={englishDone}
-                    aria-label="标记今日英语单词待刷已完成"
-                    className={`mw-todo-check is-english ${englishDone ? "is-checked" : ""}`}
-                    onClick={onToggleEnglishChecked}
-                  >
-                    {englishDone && <Check size={11} strokeWidth={2.8} aria-hidden="true" />}
+        {/* Seamless Flat Bottom Todo Staging Tray (Same Page Surface, Hairline Separated) */}
+        <div className="mw-home-tray">
+          <div className="mw-home-tray-grid">
+            <section ref={manualListRef} className="mw-home-tray-col" aria-label="日常待办事项">
+              <form className="mw-todo-add-form" onSubmit={handleSubmitTodo}>
+                <Plus size={15} aria-hidden="true" />
+                <input
+                  type="text"
+                  placeholder="添加待办"
+                  value={draftTodo}
+                  onChange={(e) => setDraftTodo(e.target.value)}
+                  aria-label="添加今日待办"
+                />
+                {draftTodo.trim() && (
+                  <button type="submit" className="mw-section-cta">
+                    添加
                   </button>
-
-                  <button
-                    disabled={!canOpen}
-                    type="button"
-                    className="mw-todo-row-body"
-                    onClick={() => onOpenEnglish()}
-                  >
-                    <span className="mw-english-main-text">
-                      <strong>今日英语待刷</strong>
-                      <span className="mw-english-sub">
-                        {summary.total
-                          ? `已练 ${summary.completed} / ${summary.total} 项 · ${summary.percent}%`
-                          : "暂无计划"}
-                      </span>
-                      <progress
-                        aria-label="今日计划完成度"
-                        max={summary.total || 1}
-                        value={summary.completed}
-                      />
-                      <span className="mw-english-sub">
-                        计划新学 {summary.newCount} · 计划复习 {summary.reviewCount} · 逾期复习{" "}
-                        {summary.overdue}
-                      </span>
-                    </span>
-                    <span className="mw-todo-row-right">
-                      <span className={`mw-count-pill is-english ${englishDone ? "is-done" : ""}`}>
-                        {`${summary.pending} 项待练`}
-                      </span>
-                      <ArrowRight size={13} className="mw-deck-arrow" aria-hidden="true" />
-                    </span>
-                  </button>
-                </div>
-
-                {summary.skills.length > 0 && (
-                  <div className="mw-english-skills" role="list" aria-label="按技能细分待刷">
-                    {summary.skills.map((skill) => (
-                      <button
-                        key={skill.key}
-                        disabled={!canOpen}
-                        type="button"
-                        role="listitem"
-                        className="mw-skill-chip"
-                        onClick={() => onOpenEnglish(skill.key)}
-                      >
-                        <span>{skill.label}</span>
-                        <strong>{skill.count}</strong>
-                      </button>
-                    ))}
-                  </div>
                 )}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Block 3: Manual Daily Todo List */}
-        <section className="mw-todo-section" aria-label="日常待办事项">
-          <div className="mw-todo-section-head">
-            <div className="mw-todo-section-title">
-              <ListTodo size={15} className="mw-section-icon is-manual" aria-hidden="true" />
-              <h2>待办事项</h2>
-              <span className="mw-section-count">
-                {manualTodos.length > 0 && remainingManualCount === 0
-                  ? "已全部完成"
-                  : `${remainingManualCount} 项未完成`}
-              </span>
-            </div>
-          </div>
-
-          <div className="mw-home-panel">
-            {manualTodos.length === 0 ? (
-              <div className="mw-home-empty">
-                <p className="mw-muted">暂无普通待办，在上方输入框回车即可添加。</p>
-              </div>
-            ) : (
-              <div className="mw-todo-list">
-                {manualTodos.map((item) => (
+              </form>
+              {manualTodos.map((item) => {
+                const resolved = itemsById.get(timelineItemId({ kind: "manual", todoId: item.id }));
+                const isScheduled = Boolean(resolved && timeline.nodeById.has(resolved.id));
+                return (
                   <div
                     key={item.id}
-                    className={`mw-todo-row mw-todo-row-manual ${item.done ? "is-done" : ""}`}
+                    data-flip-id={item.id}
+                    className={`mw-todo-row is-draggable${isScheduled ? " is-scheduled" : ""}`}
+                    onPointerDown={(e) => resolved && beginDrag(e, resolved, false)}
                   >
+                    <GripVertical size={13} className="mw-drag-grip" aria-hidden="true" />
+                    <label className="mw-todo-manual">
+                      <input
+                        type="checkbox"
+                        aria-label={`切换待办「${item.text}」状态`}
+                        checked={item.done}
+                        onChange={() => todos.changeManual(item.id, "toggle")}
+                      />
+                      <span>{item.text}</span>
+                    </label>
+                    {renderScheduleChip(resolved)}
                     <button
                       type="button"
-                      role="checkbox"
-                      aria-checked={item.done}
-                      aria-label={`切换待办「${item.text}」状态`}
-                      className={`mw-todo-check ${item.done ? "is-checked" : ""}`}
-                      onClick={() => onToggleManualTodo(item.id)}
-                    >
-                      {item.done && <Check size={11} strokeWidth={2.8} aria-hidden="true" />}
-                    </button>
-
-                    <span className="mw-todo-text" onClick={() => onToggleManualTodo(item.id)}>
-                      {item.text}
-                    </span>
-
-                    <button
-                      type="button"
+                      data-no-drag="true"
                       className="mw-todo-delete"
-                      onClick={() => onDeleteManualTodo(item.id)}
+                      onClick={() => todos.changeManual(item.id, "delete")}
                       aria-label={`删除待办「${item.text}」`}
                       title="删除"
                     >
-                      <Trash2 size={13} aria-hidden="true" />
+                      <Trash2 size={14} aria-hidden="true" />
                     </button>
                   </div>
-                ))}
+                );
+              })}
+            </section>
+
+            <section
+              className="mw-home-tray-col"
+              aria-label="统一练习"
+              data-testid="practice-todo-section"
+            >
+              <div className="mw-todo-section-head">
+                <h2>统一练习</h2>
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  className="mw-source-toggle"
+                  title={isMock ? "模拟库不计入今日进度，切到真实库" : switchLabel}
+                  aria-label={`${sourceLabel}，${switchLabel}`}
+                  onClick={() => practice.switchSource(isMock ? "vault" : "mock")}
+                >
+                  {sourceLabel}
+                  <ArrowLeftRight size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  className="mw-section-cta"
+                  onClick={() => onStartPractice()}
+                  data-testid="home-start-practice"
+                >
+                  开始练习 <ArrowRight size={14} aria-hidden="true" />
+                </button>
               </div>
-            )}
+              {subjectItems.length > 0 ? (
+                subjectItems.map((subj) => {
+                  const resolved = itemsById.get(
+                    timelineItemId({ kind: "subject", scopeId, subject: subj.subject }),
+                  );
+                  const isScheduled = Boolean(resolved && timeline.nodeById.has(resolved.id));
+                  return (
+                    <div
+                      key={subj.subject}
+                      className={`mw-todo-row is-draggable${isScheduled ? " is-scheduled" : ""}`}
+                      onPointerDown={(e) => resolved && beginDrag(e, resolved, false)}
+                    >
+                      <GripVertical size={13} className="mw-drag-grip" aria-hidden="true" />
+                      <input
+                        type="checkbox"
+                        aria-label={`标记学科「${subj.subject}」已完成`}
+                        checked={subj.done}
+                        onChange={() => todos.toggleSubject(subj.subject)}
+                      />
+                      <button
+                        type="button"
+                        className="mw-todo-row-body"
+                        onClick={() => {
+                          if (suppressClickRef.current) return;
+                          onStartPractice(subj.subject);
+                        }}
+                      >
+                        <span className="mw-deck-name">{subj.subject}</span>
+                        {subj.done && <span className="mw-deck-status">已完成</span>}
+                      </button>
+                      {renderScheduleChip(resolved)}
+                    </div>
+                  );
+                })
+              ) : practice.loading ? (
+                <p>正在读取题库…</p>
+              ) : practice.error ? (
+                <div className="mw-todo-row">
+                  <p>题库读取失败（{practice.error}），请确认工作台服务已启动。</p>
+                  <button
+                    type="button"
+                    className="mw-section-cta"
+                    onClick={() => void practice.reload(true)}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : (
+                <p>暂无题目，可进入练习器录入新题或切换题库。</p>
+              )}
+            </section>
+
+            <section
+              className="mw-home-tray-col"
+              aria-label="英语单词待刷"
+              data-testid="english-todo-section"
+            >
+              <div
+                className={`mw-todo-section-head${englishItem ? " is-draggable" : ""}${englishPlaced ? " is-scheduled" : ""}`}
+                onPointerDown={(e) => englishItem && beginDrag(e, englishItem, false)}
+              >
+                {englishItem && (
+                  <GripVertical size={13} className="mw-drag-grip" aria-hidden="true" />
+                )}
+                {summary && (
+                  <input
+                    type="checkbox"
+                    checked={englishDone}
+                    aria-label="标记今日英语单词待刷已完成"
+                    onChange={todos.toggleEnglish}
+                  />
+                )}
+                <h2>英语单词</h2>
+                {summary && <span>{summary.pending} 项待练</span>}
+                {renderScheduleChip(englishItem)}
+                {(summary || canOpen) && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    className="mw-section-cta"
+                    onClick={() => onOpenEnglish()}
+                    disabled={!canOpen}
+                    data-testid="home-start-english"
+                  >
+                    {summary?.nextAction ?? "打开英语首页"}{" "}
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {!summary ? (
+                <p>
+                  {english
+                    ? (english.today?.message ?? "今日数据暂不可用，请刷新重试。")
+                    : "正在读取今日任务…"}
+                </p>
+              ) : (
+                <>
+                  <div className="mw-english-plan">
+                    <span>
+                      {summary.total ? `已练 ${summary.completed} / ${summary.total}` : "暂无计划"}
+                    </span>
+                    <progress
+                      aria-label="今日计划完成度"
+                      max={summary.total || 1}
+                      value={summary.completed}
+                    />
+                    <span>
+                      新 {summary.newCount} · 复习 {summary.reviewCount} · 逾期 {summary.overdue}
+                    </span>
+                  </div>
+                  {visibleEnglishSkills.length > 0 && (
+                    <div className="mw-english-skills" role="group" aria-label="按技能细分待刷">
+                      {visibleEnglishSkills.map((skill) => {
+                        const resolvedSkill = itemsById.get(
+                          timelineItemId({ kind: "english-skill", skillKey: skill.key }),
+                        );
+                        const skillScheduled = Boolean(
+                          resolvedSkill && timeline.nodeById.has(resolvedSkill.id),
+                        );
+                        return (
+                          <button
+                            key={skill.key}
+                            disabled={!canOpen}
+                            type="button"
+                            className={`mw-skill-chip${skillScheduled ? " is-scheduled" : ""}`}
+                            onPointerDown={(e) =>
+                              resolvedSkill && beginDrag(e, resolvedSkill, false)
+                            }
+                            onClick={() => {
+                              if (suppressClickRef.current) return;
+                              onOpenEnglish(skill.key);
+                            }}
+                          >
+                            <span>{skill.label}</span> {skill.count}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
           </div>
-        </section>
+
+          <div className="mw-home-tray-projects">
+            <ProjectLinks {...projects} />
+          </div>
+        </div>
       </div>
+
+      {/* Floating Fate's Atlas Drag Ghost */}
+      {draggingItem && activeDrag && (
+        <div
+          ref={dragGhostRef}
+          className={`mw-drag-ghost is-tone-${draggingItem.tone}${activeDrag.fromTimeline && !dropTarget ? " is-removing" : ""}`}
+          style={{
+            left: 0,
+            top: 0,
+          }}
+          aria-hidden="true"
+        >
+          <div className="mw-atlas-node-body">
+            <span className="mw-atlas-node-time">
+              {dropTarget
+                ? dropTarget.mode === "main"
+                  ? formatMinute(dropTarget.minuteOfDay)
+                  : "支线"
+                : activeDrag.fromTimeline
+                  ? "移出"
+                  : "待排"}
+            </span>
+          </div>
+          <div className="mw-atlas-node-ribbon">
+            <span className="mw-atlas-diamond" />
+            <span className="mw-atlas-node-title">{draggingItem.title}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

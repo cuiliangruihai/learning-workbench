@@ -243,44 +243,60 @@ function buildNoteRecord(path: string, content: string, mtimeMs: number): NoteRe
   };
 }
 
-function searchRecordsInMemory(
-  docs: Map<string, { content: string; record: NoteRecord }>,
-  query: SearchQuery,
-): SearchHit[] {
+interface IndexedNote {
+  readonly content: string;
+  record: NoteRecord;
+  // Reads and edits replace the entry, so the cached text lives only as long as this revision.
+  lowerContent?: string;
+}
+
+function searchRecordsInMemory(docs: Map<string, IndexedNote>, query: SearchQuery): SearchHit[] {
   const q = query.text.trim().toLowerCase();
   const propFilters = (query.properties ?? []).map((p) => p.toLowerCase());
   const scope = query.folderScope ? normPath(query.folderScope).toLowerCase() : null;
   const limit = query.limit ?? 80;
-  const hits: SearchHit[] = [];
+  const matches: { record: NoteRecord; content: string; score: number; bodyIdx: number }[] = [];
 
-  for (const { content, record } of docs.values()) {
+  for (const note of docs.values()) {
+    const { content, record } = note;
     if (scope && !record.path.toLowerCase().startsWith(scope)) continue;
-    const lowerProps = Object.keys(record.properties).map((k) => k.toLowerCase());
-    if (propFilters.length > 0 && !propFilters.every((p) => lowerProps.includes(p))) continue;
-
-    let score = 0;
-    let snippet = record.snippet;
-    if (!q) {
-      score = 1;
-    } else {
-      const titleLower = record.title.toLowerCase();
-      const pathLower = record.path.toLowerCase();
-      const bodyLower = content.toLowerCase();
-      if (titleLower === q) score += 120;
-      else if (titleLower.includes(q)) score += 60;
-      if (pathLower.includes(q)) score += 25;
-      if (record.tags.some((t) => t.toLowerCase().includes(q))) score += 30;
-      const bodyIdx = bodyLower.indexOf(q);
-      if (bodyIdx >= 0) {
-        score += 15;
-        const start = Math.max(0, bodyIdx - 32);
-        const end = Math.min(content.length, bodyIdx + q.length + 64);
-        snippet = content.slice(start, end).replace(/\s+/g, " ").trim();
-      }
-      if (score === 0) continue;
+    if (propFilters.length > 0) {
+      const lowerProps = Object.keys(record.properties).map((k) => k.toLowerCase());
+      if (!propFilters.every((p) => lowerProps.includes(p))) continue;
     }
 
-    hits.push({
+    let score = 1;
+    let bodyIdx = -1;
+    if (q) {
+      const titleLower = record.title.toLowerCase();
+      score = titleLower === q ? 120 : titleLower.includes(q) ? 60 : 0;
+      if (record.path.toLowerCase().includes(q)) score += 25;
+      if (record.tags.some((t) => t.toLowerCase().includes(q))) score += 30;
+      note.lowerContent ??= content.toLowerCase();
+      bodyIdx = note.lowerContent.indexOf(q);
+      if (bodyIdx >= 0) score += 15;
+      if (score === 0) continue;
+    }
+    matches.push({ record, content, score, bodyIdx });
+  }
+
+  const sortBy = query.sortBy ?? "relevance";
+  matches.sort((a, b) => {
+    if (sortBy === "name") return a.record.title.localeCompare(b.record.title, "zh-CN");
+    if (sortBy === "mtime" || sortBy === "recent") return b.record.mtimeMs - a.record.mtimeMs;
+    return b.score - a.score || b.record.mtimeMs - a.record.mtimeMs;
+  });
+
+  // Only build excerpts and property lists for results that reach the UI.
+  return matches.slice(0, limit).map(({ record, content, score, bodyIdx }) => {
+    let snippet = record.snippet;
+    if (bodyIdx >= 0) {
+      snippet = content
+        .slice(Math.max(0, bodyIdx - 32), bodyIdx + q.length + 64)
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+    return {
       path: record.path,
       title: record.title,
       folder: record.folder,
@@ -291,23 +307,15 @@ function searchRecordsInMemory(
       mtimeMs: record.mtimeMs,
       ctimeMs: record.ctimeMs,
       isDraft: record.isDraft,
-      matchedProperties: Object.keys(record.properties).filter((k) =>
-        propFilters.includes(k.toLowerCase()),
-      ),
-    });
-  }
-
-  const sortBy = query.sortBy ?? "relevance";
-  hits.sort((a, b) => {
-    if (sortBy === "name") return a.title.localeCompare(b.title, "zh-CN");
-    if (sortBy === "mtime" || sortBy === "recent") return b.mtimeMs - a.mtimeMs;
-    return b.score - a.score || b.mtimeMs - a.mtimeMs;
+      matchedProperties: propFilters.length
+        ? Object.keys(record.properties).filter((k) => propFilters.includes(k.toLowerCase()))
+        : [],
+    };
   });
-  return hits.slice(0, limit);
 }
 
 function resolveBacklinksInMemory(
-  docs: Map<string, { content: string; record: NoteRecord }>,
+  docs: Map<string, IndexedNote>,
   targetPath: string,
 ): BacklinkEntry[] {
   const clean = normPath(targetPath);
@@ -720,7 +728,7 @@ export class TauriAdapter implements WorkbenchBackend {
 }
 
 type FsHandle = FileSystemDirectoryHandle | FileSystemFileHandle;
-type WebNote = { content: string; record: NoteRecord; handle: FileSystemFileHandle };
+type WebNote = IndexedNote & { handle: FileSystemFileHandle };
 
 const NOTE_READ_BATCH_SIZE = 8;
 
@@ -848,16 +856,17 @@ export class WebFsAdapter implements WorkbenchBackend {
   async listFolder(folder: string): Promise<FolderEntry[]> {
     const norm = normPath(folder);
     const out: FolderEntry[] = [];
-    const seen = new Set<string>();
-    for (const [p, handle] of this.allHandles.entries()) {
-      if (parentFolder(p) !== norm || seen.has(p)) continue;
-      seen.add(p);
+    const childCounts = new Map<string, number>();
+    const prefix = norm ? norm + "/" : "";
+    for (const [p, handle] of this.allHandles) {
+      if (!p.startsWith(prefix)) continue;
+      const parent = parentFolder(p);
+      if (parent !== norm) {
+        childCounts.set(parent, (childCounts.get(parent) ?? 0) + 1);
+        continue;
+      }
       const name = baseName(p);
       if (handle.kind === "directory") {
-        let childCount = 0;
-        for (const other of this.allHandles.keys()) {
-          if (parentFolder(other) === p) childCount++;
-        }
         out.push({
           path: p,
           name,
@@ -866,7 +875,7 @@ export class WebFsAdapter implements WorkbenchBackend {
           mtimeMs: 0,
           humanReviewed: null,
           tags: [],
-          childCount,
+          childCount: 0,
         });
       } else {
         const doc = this.docs.get(p);
@@ -881,6 +890,9 @@ export class WebFsAdapter implements WorkbenchBackend {
           childCount: null,
         });
       }
+    }
+    for (const entry of out) {
+      if (entry.isDir) entry.childCount = childCounts.get(entry.path) ?? 0;
     }
     return out;
   }
@@ -1134,7 +1146,7 @@ export class WebFsAdapter implements WorkbenchBackend {
 export class MemoryBackendAdapter implements WorkbenchBackend {
   readonly kind = "memory" as const;
   private vaultRoot = "/mock-vault";
-  private docs = new Map<string, { content: string; record: NoteRecord }>();
+  private docs = new Map<string, IndexedNote>();
   private listeners = new Set<(event: VaultChangeEvent) => void>();
   private reviewListeners = new Set<() => void>();
   private cardSchedules = new Map<string, Fsrs7ScheduleSnapshot>();
@@ -1193,7 +1205,7 @@ export class MemoryBackendAdapter implements WorkbenchBackend {
 
   async listFolder(folder: string): Promise<FolderEntry[]> {
     const norm = normPath(folder);
-    const dirs = new Set<string>();
+    const dirs = new Map<string, number>();
     const files: FolderEntry[] = [];
     for (const [p, d] of this.docs.entries()) {
       const pf = parentFolder(p);
@@ -1211,11 +1223,14 @@ export class MemoryBackendAdapter implements WorkbenchBackend {
       } else if (!norm || pf.startsWith(`${norm}/`)) {
         const rest = norm ? pf.slice(norm.length + 1) : pf;
         const firstSeg = rest.split("/")[0];
-        if (firstSeg) dirs.add(norm ? `${norm}/${firstSeg}` : firstSeg);
+        if (firstSeg) {
+          const dir = norm ? `${norm}/${firstSeg}` : firstSeg;
+          dirs.set(dir, (dirs.get(dir) ?? 0) + 1);
+        }
       }
     }
     return [
-      ...[...dirs].sort().map((dp) => ({
+      ...[...dirs.keys()].sort().map((dp) => ({
         path: dp,
         name: baseName(dp),
         isDir: true,
@@ -1223,7 +1238,7 @@ export class MemoryBackendAdapter implements WorkbenchBackend {
         mtimeMs: 0,
         humanReviewed: null,
         tags: [],
-        childCount: [...this.docs.keys()].filter((k) => k.startsWith(`${dp}/`)).length,
+        childCount: dirs.get(dp)!,
       })),
       ...files.sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
     ];
