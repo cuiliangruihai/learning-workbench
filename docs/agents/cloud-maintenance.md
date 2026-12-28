@@ -2,11 +2,27 @@
 
 目标是保留已验证的进展。只处理 [learning-workbench](https://github.com/cuiliangruihai/learning-workbench) 私有仓库，默认分支为 `main`。没有实质更新就跳过提交。
 
+## 本地改动同步云端
+
+完成本地代码或文档改动并通过[验证改动](../../AGENTS.md#验证改动)后，除非用户明确要求暂留本地，否则将本次任务文件提交并推送到 `origin/main`。
+
+1. 编辑前用 `npm run --silent test:changed -- --snapshot` 记录快照编号；若已开始编辑，改用重复的 `--file 路径` 列出本次改动文件。
+2. 完成对应测试与文档检查后，先预览待同步范围与远端状态：
+
+```sh
+npm run --silent sync:cloud -- -m "<type>: <摘要>" --since <编号> --dry-run
+```
+
+3. 确认文件列表无误后去掉 `--dry-run` 执行。[同步脚本](../../scripts/sync-cloud.mjs)会拦截敏感文件、忽略文件和范围外已暂存文件；在 `--since` 模式下若某文件在快照前已有未提交改动，会中止并列出路径，避免把他人未提交工作混入提交。
+4. 脚本仅暂存本次目标文件，完整执行 [pre-commit](../../.husky/pre-commit)（`lint-staged` 与 `npm run check`），在远端领先时自动执行 `git rebase --autostash`，再推送到 `origin/main`。变基冲突会自动执行 `git rebase --abort` 恢复现场；若提交已创建而仅推送失败，恢复后运行 `npm run sync:cloud -- --push-only`。
+5. 仅在明确要一次性同步整个工作区且已逐项核对 `git status` 时使用 `--all`。若单文件确实混有历史改动且确认一并提交，核对 `git diff` 后改用 `--file` 或追加 `--allow-mixed`。
+6. 完成标准：回复中给出已推送的短提交哈希、本次同步文件清单与 GitHub Actions 链接；未完成推送时说明阻断阶段与后续动作。
+
 ## GitHub 自动处理的更新
 
 [Dependabot](../../.github/dependabot.yml) 每周一北京时间 09:00 检查 npm 补丁，仅更新锁文件，常规版本至少发布七天后再考虑。Cargo 和 GitHub Actions 每月检查。每类最多保留一个常规更新 PR。安全修复按生态单独分组。可在[安全告警](https://github.com/cuiliangruihai/learning-workbench/security/dependabot)中核对受影响版本和修复情况。常规更新的数量限制不适用于安全修复。
 
-[Checks](../../.github/workflows/ci.yml) 在 PR 和主分支推送时运行。仅当以下条件同时满足，[合并工作流](../../.github/workflows/merge-patches.yml) 才会调用 GitHub 合并接口。
+[Checks](../../.github/workflows/ci.yml) 对非草稿 PR 和主分支推送[按变更选择检查](../testing.md#ci-按变更选择检查)。npm 锁文件改动仍运行全部检查。[合并工作流](../../.github/workflows/merge-patches.yml) 只监听 `dependabot/npm_and_yarn/` 下的分支。仅当以下条件同时满足，才会调用 GitHub 合并接口。
 
 - 同仓库 Dependabot 创建的非草稿 PR，只含一个已验证的机器人提交，直接基于当前主分支。
 - 只有 `package-lock.json` 改动。[脚本](../../scripts/merge-patches.mjs) 比较前后两份锁文件，只允许 npm 官方源中同一包递增稳定补丁版本及相应的下载地址和 SHA-512 完整性值。拒绝带安装脚本的包、依赖树变化和其他元数据变化。

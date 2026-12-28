@@ -2,21 +2,27 @@
 
 从[仓库根目录](../README.md#启动)运行命令。首次使用或依赖变化后先执行 `npm ci`。脚本定义见 [package.json](../package.json)，持续集成配置见 [ci.yml](../.github/workflows/ci.yml)。
 
-[按变更选测](#按变更选择测试) · [服务端和前端](#服务端和前端测试) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
+[按变更选测](#按变更选择测试) · [统一练习与路线图](#验证统一练习) · [英语](#验证英语练习) · [QuickInk](#验证-quickink) · [数位板](#数位板真机前自验) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
 
 ## 选择检查范围
 
-| 目标                   | 命令                                | 范围                                                                                                           |
-| ---------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| 只查文档格式           | `npm run format:check`              | Prettier 检查，排除[忽略列表](../.prettierignore)中的历史文档等文件                                            |
-| 修改统计文档或埋点     | `npm run audit:analytics`           | 事件名、敏感字段、隐私开关、文档与 CSP                                                                         |
-| 只运行 Node 和前端测试 | `npm test`                          | 服务端测试和 Vitest                                                                                            |
-| 按本地改动选测         | `npm run test:changed -- --dry-run` | 预览命令，去掉 `--dry-run` 执行                                                                                |
-| 提交前自检             | `npm run check`                     | 并行运行语法、ESLint、Prettier、TypeScript、埋点、测试工具自检、服务端和前端测试                               |
-| 检查整体覆盖率         | `npm run check -- --coverage`       | 将常规检查中的服务端和前端测试替换为带覆盖率的版本                                                             |
-| 完整检查               | `npm run check:all`                 | 带覆盖率的常规检查，再依次运行浏览器、Rust 和变异测试。需先配置 [Chromium](#浏览器测试) 和 [Rust](#桌面端测试) |
+| 目标                    | 命令                                | 范围                                                                                                                                          |
+| ----------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 检查全仓格式            | `npm run format:check`              | Prettier 检查，排除[忽略列表](../.prettierignore)中的历史文档等文件                                                                           |
+| 检查文档与项目技能      | `npm run check:docs`                | [检查入口与示例](agents/documentation.md#检查入口与示例)，已包含在 `npm run test:infra` 中                                                    |
+| 修改统计文档或埋点      | `npm run audit:analytics`           | 事件名、敏感字段、隐私开关、文档与 CSP                                                                                                        |
+| 只运行 Node 和前端测试  | `npm test`                          | 服务端测试、Web 和 QuickInk 的 Vitest                                                                                                         |
+| 按本地改动选测          | `npm run test:changed -- --dry-run` | 预览命令，去掉 `--dry-run` 执行                                                                                                               |
+| 提交前自检              | `npm run check`                     | 并行运行语法、ESLint、Prettier、全工作区 TypeScript、埋点、测试工具自检、服务端、Web 和 QuickInk 测试                                         |
+| 检查整体覆盖率          | `npm run check -- --coverage`       | 将常规检查中的服务端和 Web 测试替换为带覆盖率的版本                                                                                           |
+| 工作台完整检查          | `npm run check:all`                 | 带覆盖率的常规检查，再依次运行浏览器、Rust 和变异测试。需先配置 [Chromium](#浏览器测试) 和 [Rust](#桌面端测试)                                |
+| QuickInk 或共享手写引擎 | `npm run test:quick-ink`            | QuickInk 的 Vitest 测试，已纳入 `npm test`、`npm run check`、`npm run check:all` 和 CI。原生打包和跨应用回归见[验证 QuickInk](#验证-quickink) |
 
-[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。并行检查失败时，按终端提示单独复现。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
+[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认并行运行全部 9 项，日志每行标明来源。某一项失败后，其余检查仍会完成，最后列出所有失败项的复现命令并返回非零退出码。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
+
+机器负载较高时，用 `npm run check -- --jobs 2` 限制同时运行的检查项数。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
+
+三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、Prettier、macOS 离线回放、手写样例和 QuickInk 原生程序也按内容缓存。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
 
 ### 按变更选择测试
 
@@ -33,24 +39,128 @@ npm run test:changed -- --dry-run --file AGENTS.md --file scripts/test-changed.m
 npm run --silent test:changed -- --json --file web/src/home/projects.ts
 ```
 
-`--json` 只预览。配合 npm 的 `--silent` 可直接解析标准输出。结果包含比较基准 `base`（指定文件时为 `null`）、去重后的 `files`、按执行顺序排列的命令参数数组 `commands` 和回退原因 `fallback`（正常时为 `null`）。
+`--json` 只预览。配合 npm 的 `--silent` 可直接解析标准输出。结果包含比较基准 `base`（指定文件或任务快照时为 `null`）、去重后的 `files`、按执行顺序排列的命令参数数组 `commands` 和回退原因 `fallback`（正常时为 `null`）。需要同时定位相关说明或收集执行结果时，见[任务快照与自验报告](#任务快照与自验报告)。
 
-| 变更                                                             | 自动选择                                                                                               |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `AGENTS.md`、`docs/agents/` 下的 Markdown、项目技能的 `SKILL.md` | 运行 `test:infra` 检查导航和技能中的本地引用与 npm 命令                                                |
-| `docs/analytics.md` 或埋点审计脚本                               | 运行 `audit:analytics`                                                                                 |
-| 其他根目录或 `docs/` 的 Markdown 文件                            | 跳过测试。提交钩子与 CI 仍执行固定检查                                                                 |
-| 选测、增量覆盖率、变异结果校验脚本或工具测试                     | 运行 `test:infra`                                                                                      |
-| 前端源码或测试                                                   | 根据 Vitest 依赖图选测。修改应用源码时加跑浏览器测试。改动公共初始化文件或没有匹配用例时跑全部前端测试 |
-| 服务端                                                           | 运行接口测试。修改实现时加跑浏览器测试，命中 [Stryker 范围](../stryker.config.json) 时加跑变异测试     |
-| E2E、Playwright 配置、前端入口或静态资源                         | 运行浏览器测试                                                                                         |
-| Rust 工作区或桌面端                                              | 运行 Rust 测试。修改桌面命令样例时同时运行前端相关测试                                                 |
-| 删除或重命名代码、共享配置改动、未知文件、找不到基准             | 回退到 `npm run check:all`                                                                             |
+| 变更                                                                                                     | 自动选择                                                                                                       |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| 根目录、`docs/` 和 `.agents/skills/` 的 Markdown                                                         | 运行 `check:docs`，跳过 `docs/history/` 归档。已选 `test:infra` 或 `check` 时无需重复运行                      |
+| `docs/analytics.md` 或埋点审计脚本                                                                       | 运行 `audit:analytics`。统计文档同时触发文档检查                                                               |
+| `scripts/check.mjs`、`scripts/build-quick-ink.mjs`、`scripts/test-tablet.mjs` 或 `scripts/check-all.mjs` | 前三者运行 `check:syntax`，后者运行 `check`。同时改动源码时保留额外的浏览器、Rust 和变异测试，跳过已包含的检查 |
+| `scripts/` 和 `server/` 顶层的常规 `*.test.mjs` 文件                                                     | 用一次 `node --test` 运行指定文件。已选整组检查时，跳过该组的单文件命令                                        |
+| 文档检查、选测、CI 范围、覆盖率、变异结果校验、云端同步或依赖合并脚本                                    | 运行 `test:infra`                                                                                              |
+| `packages/ink-kit/src/` 或 `apps/quick-ink/` 前端源码与配置                                              | `ink-kit` 按 Vitest 依赖图选测前端并加跑 `test:quick-ink` 与浏览器测试；`quick-ink` 运行 `test:quick-ink`      |
+| `packages/ink-kit/native/` 共享 Swift 模块                                                               | 运行 `test:server`（macOS 下覆盖蓝牙离线回放与 Apple Vision 手写识别）                                         |
+| 前端源码或测试                                                                                           | 只改前端测试时直接运行这些文件。源码按 Vitest 依赖图选测并加跑浏览器测试。改公共初始化或无匹配时跑全部前端测试 |
+| [Web 测试配置](../web/vitest.config.ts)或[覆盖率报告脚本](../scripts/web-coverage.mjs)                   | 运行 `coverage:web`，改报告脚本时加跑 `test:infra`。已选 `check` 时合并为 `check -- --coverage`                |
+| 服务端实现或共享夹具                                                                                     | 运行全部接口测试和浏览器测试，命中 [Stryker 范围](../stryker.config.json) 时加跑变异测试                       |
+| E2E、Playwright 配置、前端入口或静态资源                                                                 | 只改 `e2e/` 顶层常规 `*.spec.mjs` 时只运行对应文件。改共享夹具、配置、入口或资源时跑全部浏览器测试             |
+| Rust 工作区或桌面端                                                                                      | 运行 Rust 测试。修改桌面命令样例时同时运行前端相关测试                                                         |
+| 删除或重命名代码、共享配置改动、未知文件、找不到基准                                                     | 回退到 `npm run check:all`                                                                                     |
+
+### 任务快照与自验报告
+
+运行 `npm run --silent test:changed -- --help` 查看参数。在已有改动的工作区接手任务时，编辑前记录一次快照。下面三条命令在同一终端中分步运行。各次命令使用独立终端时，直接运行 `npm run --silent test:changed -- --snapshot`，用输出的编号替换后续命令中的 `"$snapshot"`。
+
+```sh
+snapshot=$(npm run --silent test:changed -- --snapshot)
+# 完成编辑后，先核对选测范围和回退原因
+npm run --silent test:changed -- --since "$snapshot" --report --dry-run
+# 确认范围后执行
+npm run --silent test:changed -- --since "$snapshot" --report
+```
+
+[快照](../scripts/changes.mjs)只在 `work/agent/snapshots/` 保存路径、可执行权限和内容指纹，不写 Git 索引。比较覆盖工作区中的已跟踪文件和 Git 未忽略的新文件。原本就有改动的文件再次编辑也会出现，恢复到快照内容后消失。报告的 `changes` 按 `added`、`modified`、`deleted` 分组，重命名会保留新旧路径。
+
+快照按文件比较，无法区分同一时间其他人的编辑。发现无关改动时，用重复的 `--file` 限定范围。`--since`、`--file` 和 `--base` 三选一。快照缺失或损坏会停止选测，此时可指定文件，涉及删除时改用 Git 比较。
+
+[自验报告](../scripts/test-report.mjs)使用 `--report`，可配合任一选测方式。它和 `--json` 互斥。预览和执行都会返回 `references`，列出引用相关文件或上级目录的现行文档和项目技能行号。文档扫描失败时，报告会附上 `referenceError`，选测照常进行。比如，定位练习存储的说明与测试可运行以下命令。
+
+```sh
+npm run --silent test:changed -- --file server/practice/store.mjs --report --dry-run
+```
+
+| `status`  | 如何处理                                                                                     |
+| --------- | -------------------------------------------------------------------------------------------- |
+| `planned` | 加了 `--dry-run`，只生成计划。查看 `files`、`commands` 和 `fallback`。                       |
+| `skipped` | 没有选中检查。核对快照和文件范围。                                                           |
+| `passed`  | 所选命令已全部通过。                                                                         |
+| `failed`  | 至少一项失败。查看 `results` 中的 `exitCode`、`tail` 和 `log`，用 `command` 的参数数组复现。 |
+| `stale`   | 命令都通过，但检查前后文件有变化。核对 `changedDuringRun` 后重新选测。                       |
+
+报告模式依次执行全部选中命令，记录每项耗时和完整日志路径。失败时附上最多 4096 字节的末尾输出。`failed` 和 `stale` 返回非零退出码。执行期间的变更检测在 `--file` 模式下只比较指定文件，其他模式比较整个工作区。快照和日志均在 Git 忽略的 `work/agent/` 下，任务结束后可删除。
 
 ## 服务端和前端测试
 
-- `npm run test:server` 检查本机 HTTP 接口、连接设置、项目身份和英语任务。并发保存用例同时提交六份配置，检查每次响应和重启后的最终版本。
-- `npm run test:web` 运行 Vitest。可按文件和用例名筛选，例如 `npm run test:web -- tests/App.integration.test.tsx -t 数学项目`。
+- `npm run test:server` 检查本机 HTTP 接口、连接设置、项目身份、英语任务和统一练习。并发保存用例同时提交六份配置，检查每次响应和重启后的最终版本。
+- `npm run test:web` 运行 Vitest。可按文件和用例名筛选，例如 `npm run test:web -- tests/App.integration.test.tsx -t 数学项目`。默认使用 jsdom。只测计算逻辑或命令参数的文件可在首行标注 `// @vitest-environment node`，跳过浏览器环境初始化。
+
+Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例至少要执行一次 `expect` 断言。Web 默认使用可用并行数减一，最少 1 个线程，本地上限为 6，CI 上限为 4。排查并发问题时可用 `npm run test:web -- --maxWorkers=1` 串行运行。
+
+### 验证统一练习
+
+| 改动                                                                                            | 在根目录运行                                                       |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [题目解析、FSRS、进度与墨迹存储、练习接口](../server/practice.test.mjs)                         | `node --test server/practice.test.mjs`                             |
+| [首页练习摘要、错题状态与复习到期边界](../server/practice-summary.test.mjs)                     | `node --test server/practice-summary.test.mjs`                     |
+| [今日完成数和切换题库](../web/tests/App.integration.test.tsx)                                   | `npm run test:web -- tests/App.integration.test.tsx -t 题库`       |
+| [FSRS 与只练一次的选题、上限和计数](../web/src/practice/__tests__/strategies.test.ts)           | `npm run test:web -- src/practice/__tests__/strategies.test.ts`    |
+| [路线图导入、关口依赖、题组匹配与资料编辑](../web/src/practice/__tests__/RoadmapPanel.test.tsx) | `npm run test:web -- src/practice/__tests__/RoadmapPanel.test.tsx` |
+| [路线图接口、跨库隔离、保存与重置](../server/roadmaps.test.mjs)                                 | `node --test server/roadmaps.test.mjs`                             |
+| [练习流程、题型和墨迹](../web/src/practice/)及[数学手写工作区](../web/tests/practice/)          | `npm run test:web -- src/practice tests/practice`                  |
+
+统一练习的 FSRS 由 [Node 服务](../server/practice/fsrs.mjs)执行。笔记卡片的解析和调度另见[桌面端测试](#桌面端测试)。
+
+### 验证英语练习
+
+| 检查范围                                                                                   | 在根目录运行                                |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| [代理](../server/english-proxy.test.mjs)转发任务、提交答案、处理错误和音频请求             | `node --test server/english-proxy.test.mjs` |
+| [英语前端测试](../web/src/english/__tests__/)覆盖技能入口、阅读核对、拼写重写与 OCR 状态机 | `npm run test:web -- src/english/__tests__` |
+| [首页英语进度、连接恢复与内置练习入口](../e2e/home.spec.mjs)                               | `npm run test:e2e -- e2e/home.spec.mjs`     |
+
+以上测试使用模拟英语接口。手写识别与数位板映射另按[数位板真机前自验](#数位板真机前自验)检查。
+
+### 验证 QuickInk
+
+`npm run test:quick-ink` 与工作区类型检查已纳入 `npm run check`、`npm run check:all` 和 CI。修改共享引擎、圆环或 Swift 模块时，再运行 `npm run test:tablet` 回归工作台的数学手写和英语拼写。
+
+1. 运行 `npm run test:quick-ink`。[测试](../apps/quick-ink/src/__tests__/quickInk.test.tsx)覆盖圆环方向与槽位配置、模拟落笔、图片裁剪和复制调用。Canvas 和剪贴板使用模拟实现。
+2. 只调前端时，运行 `npm run dev:quick-ink`，在 <http://127.0.0.1:5192/> 画几笔，轻按 `Tab` 打开圆环，检查切换画笔和撤销。浏览器预览使用独立的 `localStorage`，保存 PNG 时触发下载。
+3. 在 macOS 上运行 `npm run build:quick-ink`。[打包脚本](../scripts/build-quick-ink.mjs)每次重新构建前端。Swift 源码、编译参数、工具链和 SDK 未变时复用原生程序。新包通过 `Info.plist` 检查、临时签名和签名验证后才会替换上次的构建产物。遇到失败时修复错误后重跑命令。用 `codesign --verify --deep --strict work/quick-ink/QuickInk.app` 可单独核对现有包的签名。
+4. 按[画板使用步骤](../README.md#quickink-画板)打开构建产物，无需安装。用临时内容验证全局唤出、粘贴图片、识别中英文并粘贴文字。连接数位板后检查唤出时锁区、移动和缩放后映射跟随、收起后恢复原映射。
+
+### 数位板真机前自验
+
+在仓库根目录运行 `npm run test:tablet`。首次运行前安装 Playwright 的 Chromium。虚拟驱动在临时目录记录校准，浏览器使用模拟题库和合成笔迹。macOS 还需要 `swiftc`，回放程序只记录事件，不接管设备或移动系统光标。其他平台会列出跳过的原生检查。
+
+| 观察到的问题                                       | 单独复现                                                                   |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| 旋转、裁剪、心跳过期、部分写入失败或重启后校准丢失 | `node --test server/tablet.test.mjs`                                       |
+| 蓝牙映射越界、圆变椭圆、压感或侧键离板后未释放     | `node --test server/tablet-native.test.mjs`                                |
+| 笔迹、翻页、工具切换、侧键圆环、锁板与撤销         | `npm run test:web -- src/practice/ink src/tablet/__tests__ tests/practice` |
+| 数学纸面偏移、缩放、断线、存储或失败后重试         | `npm run test:e2e -- e2e/math-practice.spec.mjs -g OTD`                    |
+| 英语单线手写锁板、二键圆环与切回键盘               | `npm run test:e2e -- e2e/tablet-spelling.spec.mjs`                         |
+| 识别服务与 macOS Vision 样例                       | `node --test server/handwriting-ocr.test.mjs`                              |
+
+给 AI 排查时运行 `npm run --silent test:tablet -- --json`。每轮保留独立的 `work/tablet/run-*/report.json`。
+
+1. 看 `status` 和 `results`。失败时按 `stage` 查 `tail`、完整 `log` 和 `artifacts`。即使前一组失败，后续组仍会执行。
+2. 对照 `tablet.json` 的纸面测量、请求、驱动命令与前后状态。压感用例还记录输入采样、像素范围、轻重笔宽、断列和存储回读。检查 `pressure.png` 或 `ocr.png`，浏览器失败时可用 `npx playwright show-trace 路径/trace.zip` 回放。
+3. 用失败组的 `rerun` 复现，补回归用例，修复后重跑整轮。排查偶发问题时在浏览器命令后追加 `--repeat-each=3 --workers=3 --retries=0`。若为 `stale`，按 `changedDuringRun` 核对运行中变动的文件并重跑。
+
+浏览器拼写用例固定识别返回值，Vision 单独用合成图片验证。真机仍要检查蓝牙配对、系统权限、实际 HID 上报、落笔手感和端到端延迟。
+
+### 验证外部 Agent 与互动图解
+
+在仓库根目录执行以下命令。服务测试使用临时目录，浏览器测试启动独立服务，通过实际命令行客户端更新已打开的页面。
+
+```sh
+node --test scripts/workbench-mcp.test.mjs server/illustrations.test.mjs
+npm run test:web -- src/illustration
+npm run test:e2e -- e2e/agent.spec.mjs
+```
+
+[只读工具评测集](../scripts/fixtures/learning-tools.xml)使用全新的模拟库，供检查外部 Agent 查题和理解题目结构的能力。使用隔离的临时服务，不要重置个人练习进度。人工核对[两个图解示例](../README.md#互动图解)时，检查手机宽度下的可读性、键盘操作、更新前后草稿是否保留，以及切题后旧图是否消失。
 
 ### 复现连接设置失败
 
@@ -65,9 +175,11 @@ FC_SEED=42 FC_PATH='0:0:0:5:1:1:1:2' npm run test:model
 
 ### 检查测试能否发现行为变化
 
-`npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`，每次重跑服务测试。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
+`npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
 
-[Stryker 配置](../stryker.config.json) 要求总分至少 95%。[结果校验脚本](../scripts/verify-mutation.mjs) 还要求每个文件至少 95% 的变异被测试识别。缺少结果、超时或运行出错也会失败。每个变异最多额外预留 20 秒。仅在变异测试中使用 `--test-force-exit`，全部测试结束后退出，避免被变异删除的清理逻辑拖住进程。请求是否按时中止和清理仍由模拟时钟断言。原始结果在 `work/mutation/report.json`。
+每个变异先跑[项目检测与英语任务](../server/projects.test.mjs)，再跑[连接设置与工作台接口](../server/workbench.test.mjs)，最后跑其余 `server/*.test.mjs`。某组失败后，该变异已被识别，后续组就不再运行。原始代码和所有存活的变异都要通过三组测试。前两组各用一个独立的 Node 进程，省去单文件测试的额外子进程。
+
+[Stryker 配置](../stryker.config.json) 要求总分至少 95%。[结果校验脚本](../scripts/verify-mutation.mjs) 还要求每个文件至少 95% 的变异被测试识别。缺少结果、超时或运行出错也会失败。每个变异最多额外预留 20 秒。仅在变异测试中使用 `--test-force-exit`，每组测试结束后退出，避免被变异删除的清理逻辑拖住进程。请求是否按时中止和清理仍由模拟时钟断言。原始结果在 `work/mutation/report.json`。
 
 ## 浏览器测试
 
@@ -78,7 +190,12 @@ npx playwright install --only-shell chromium
 npm run test:e2e
 ```
 
-[首页用例](../e2e/home.spec.mjs) 覆盖连接保存、英语进度、超时恢复、乱序响应、布局和编辑器按需加载。[学习用例](../e2e/learning.spec.mjs) 覆盖待办持久化、笔记保存与重读、刷卡评分和撤销。笔记测试以 Chromium 的来源私有文件系统代替目录选择弹窗，仍通过真实文件句柄读写。
+[测试环境](../e2e/fixtures.mjs)为每条用例指定独立的题库目录、临时端口和模拟进度文件，[Playwright 配置](../playwright.config.mjs)默认开启 `fullyParallel: true` 全并行执行。可用 `npm run test:e2e -- e2e/learning.spec.mjs` 单独运行学习用例。
+
+- [首页](../e2e/home.spec.mjs)覆盖连接保存、英语进度、超时恢复、乱序响应、布局、今日时间轴拖拽排程与支线持久化，以及首页按需加载边界。
+- [学习流程](../e2e/learning.spec.mjs)覆盖手动待办、笔记保存与重读、右侧反链面板、真实库录题、「只练一次」答题保留进度、做题页按需加载和练习面板精简校验。笔记测试以 Chromium 的来源私有文件系统代替目录选择弹窗，仍通过真实文件句柄读写。
+- [手写拼写](../e2e/tablet-spelling.spec.mjs)覆盖单线书写、锁区失败与恢复、笔侧键圆环和键盘切换。[互动图解](../e2e/agent.spec.mjs)的专项检查见[验证外部 Agent 与互动图解](#验证外部-agent-与互动图解)。
+- [数学练习](../e2e/math-practice.spec.mjs)覆盖手写、矢量快照、悬停翻题、选择题识别、迁移变式和 OpenTabletDriver 自动锁板。手写工作区截图保存在 `work/playwright/` 下各用例的输出目录中，重试和重复运行各有独立目录。
 
 | 排查目标             | 操作                                                                                                                                 |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -108,7 +225,7 @@ npm run test:visual
 
 ## 桌面端测试
 
-只改卡片解析或复习算法时，可先在仓库根目录运行 `cargo test --locked -p mw-learn`，跳过桌面壳和 SQLite 索引的编译。只检查类型时用 `cargo check --locked -p mw-learn --tests`。修改其他模块时，把包名换成 `mw-core`、`mw-vault` 或 `mw-index`。单包测试不会验证依赖它的上层模块，提交前再运行完整的 Rust 测试。
+只改 Rust 笔记卡片解析或复习算法时，可先在仓库根目录运行 `cargo test --locked -p mw-learn`，跳过桌面壳和 SQLite 索引的编译。只检查类型时用 `cargo check --locked -p mw-learn --tests`。修改其他模块时，把包名换成 `mw-core`、`mw-vault` 或 `mw-index`。单包测试不会验证依赖它的上层模块，提交前再运行完整的 Rust 测试。
 
 开发和测试构建为工作区代码保留完整调试信息，第三方依赖只保留源码行号。需要在调试器里查看依赖的局部变量时，可用 `cargo test --locked -p mw-learn --config 'profile.dev.package."*".debug=2'` 临时恢复，首次切换会重新编译依赖。
 
@@ -121,11 +238,16 @@ npm run test:visual
 
 `npm run coverage` 依次生成 Node 和 Web 报告。Rust 覆盖率单独运行，`npm run test:rust` 和 `npm run check:all` 均无需安装 LLVM 覆盖率工具。
 
-| 命令                      |  行 | 分支 | 函数 | LCOV 报告                     |
-| ------------------------- | --: | ---: | ---: | ----------------------------- |
-| `npm run coverage:server` | 90% |  90% |  85% | `work/coverage/server.info`   |
-| `npm run coverage:web`    | 80% |  75% |  65% | `work/coverage/web/lcov.info` |
-| `npm run coverage:rust`   | 80% |    — |    — | `work/coverage/rust.info`     |
+| 命令                                                 |  行 | 分支 | 函数 | LCOV 报告                     |
+| ---------------------------------------------------- | --: | ---: | ---: | ----------------------------- |
+| `npm run coverage:server` 核心服务                   | 90% |  90% |  85% | `work/coverage/server.info`   |
+| `npm run coverage:server` 统一练习                   | 90% |  75% |  85% | `work/coverage/server.info`   |
+| `npm run coverage:web`（含 `packages/ink-kit/src/`） | 80% |  75% |  65% | `work/coverage/web/lcov.info` |
+| `npm run coverage:rust`                              | 80% |    — |    — | `work/coverage/rust.info`     |
+
+服务端测试只运行一次。[覆盖率校验脚本](../scripts/verify-server-coverage.mjs)分别检查 `server/practice/` 和其余服务端源码。两组独立达标才通过。脚本会核对所有 `server/**/*.mjs`，排除 `*.test.mjs` 和 `server/testing/`。报告缺少源码时，先检查测试是否加载了该模块。增量报告仍按 Node 整体汇总。
+
+多轮 `npm run coverage:web` 可以同时运行。每轮单独收集数据，生成 LCOV 和 JSON 摘要后才替换 `work/coverage/web/`。如果用例失败且没有生成报告，目录中可能仍是上次的结果。先核对本轮退出码，再查看增量覆盖率。
 
 首次生成 Rust 覆盖率时运行以下命令。
 
@@ -139,12 +261,28 @@ npm run coverage:rust
 
 增量统计只计入 LCOV 中有执行计数的新增和修改行，包括未跟踪源码，忽略删除行。LLVM 汇总行数与逐行记录可能略有差异。PR 摘要以目标分支的共同祖先为基准，增量结果仅供审查，CI 按上表检查整体门槛。
 
+### CI 按变更选择检查
+
+[Checks](../.github/workflows/ci.yml) 在 PR 进入待审、更新或重新打开时运行。草稿不启动作业。推送到 `main` 时，从上一次成功的主分支推送算起，覆盖中途取消或失败的推送。PR 则比较目标分支基准与本次预合并结果。需要全量重查时，在 Actions 中选择 Checks → Run workflow。
+
+Linux 的 `check` 先运行，通过后才启动选中的 `contracts` 和 `desktop`。[选测脚本](../scripts/ci-scope.mjs)合并所有变更路径的检查范围，重命名同时计算新旧路径。
+
+| 变更范围                                                            | 运行内容                                                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 仅根目录、`docs/` 或项目技能中的 Markdown                           | 格式、测试工具自检（含文档检查）和埋点审计                                                                          |
+| Rust 工作区或 Tauri                                                 | 上述基础检查，加 Rust 测试和覆盖率                                                                                  |
+| 前端测试或 QuickInk 前端源码与配置                                  | 带覆盖率的常规检查（含 `test:quick-ink`）。桌面命令样例还会触发 Rust 测试和覆盖率                                   |
+| `packages/ink-kit/native/` 或 `apps/quick-ink/macos/`               | macOS 原生蓝牙回放、Apple Vision 识别、QuickInk 打包与签名验证。`ink-kit/native` 同时运行常规检查                   |
+| 前端源码、`packages/ink-kit/src/`、静态资源、E2E 或 Playwright 配置 | 带覆盖率的常规检查、Linux 浏览器测试、macOS 原生检查和首页视觉回归                                                  |
+| 服务端                                                              | 带覆盖率的常规检查、连接配置随机测试和变异测试。改实现时加跑两端浏览器测试；改原生包装器或测试时触发 macOS 原生检查 |
+| npm 依赖、工作流、其他未识别路径或基准不可用                        | 全部检查                                                                                                            |
+
 ### 在 CI 中找报告
 
-GitHub Actions 将以下产物保留 5 天。
+GitHub Actions 将实际运行的检查产物保留 5 天。
 
-| 作业                 | 运行内容                             | 产物                                                   |
-| -------------------- | ------------------------------------ | ------------------------------------------------------ |
-| `check`（Linux）     | 带覆盖率的常规检查和浏览器测试       | `web-server-reports`，失败时另有 `playwright-failures` |
-| `contracts`（Linux） | 连接配置随机测试和变异测试           | `mutation-report`                                      |
-| `desktop`（macOS）   | Rust 测试、Rust 覆盖率和首页视觉回归 | `rust-coverage`，失败时可查看 `visual-diffs-macos`     |
+| 作业                 | 运行内容                                                                     | 产物                                                   |
+| -------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `check`（Linux）     | 带覆盖率的常规检查和浏览器测试                                               | `web-server-reports`，失败时另有 `playwright-failures` |
+| `contracts`（Linux） | 连接配置随机测试和变异测试                                                   | `mutation-report`                                      |
+| `desktop`（macOS）   | Rust 测试与覆盖率、蓝牙和 Vision 测试、QuickInk 打包与签名验证、首页视觉回归 | `rust-coverage`，失败时可查看 `visual-diffs-macos`     |

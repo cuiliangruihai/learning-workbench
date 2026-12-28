@@ -2,22 +2,42 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { changesSince } from './changes.mjs';
+import { docScope } from './agent-docs.mjs';
+import { createReport } from './test-report.mjs';
+import {
+  changedPaths,
+  changesSince,
+  fingerprints,
+  readSnapshot,
+  saveSnapshot,
+} from './changes.mjs';
 
-const { values } = parseArgs({
-  options: {
-    base: { type: 'string' },
-    file: { type: 'string', multiple: true },
-    json: { type: 'boolean' },
-    'dry-run': { type: 'boolean' },
-  },
-});
+function options() {
+  const { values } = parseArgs({
+    options: {
+      help: { type: 'boolean', short: 'h' },
+      base: { type: 'string' },
+      snapshot: { type: 'boolean' },
+      since: { type: 'string' },
+      file: { type: 'string', multiple: true },
+      json: { type: 'boolean' },
+      report: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
+    },
+  });
+
+  if (values.json && values.report)
+    throw new Error('--json 只预览，不能与 --report 同时使用。');
+  if (values.snapshot && Object.keys(values).length !== 1)
+    throw new Error('记录任务快照时，--snapshot 需要单独使用。');
+  if (values.since !== undefined && (values.file || values.base !== undefined))
+    throw new Error('--since 不能与 --file 或 --base 同时使用。');
+  if (values.file && values.base !== undefined)
+    throw new Error('--file 和 --base 不能同时使用。');
+  return values;
+}
 
 function selectedFiles(paths) {
-  if (values.base !== undefined) {
-    console.error('--file 和 --base 不能同时使用。');
-    process.exit(1);
-  }
   const files = new Set();
   for (const input of paths) {
     const path = relative(process.cwd(), input);
@@ -28,8 +48,7 @@ function selectedFiles(paths) {
       isAbsolute(path) ||
       !statSync(path, { throwIfNoEntry: false })?.isFile()
     ) {
-      console.error('--file 需要仓库内已有的文件，收到 ' + input);
-      process.exit(1);
+      throw new Error('--file 需要仓库内已有的文件，收到 ' + input);
     }
     files.add(path.split(sep).join('/'));
   }
@@ -37,6 +56,10 @@ function selectedFiles(paths) {
 }
 
 async function relatedTests(files) {
+  if (files.includes('web/tests/setup.ts')) return [];
+  if (files.every((file) => /^web\/.+\.test\.tsx?$/.test(file)))
+    return files.map((file) => file.slice('web/'.length));
+
   const { createVitest } = await import('vitest/node');
   const root = resolve('web');
   const ctx = await createVitest('test', {
@@ -56,16 +79,13 @@ async function plan(files) {
   const mutation = JSON.parse(readFileSync('stryker.config.json', 'utf8'));
   const tasks = new Set();
   const web = [];
+  const specs = [];
+  const nodeTests = [];
   for (const path of files) {
-    if (
-      path === 'AGENTS.md' ||
-      /^docs\/agents\/.*\.md$/.test(path) ||
-      /^\.agents\/skills\/[^/]+\/SKILL\.md$/.test(path)
-    ) {
-      tasks.add('test:infra');
-      continue;
-    }
-    if (/^(docs\/.*|[^/]+)\.md$/.test(path)) {
+    const scope = docScope(path);
+    if (scope === 'archive') continue;
+    if (scope === 'current') {
+      tasks.add('check:docs');
       if (path === 'docs/analytics.md') tasks.add('audit:analytics');
       continue;
     }
@@ -73,15 +93,54 @@ async function plan(files) {
     if (path === 'scripts/analytics-audit.mjs') {
       tasks.add('audit:analytics');
     } else if (
+      [
+        'scripts/check.mjs',
+        'scripts/build-quick-ink.mjs',
+        'scripts/test-tablet.mjs',
+      ].includes(path)
+    ) {
+      tasks.add('check:syntax');
+    } else if (path === 'scripts/check-all.mjs') {
+      tasks.add('check');
+    } else if (/^(scripts|server)\/[\w.-]+\.test\.mjs$/.test(path)) {
+      nodeTests.push(path);
+    } else if (
       /^scripts\/[^/]+\.test\.mjs$/.test(path) ||
       [
+        'scripts/agent-docs.mjs',
         'scripts/changes.mjs',
+        'scripts/ci-scope.mjs',
         'scripts/coverage-changed.mjs',
+        'scripts/fixtures/sandbox.mjs',
+        'scripts/illustration-examples.mjs',
+        'scripts/merge-patches.mjs',
+        'scripts/sync-cloud.mjs',
         'scripts/test-changed.mjs',
+        'scripts/test-report.mjs',
         'scripts/verify-mutation.mjs',
+        'scripts/verify-server-coverage.mjs',
+        'scripts/workbench-mcp.mjs',
       ].includes(path)
     ) {
       tasks.add('test:infra');
+    } else if (path.startsWith('packages/ink-kit/native/')) {
+      tasks.add('test:server');
+    } else if (path.startsWith('packages/ink-kit/src/')) {
+      web.push(path);
+      tasks.add('test:quick-ink');
+      tasks.add('test:e2e');
+    } else if (
+      /^apps\/quick-ink\/(?:src\/|index\.html$|vite\.config\.ts$|vitest\.config\.ts$)/.test(
+        path,
+      )
+    ) {
+      tasks.add('test:quick-ink');
+    } else if (
+      path === 'web/vitest.config.ts' ||
+      path === 'scripts/web-coverage.mjs'
+    ) {
+      tasks.add('coverage:web');
+      if (path === 'scripts/web-coverage.mjs') tasks.add('test:infra');
     } else if (/^web\/(src|tests)\//.test(path)) {
       web.push(path);
       if (path === 'web/tests/desktop-commands.json') tasks.add('test:rust');
@@ -91,6 +150,10 @@ async function plan(files) {
       tasks.add('test:server');
       if (!path.endsWith('.test.mjs')) tasks.add('test:e2e');
       if (mutation.mutate.includes(path)) tasks.add('test:mutation');
+    } else if (/^e2e\/[\w-]+\.spec\.mjs$/.test(path)) {
+      // Playwright treats file arguments as regular expressions. Keep unusual
+      // names and shared fixtures on the full-suite path below.
+      specs.push(path);
     } else if (
       /^(e2e\/|playwright\.config\.mjs$|web\/(public\/|index\.html$))/.test(
         path,
@@ -105,48 +168,124 @@ async function plan(files) {
   }
 
   const commands = [];
-  if (web.length) {
+  const npm = (...args) => commands.push(['npm', 'run', ...args]);
+  if (
+    tasks.has('test:infra') ||
+    tasks.has('check') ||
+    nodeTests.includes('scripts/agent-docs.test.mjs')
+  )
+    tasks.delete('check:docs');
+  const fullCheck = tasks.delete('check');
+  const webCoverage = tasks.delete('coverage:web');
+  if (fullCheck) {
+    if (webCoverage) npm('check', '--', '--coverage');
+    else npm('check');
+    for (const task of [
+      'check:syntax',
+      'audit:analytics',
+      'test:infra',
+      'test:quick-ink',
+      'test:server',
+    ])
+      tasks.delete(task);
+  } else if (webCoverage) {
+    npm('coverage:web');
+  } else if (web.length) {
     const tests = await relatedTests(web);
-    if (!tests.length || web.includes('web/tests/setup.ts')) {
-      commands.push(['test:web']);
+    if (!tests.length) {
+      npm('test:web');
     } else {
-      commands.push(['test:web', '--', ...tests]);
+      npm('test:web', '--', ...tests);
     }
   }
-  for (const task of tasks) commands.push([task]);
-  return commands.map((args) => ['npm', 'run', ...args]);
+  for (const task of tasks) npm(task);
+  const selected = nodeTests.filter(
+    (path) =>
+      !tasks.has(path.startsWith('server/') ? 'test:server' : 'test:infra'),
+  );
+  if (!fullCheck && selected.length)
+    commands.push(['node', '--test', '--test-reporter=spec', ...selected]);
+  if (specs.length && !tasks.has('test:e2e')) npm('test:e2e', '--', ...specs);
+  return commands;
 }
 
-const base = values.file ? null : (values.base ?? 'HEAD');
-let files = values.file ? selectedFiles(values.file) : [];
-let fallback = null;
-let commands;
-try {
-  if (base !== null) {
-    const { changed, untracked } = changesSince(base);
-    files = [...new Set([...changed, ...untracked])].sort();
+async function main(values) {
+  if (values.help) {
+    console.log(`用法  npm run --silent test:changed -- [范围] [输出]
+  --snapshot       编辑前单独使用，保存工作区指纹并打印编号
+  --since 编号     比较快照之后的文件变化
+  --file 路径      只按指定文件选测，可重复
+  --base Git引用   从共同祖先比较，默认 HEAD
+  --dry-run        只预览，省略时默认执行
+  --json           只输出 JSON 计划，不执行
+  --report         输出文档引用和 JSON 自验报告，可加 --dry-run 预览
+范围参数互斥。示例  npm run --silent test:changed -- --file AGENTS.md --report --dry-run`);
+    return;
   }
-  commands = await plan(files);
-} catch (error) {
-  fallback = error.message;
-  commands = [['npm', 'run', 'check:all']];
+  if (values.snapshot) {
+    console.log(saveSnapshot());
+    return;
+  }
+  const { since, 'dry-run': dryRun } = values;
+  const base =
+    values.file || since !== undefined ? null : (values.base ?? 'HEAD');
+  let files = values.file ? selectedFiles(values.file) : [];
+  let changes;
+  let current;
+  if (since !== undefined) {
+    try {
+      const before = readSnapshot(since);
+      current = fingerprints();
+      files = changedPaths(before, current);
+      changes = {
+        added: files.filter((path) => !before.has(path)),
+        modified: files.filter((path) => before.has(path) && current.has(path)),
+        deleted: files.filter((path) => !current.has(path)),
+      };
+    } catch (error) {
+      throw new Error('无法比较任务快照：' + error.message, { cause: error });
+    }
+  }
+  const inspect = () => fingerprints(values.file ? files : undefined);
+  if (values.report && !dryRun) current ??= inspect();
+  let fallback = null;
+  let commands;
+  try {
+    if (base !== null) {
+      const { changed, untracked } = changesSince(base);
+      files = [...new Set([...changed, ...untracked])].sort();
+    }
+    commands = await plan(files);
+  } catch (error) {
+    fallback = error.message;
+    commands = [['npm', 'run', 'check:all']];
+  }
+
+  const selection = { base, since, changes, files, commands, fallback };
+  if (values.report) {
+    const report = await createReport(selection, { dryRun, current, inspect });
+    console.log(JSON.stringify(report));
+    if (report.status === 'failed' || report.status === 'stale')
+      process.exitCode = 1;
+  } else if (values.json) {
+    console.log(JSON.stringify(selection));
+  } else {
+    if (since) console.log('相对任务快照的变更：', ...files);
+    else if (base === null) console.log('仅按指定文件选测：', ...files);
+    else
+      console.log(
+        `相对 ${base} 共 ${files.length} 个变更文件（含未跟踪文件）。`,
+      );
+    if (fallback) console.warn(`${fallback}，改为完整检查。`);
+    run(commands, dryRun);
+  }
 }
 
-if (values.json) {
-  console.log(JSON.stringify({ base, files, commands, fallback }));
-} else {
-  if (base === null) console.log('仅按指定文件选测：', ...files);
-  else
-    console.log(`相对 ${base} 共 ${files.length} 个变更文件（含未跟踪文件）。`);
-  if (fallback) console.warn(`${fallback}，改为完整检查。`);
-  run(commands);
-}
-
-function run(commands) {
+function run(commands, dryRun) {
   if (!commands.length) console.log('无代码变更，跳过测试。');
   for (const [program, ...args] of commands) {
     console.log(program, ...args);
-    if (values['dry-run']) continue;
+    if (dryRun) continue;
     const result = spawnSync(program, args, { stdio: 'inherit' });
     if (result.error) throw result.error;
     if (result.status !== 0) {
@@ -154,4 +293,11 @@ function run(commands) {
       break;
     }
   }
+}
+
+try {
+  await main(options());
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
 }

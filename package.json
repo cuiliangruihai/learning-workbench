@@ -3,39 +3,47 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "学习工作台 · 项目入口、今日待办、知识卡片与 Markdown 笔记",
+  "description": "学习工作台 · 项目入口、今日待办、统一练习器与 Markdown 笔记",
   "engines": {
     "node": "^22.22.1 || >=24"
   },
   "scripts": {
     "start": "npm run build && node server/index.mjs",
+    "start:lan": "npm run build && WORKBENCH_HOST=0.0.0.0 node server/index.mjs",
     "dev": "npm run dev -w web -- --port 5188",
+    "dev:quick-ink": "npm run dev -w @workbench/quick-ink",
     "build": "npm run build -w web",
+    "build:quick-ink": "node scripts/build-quick-ink.mjs",
+    "install:quick-ink": "node scripts/build-quick-ink.mjs --install --open",
+    "test:quick-ink": "cd apps/quick-ink && node --run test --",
     "check": "node scripts/check-all.mjs",
     "check:all": "npm run check -- --coverage && npm run test:e2e && npm run test:rust && npm run test:mutation",
     "check:syntax": "node scripts/check.mjs",
+    "check:docs": "node --test --test-reporter=spec scripts/agent-docs.test.mjs",
     "audit:analytics": "node scripts/analytics-audit.mjs",
-    "typecheck": "npm run typecheck -w web",
-    "lint": "eslint . --max-warnings=0",
+    "typecheck": "(cd web && node --run typecheck) && (cd packages/ink-kit && node --run typecheck) && (cd apps/quick-ink && node --run typecheck)",
+    "lint": "eslint . --max-warnings=0 --cache --cache-strategy content --cache-location node_modules/.cache/workbench/eslint",
     "format": "prettier . --write",
-    "format:check": "prettier . --check",
-    "test": "node --run test:server && node --run test:web",
-    "test:server": "node --test server/*.test.mjs",
+    "format:check": "prettier . --check --cache --cache-strategy content --cache-location node_modules/.cache/workbench/prettier",
+    "test": "node --run test:server && node --run test:web && node --run test:quick-ink",
+    "test:server": "node --test --test-reporter=spec server/*.test.mjs",
     "test:model": "node --test server/config.model.test.mjs",
     "test:mutation": "stryker run && node scripts/verify-mutation.mjs",
-    "test:web": "npm test -w web --",
+    "test:web": "cd web && node --run test --",
     "test:e2e": "vite build web --outDir ../work/e2e-dist --emptyOutDir && playwright test",
+    "test:tablet": "node scripts/test-tablet.mjs",
     "test:visual": "npm run test:e2e -- --grep @visual",
     "test:changed": "node scripts/test-changed.mjs",
+    "sync:cloud": "node scripts/sync-cloud.mjs",
     "test:rust": "cargo test --workspace --locked",
     "test:rust:vault": "cargo test --locked -p mw-learn --tests -- real_vault --ignored",
-    "coverage:server": "mkdir -p work/coverage && node --test --experimental-test-coverage --test-coverage-include=\"server/*.mjs\" --test-coverage-exclude=\"**/*.test.mjs\" --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=85 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=work/coverage/server.info server/*.test.mjs",
-    "coverage:web": "npm run test:web -- --coverage",
+    "coverage:server": "mkdir -p work/coverage && node --test --experimental-test-coverage --test-coverage-include=\"server/**/*.mjs\" --test-coverage-exclude=\"**/*.test.mjs\" --test-coverage-exclude=\"server/testing/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=work/coverage/server.info server/*.test.mjs && node scripts/verify-server-coverage.mjs",
+    "coverage:web": "node --run test:web -- --coverage",
     "coverage:rust": "mkdir -p work/coverage && cargo llvm-cov --workspace --locked --fail-under-lines 80 --lcov --output-path work/coverage/rust.info",
     "coverage": "npm run coverage:server && npm run coverage:web",
     "test:ipc": "npm run test:web -- tests/desktop.test.ts && cargo test --locked -p myworld-workbench --lib ipc_tests",
     "test:stability": "npm run test:e2e -- --repeat-each=3 --workers=2 --retries=0",
-    "test:infra": "node --test scripts/*.test.mjs",
+    "test:infra": "node --test --test-reporter=spec scripts/*.test.mjs",
     "coverage:changed": "node scripts/coverage-changed.mjs",
     "prepare": "husky"
   },
@@ -51,6 +59,12 @@
     "prettier": "3.9.10"
   },
   "workspaces": [
-    "web"
-  ]
+    "web",
+    "packages/ink-kit",
+    "apps/quick-ink"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  }
 }
