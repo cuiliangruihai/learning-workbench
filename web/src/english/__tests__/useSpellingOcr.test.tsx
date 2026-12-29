@@ -92,17 +92,20 @@ describe("useSpellingOcr", () => {
     );
     const onAutoRewriteComplete = vi.fn();
 
-    const { result } = renderHook(() =>
-      useSpellingOcr({
-        getStrokes: () => [SAMPLE_STROKE],
-        targetAnswer: "resilient",
-        isRewritePhase: true,
-        canAutoSubmit: false,
-        onAutoSubmit: vi.fn(),
-        onAutoRewriteComplete,
-        renderPng: () => "data:image/png;base64,BBB",
-        recognize,
-      }),
+    const onAutoSubmit = vi.fn();
+    const { result, rerender } = renderHook(
+      (isRewritePhase) =>
+        useSpellingOcr({
+          getStrokes: () => [SAMPLE_STROKE],
+          targetAnswer: "resilient",
+          isRewritePhase,
+          canAutoSubmit: !isRewritePhase,
+          onAutoSubmit,
+          onAutoRewriteComplete,
+          renderPng: () => "data:image/png;base64,BBB",
+          recognize,
+        }),
+      { initialProps: false },
     );
 
     act(() => {
@@ -114,7 +117,8 @@ describe("useSpellingOcr", () => {
     expect(recognize).toHaveBeenCalledTimes(1);
     expect(result.current.loading).toBe(true);
 
-    // Submitting while OCR is in-flight reuses the pending promise rather than double-calling OCR
+    // Reuse the pending request, but apply the current task's rewrite rules.
+    rerender(true);
     const pendingSubmit = result.current.resolveAnswerForSubmit(true);
     await act(async () => {
       resolveRecognize(makeOcrResponse("resilient"));
@@ -122,6 +126,7 @@ describe("useSpellingOcr", () => {
     });
     expect(await pendingSubmit).toBe("resilient");
     expect(recognize).toHaveBeenCalledTimes(1);
+    expect(onAutoSubmit).not.toHaveBeenCalled();
     expect(onAutoRewriteComplete).toHaveBeenCalledTimes(1);
   });
 
@@ -166,13 +171,17 @@ describe("useSpellingOcr", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(900);
     });
+    const pendingSubmit = result.current.resolveAnswerForSubmit(true);
     act(() => {
       result.current.reset();
     });
+    expect(result.current.loading).toBe(false);
     await act(async () => {
       resolveStale(makeOcrResponse("apple"));
       await Promise.resolve();
     });
+    expect(await pendingSubmit).toBe("");
+    expect(recognize).toHaveBeenCalledTimes(2);
     expect(result.current.recognizedText).toBe("");
     expect(result.current.result).toBeNull();
   });

@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { EnglishWorkspaceView } from "../EnglishWorkspaceView";
 
-async function advanceTwoSeconds() {
+async function advanceTime(ms: number) {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(ms);
   });
 }
 
@@ -93,7 +93,9 @@ describe("EnglishWorkspaceView", () => {
     expect(card).toHaveTextContent("+9");
 
     // Correct answers automatically advance to the next item / round complete.
-    await advanceTwoSeconds();
+    await advanceTime(699);
+    expect(screen.getByTestId("eng-session-reading")).toBeInTheDocument();
+    await advanceTime(1);
     expect(screen.getByTestId("eng-round-complete")).toBeInTheDocument();
   });
 
@@ -284,12 +286,14 @@ describe("EnglishWorkspaceView", () => {
     expect(screen.getByRole("button", { name: "先重写一遍" })).toBeDisabled();
 
     // Waiting alone cannot skip a required rewrite.
-    await advanceTwoSeconds();
+    await advanceTime(2000);
     expect(screen.getByText("拼写 · 1 / 2")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("拼写英文"), { target: { value: "approach" } });
     expect(screen.getByRole("button", { name: "下一题" })).toBeEnabled();
 
-    await advanceTwoSeconds();
+    await advanceTime(649);
+    expect(screen.getByText("拼写 · 1 / 2")).toBeInTheDocument();
+    await advanceTime(1);
     expect(screen.getByText("拼写 · 2 / 2")).toBeInTheDocument();
     expect(screen.getByLabelText("拼写英文")).toHaveValue("");
     expect(screen.queryByTestId("eng-inline-word-card")).not.toBeInTheDocument();

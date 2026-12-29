@@ -66,7 +66,7 @@ interface TaskOutcomeState {
   result: EnglishPracticeResult;
   selectedOption?: string;
   spellingSubmission?: SpellingSubmission;
-  rewriteCompleted: boolean;
+  canAdvance: boolean;
 }
 
 const CORE_SKILLS: EnglishSkillKey[] = ["reading", "listening", "spelling", "speaking"];
@@ -80,6 +80,15 @@ const USAGE_RATINGS = [
 
 function isChoiceTask(task: EnglishPracticeTask) {
   return task.task_type === "reading_choice" || task.task_type === "listening_choice";
+}
+
+function confirmationDurationMs(task: EnglishPracticeTask, outcome: TaskOutcomeState) {
+  if (task.task_type === "spelling_input") {
+    if (!outcome.canAdvance) return null;
+    return outcome.result.is_correct ? 750 : 650;
+  }
+  if (!outcome.result.is_correct) return null;
+  return task.task_type === "speaking_self_check" ? 450 : 700;
 }
 
 function ChoiceOptions({
@@ -365,7 +374,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
   const submittingRef = useRef(false);
   const outcomesRef = useRef(outcomes);
   outcomesRef.current = outcomes;
-  const autoAdvanceReadyAtRef = useRef<{ taskId: string; at: number } | null>(null);
+  const confirmationStartedAt = useRef<number | null>(null);
   const submittedItemIdsRef = useRef<Set<string>>(new Set());
   const audioAbortRef = useRef<AbortController | null>(null);
   const audioSeqRef = useRef(0);
@@ -620,7 +629,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
             selectedOption: answer.userAnswer,
             spellingSubmission:
               "via" in answer ? { ...answer, isCorrect: result.is_correct } : undefined,
-            rewriteCompleted: task.task_type !== "spelling_input" || result.is_correct,
+            canAdvance: task.task_type !== "spelling_input" || result.is_correct,
           },
         }));
 
@@ -660,17 +669,14 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     if (!currentTask) return;
     setOutcomes((prev) => {
       const existing = prev[currentTask.id];
-      if (!existing || existing.rewriteCompleted) return prev;
-      return { ...prev, [currentTask.id]: { ...existing, rewriteCompleted: true } };
+      if (!existing || existing.canAdvance) return prev;
+      return { ...prev, [currentTask.id]: { ...existing, canAdvance: true } };
     });
   }, [currentTask]);
 
   const advancePractice = useCallback(() => {
-    if (stage.kind !== "practice" || !currentOutcome || submittingRef.current) return;
-    if (currentTask?.task_type === "spelling_input" && !currentOutcome.rewriteCompleted) return;
+    if (stage.kind !== "practice" || !currentOutcome?.canAdvance || submittingRef.current) return;
     stopEnglishAudio();
-    setAutoAdvancePaused(false);
-    autoAdvanceReadyAtRef.current = null;
     setSpeakingRevealed(false);
     setUsageDraft("");
     setUsageRevealed(false);
@@ -682,54 +688,32 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     } else {
       setTaskIndex((i) => i + 1);
     }
-  }, [currentOutcome, currentTask?.task_type, loadHub, onRefreshSummary, stage, taskIndex]);
+  }, [currentOutcome, loadHub, onRefreshSummary, stage, taskIndex]);
 
   useEffect(() => {
     setAutoAdvancePaused(false);
-    autoAdvanceReadyAtRef.current = null;
+    confirmationStartedAt.current = null;
   }, [currentTask?.id]);
 
-  // Automatically advance after a brief confirmation beat when answered correctly or rewrite completes.
-  const shouldAutoAdvance = Boolean(
-    stage.kind === "practice" &&
-    !practiceDone &&
-    currentTask &&
-    currentOutcome &&
-    !autoAdvancePaused &&
-    (currentOutcome.result.is_correct ||
-      (currentTask.task_type === "spelling_input" && currentOutcome.rewriteCompleted)),
-  );
-
   useEffect(() => {
-    if (!shouldAutoAdvance || !currentTask || !currentOutcome) return;
+    if (!currentTask || !currentOutcome || autoAdvancePaused) return;
+    const duration = confirmationDurationMs(currentTask, currentOutcome);
+    if (duration === null) return;
+
+    // Audio state can change mid-confirmation. Keep counting from the first frame.
     const now = Date.now();
-    if (autoAdvanceReadyAtRef.current?.taskId !== currentTask.id) {
-      autoAdvanceReadyAtRef.current = { taskId: currentTask.id, at: now };
-    }
-    const elapsed = now - autoAdvanceReadyAtRef.current.at;
-    const baseDelay =
-      currentTask.task_type === "speaking_self_check"
-        ? 450
-        : currentTask.task_type === "spelling_input"
-          ? currentOutcome.result.is_correct
-            ? 750
-            : 650
-          : 700;
+    confirmationStartedAt.current ??= now;
+    const elapsed = now - confirmationStartedAt.current;
     const maxAudioWait = 1500;
     const waitForSpellingAudio =
       currentTask.task_type === "spelling_input" &&
       currentOutcome.result.is_correct &&
       audioPlaying &&
       elapsed < maxAudioWait;
-    const delay = waitForSpellingAudio
-      ? Math.max(0, maxAudioWait - elapsed)
-      : Math.max(150, baseDelay - elapsed);
-
-    const timer = window.setTimeout(() => {
-      advancePractice();
-    }, delay);
+    const delay = waitForSpellingAudio ? maxAudioWait - elapsed : Math.max(150, duration - elapsed);
+    const timer = window.setTimeout(advancePractice, delay);
     return () => window.clearTimeout(timer);
-  }, [advancePractice, audioPlaying, currentOutcome, currentTask, shouldAutoAdvance]);
+  }, [advancePractice, audioPlaying, autoAdvancePaused, currentOutcome, currentTask]);
 
   const revealSpeaking = useCallback(() => {
     if (!currentTask) return;
@@ -760,7 +744,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
       }
 
       if (currentOutcome) {
-        if (confirm && currentOutcome.rewriteCompleted) {
+        if (confirm && currentOutcome.canAdvance) {
           e.preventDefault();
           advancePractice();
         }
@@ -821,7 +805,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
 
   const displayCardItem = currentTask ? buildDisplayWordCard(currentTask, taskItem) : null;
   const result = currentOutcome?.result;
-  const needsRewrite = currentOutcome && !currentOutcome.rewriteCompleted;
+  const needsRewrite = currentOutcome && !currentOutcome.canAdvance;
   const resultCard = currentTask && displayCardItem && result && (
     <InlineWordCard
       item={displayCardItem}
@@ -1173,10 +1157,10 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   inputMode={spellingInputMode}
                   submitted={currentOutcome?.spellingSubmission ?? null}
                   submitting={submitting}
-                  rewriteCompleted={Boolean(currentOutcome?.rewriteCompleted)}
+                  rewriteCompleted={Boolean(currentOutcome?.canAdvance)}
                   onSubmit={submitAnswer}
                   onRewriteComplete={markRewriteComplete}
-                  onContinue={currentOutcome?.rewriteCompleted ? advancePractice : undefined}
+                  onContinue={currentOutcome?.canAdvance ? advancePractice : undefined}
                   onPlayAudio={replayCurrentAudio}
                 />
 

@@ -42,7 +42,6 @@ export function createSwiftService(options, config) {
   const binaryPath = options.binaryPath || config.binaryPath;
   const existsSync = options.existsSync || fs.existsSync;
   const statSync = options.statSync || fs.statSync;
-  const spawnProcess = options.spawnProcess || spawn;
   const timeoutMs = Number.isFinite(options.commandTimeoutMs)
     ? options.commandTimeoutMs
     : config.commandTimeoutMs;
@@ -121,13 +120,14 @@ export function createSwiftService(options, config) {
     if (active !== session) throw new Error(errors.closed);
 
     const child = options.spawnProcess
-      ? spawnProcess(binaryPath)
+      ? options.spawnProcess(binaryPath)
       : spawn(binaryPath, { stdio: ['pipe', 'pipe', 'ignore'] });
     session.child = child;
-    child.on('error', (error) => stop(session, error));
-    child.on('exit', () => stop(session, new Error(errors.exited)));
-    child.stdin?.on?.('error', (error) => stop(session, error));
-    child.stdout?.on?.('error', (error) => stop(session, error));
+    const fail = (error) => stop(session, error);
+    child.on('error', fail);
+    child.on('exit', () => fail(new Error(errors.exited)));
+    child.stdin?.on?.('error', fail);
+    child.stdout?.on?.('error', fail);
     child.stderr?.on?.('error', () => {});
     child.stderr?.resume?.();
     onMessage(child.stdout, (message) =>

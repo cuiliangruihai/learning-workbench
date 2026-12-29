@@ -107,11 +107,12 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     engineRef.current?.loadDocument(createEmptyInkDocument("blank", { width: 960, height: 220 }));
   }, [resetOcr]);
 
+  const lockTablet = otdAutoLock && inputMode === "tablet";
   const tablet = useTabletAreaLock({
     targetRef: sheetRef,
-    enabled: otdAutoLock && inputMode === "tablet",
-    autoLockDesired: otdAutoLock && inputMode === "tablet",
-    observeViewportOrigin: otdAutoLock && inputMode === "tablet",
+    enabled: lockTablet,
+    autoLockDesired: lockTablet,
+    observeViewportOrigin: lockTablet,
     rotation: 0,
     lockAspectRatio: true,
     trackScroll: true,
@@ -127,41 +128,33 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
   const cloze = splitCloze(task.example_sentence, task.correct_answer);
   const promptText = cloze && task.example_translation ? task.example_translation : task.prompt;
 
+  const canSubmitInk = !submitting && (hasStrokes || Boolean(ocr.recognizedText.trim()));
+  const checkRewrite = useCallback(
+    (answer: string) => {
+      if (normalizeSpellingCompare(answer) === normalizeSpellingCompare(task.correct_answer)) {
+        onRewriteComplete();
+      }
+    },
+    [onRewriteComplete, task.correct_answer],
+  );
+
   const handleSubmitAttempt = useCallback(async () => {
     if (isLockedReadOnly || submitting) return;
-    if (inputMode === "keyboard") {
-      const clean = keyboardText.trim();
-      if (!clean) return;
-      const matches =
-        normalizeSpellingCompare(clean) === normalizeSpellingCompare(task.correct_answer);
-      if (isRewritePhase) {
-        if (matches) onRewriteComplete();
-        return;
-      }
-      onSubmit({ userAnswer: clean, via: "keyboard" });
-      return;
-    }
-
-    const finalText = await resolveAnswerForSubmit(hasStrokes);
-    if (!finalText) return;
-    const matches =
-      normalizeSpellingCompare(finalText) === normalizeSpellingCompare(task.correct_answer);
-    if (isRewritePhase) {
-      if (matches) onRewriteComplete();
-      return;
-    }
-    onSubmit({ userAnswer: finalText, via: "ocr" });
+    const keyboard = inputMode === "keyboard";
+    const userAnswer = keyboard ? keyboardText.trim() : await resolveAnswerForSubmit(hasStrokes);
+    if (!userAnswer) return;
+    if (isRewritePhase) return checkRewrite(userAnswer);
+    onSubmit({ userAnswer, via: keyboard ? "keyboard" : "ocr" });
   }, [
+    checkRewrite,
     hasStrokes,
     inputMode,
     isLockedReadOnly,
     isRewritePhase,
     keyboardText,
-    onRewriteComplete,
     onSubmit,
     resolveAnswerForSubmit,
     submitting,
-    task.correct_answer,
   ]);
 
   const handleSkipUnknown = useCallback(() => {
@@ -189,7 +182,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
           label: isRewritePhase ? "确认重写" : "提交",
           angleDeg: -90,
           tone: "accent",
-          disabled: submitting || (!hasStrokes && !ocr.recognizedText.trim()),
+          disabled: !canSubmitInk,
         },
     {
       id: "clear",
@@ -380,36 +373,32 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
   }, [ocr.editing]);
 
   useEffect(() => {
+    if (inputMode !== "tablet") return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
       const key = e.key.toLowerCase();
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && key === "z") {
-        if (inputMode === "tablet" && !isLockedReadOnly) {
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        if (!e.altKey && !e.shiftKey && key === "z" && !isLockedReadOnly) {
           e.preventDefault();
           engineRef.current?.undo();
         }
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (key === "l" && tablet.available && inputMode === "tablet") {
+      if (key === "l" && tablet.available) {
         e.preventDefault();
         setOtdAutoLock((prev) => !prev);
-      } else if (key === "e" && inputMode === "tablet" && !isLockedReadOnly) {
+        return;
+      }
+      if (isLockedReadOnly) return;
+      if (key === "e") {
         e.preventDefault();
         const eng = engineRef.current;
-        if (!eng) return;
-        eng.setTool(eng.getState().tool.startsWith("eraser") ? "pen" : "eraser-stroke");
-      } else if (key === "c" && inputMode === "tablet" && !isLockedReadOnly) {
+        if (eng) eng.setTool(eng.getState().tool.startsWith("eraser") ? "pen" : "eraser-stroke");
+      } else if (key === "c") {
         e.preventDefault();
         clearCanvas();
-      } else if (
-        e.key === "Enter" &&
-        inputMode === "tablet" &&
-        !isLockedReadOnly &&
-        !submitting &&
-        (hasStrokes || ocr.recognizedText.trim())
-      ) {
+      } else if (e.key === "Enter" && canSubmitInk) {
         e.preventDefault();
         void handleSubmitAttempt();
       }
@@ -417,33 +406,20 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    canSubmitInk,
     clearCanvas,
     handleSubmitAttempt,
-    hasStrokes,
     inputMode,
     isLockedReadOnly,
-    ocr.recognizedText,
-    submitting,
     tablet.available,
   ]);
-
-  const hasTabletOcrFoot = Boolean(
-    inputMode === "tablet" &&
-    !isLockedReadOnly &&
-    (ocr.loading ||
-      ocr.error ||
-      ocr.editing ||
-      ocr.recognizedText ||
-      (hasStrokes && (ocr.pendingCountdown || Boolean(ocr.result && !ocr.result.text)))),
-  );
-  const showPadFoot = !isLockedReadOnly && (inputMode === "keyboard" || hasTabletOcrFoot);
 
   const diffTokens =
     submitted && !submitted.isCorrect && submitted.userAnswer
       ? diffSpelling(submitted.userAnswer, task.correct_answer)
       : null;
 
-  const selfGradeButtons = (wrongAnswer: string) => (
+  const selfGradeButtons = (
     <>
       <button
         type="button"
@@ -465,7 +441,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
         disabled={submitting}
         onClick={() =>
           onSubmit({
-            userAnswer: wrongAnswer,
+            userAnswer: ocr.recognizedText,
             via: "self-grade",
             selfRating: "failed",
           })
@@ -475,6 +451,94 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       </button>
     </>
   );
+
+  function renderOcrFeedback() {
+    if (ocr.loading) return <span className="eng-ocr-hint is-accent">识别中…</span>;
+    if (ocr.error) {
+      return (
+        <span className="eng-ocr-hint is-error" role="alert">
+          {ocr.error}
+        </span>
+      );
+    }
+    if (ocr.editing) {
+      return (
+        <input
+          ref={editInputRef}
+          type="text"
+          className="eng-ocr-edit-input"
+          value={ocr.recognizedText}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => ocr.setRecognizedText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              ocr.setEditing(false);
+              void handleSubmitAttempt();
+            } else if (e.key === "Escape") {
+              ocr.setEditing(false);
+            }
+          }}
+        />
+      );
+    }
+    if (ocr.recognizedText) {
+      return (
+        <div className="eng-ocr-result-group">
+          <strong className="eng-ocr-word" data-testid="eng-ocr-recognized-word">
+            {ocr.recognizedText}
+          </strong>
+          <button
+            type="button"
+            className="eng-icon-ghost"
+            onClick={() => ocr.setEditing(true)}
+            title="改字"
+            aria-label="改字"
+          >
+            <Pencil size={12.5} aria-hidden="true" />
+          </button>
+          {ocr.result &&
+            ocr.result.candidates
+              .filter((c) => c.toLowerCase() !== ocr.recognizedText.toLowerCase())
+              .slice(0, 2)
+              .map((cand) => (
+                <button
+                  key={cand}
+                  type="button"
+                  className="eng-cand-chip"
+                  onClick={() => ocr.setRecognizedText(cand)}
+                >
+                  {cand}
+                </button>
+              ))}
+          {!isRewritePhase && !ocr.showSelfGrade && (
+            <button
+              type="button"
+              className="eng-link-muted"
+              onClick={() => ocr.setShowSelfGrade(true)}
+            >
+              自评
+            </button>
+          )}
+          {!isRewritePhase && ocr.showSelfGrade && selfGradeButtons}
+        </div>
+      );
+    }
+    if (!hasStrokes) return null;
+    if (ocr.pendingCountdown) return <span className="eng-ocr-hint">识别中…</span>;
+    if (!ocr.result || ocr.result.text) return null;
+    return (
+      <div className="eng-ocr-result-group">
+        <span className="eng-ocr-hint">未认清</span>
+        {!isRewritePhase && selfGradeButtons}
+      </div>
+    );
+  }
+
+  const ocrFeedback = inputMode === "tablet" && !isLockedReadOnly ? renderOcrFeedback() : null;
+  const showPadFoot = !isLockedReadOnly && (inputMode === "keyboard" || ocrFeedback !== null);
 
   return (
     <div className="eng-spelling-stage" data-testid="eng-tablet-spelling-pad">
@@ -597,12 +661,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
               onChange={(e) => {
                 const next = e.target.value;
                 setKeyboardText(next);
-                if (
-                  isRewritePhase &&
-                  normalizeSpellingCompare(next) === normalizeSpellingCompare(task.correct_answer)
-                ) {
-                  onRewriteComplete();
-                }
+                if (isRewritePhase) checkRewrite(next);
               }}
             />
           </form>
@@ -615,85 +674,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
         )}
         {showPadFoot && (
           <div className="eng-pad-foot">
-            <div className="eng-pad-foot-left">
-              {inputMode === "tablet" ? (
-                ocr.loading ? (
-                  <span className="eng-ocr-hint is-accent">识别中…</span>
-                ) : ocr.error ? (
-                  <span className="eng-ocr-hint is-error" role="alert">
-                    {ocr.error}
-                  </span>
-                ) : ocr.editing ? (
-                  <input
-                    ref={editInputRef}
-                    type="text"
-                    className="eng-ocr-edit-input"
-                    value={ocr.recognizedText}
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    onChange={(e) => ocr.setRecognizedText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        ocr.setEditing(false);
-                        void handleSubmitAttempt();
-                      } else if (e.key === "Escape") {
-                        ocr.setEditing(false);
-                      }
-                    }}
-                  />
-                ) : ocr.recognizedText ? (
-                  <div className="eng-ocr-result-group">
-                    <strong className="eng-ocr-word" data-testid="eng-ocr-recognized-word">
-                      {ocr.recognizedText}
-                    </strong>
-                    <button
-                      type="button"
-                      className="eng-icon-ghost"
-                      onClick={() => ocr.setEditing(true)}
-                      title="改字"
-                      aria-label="改字"
-                    >
-                      <Pencil size={12.5} aria-hidden="true" />
-                    </button>
-                    {ocr.result &&
-                      ocr.result.candidates
-                        .filter((c) => c.toLowerCase() !== ocr.recognizedText.toLowerCase())
-                        .slice(0, 2)
-                        .map((cand) => (
-                          <button
-                            key={cand}
-                            type="button"
-                            className="eng-cand-chip"
-                            onClick={() => ocr.setRecognizedText(cand)}
-                          >
-                            {cand}
-                          </button>
-                        ))}
-                    {!isRewritePhase && !ocr.showSelfGrade && (
-                      <button
-                        type="button"
-                        className="eng-link-muted"
-                        onClick={() => ocr.setShowSelfGrade(true)}
-                      >
-                        自评
-                      </button>
-                    )}
-                    {!isRewritePhase && ocr.showSelfGrade && selfGradeButtons(ocr.recognizedText)}
-                  </div>
-                ) : hasStrokes ? (
-                  ocr.pendingCountdown ? (
-                    <span className="eng-ocr-hint">识别中…</span>
-                  ) : ocr.result && !ocr.result.text ? (
-                    <div className="eng-ocr-result-group">
-                      <span className="eng-ocr-hint">未认清</span>
-                      {!isRewritePhase && selfGradeButtons("")}
-                    </div>
-                  ) : null
-                ) : null
-              ) : null}
-            </div>
+            <div className="eng-pad-foot-left">{ocrFeedback}</div>
 
             {inputMode === "keyboard" && (
               <div className="eng-pad-foot-right">

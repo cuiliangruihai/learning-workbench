@@ -39,24 +39,12 @@ export interface SpellingOcrController {
   resolveAnswerForSubmit: (hasStrokes: boolean) => Promise<string>;
 }
 
-/**
- * Deep module encapsulating the handwriting OCR pipeline for English spelling:
- * - idle debounce countdown after pen-up (pausing cleanly if the user starts another stroke)
- * - stroke epoch guard + AbortController cancellation for stale async responses
- * - in-flight request coalescing when the learner submits while OCR is still running
- * - automatic submission / rewrite completion on exact match, and self-grade fallback on error
- */
-export function useSpellingOcr({
-  getStrokes,
-  targetAnswer,
-  isRewritePhase,
-  canAutoSubmit,
-  onAutoSubmit,
-  onAutoRewriteComplete,
-  idleMs = AUTO_OCR_IDLE_MS,
-  renderPng = renderStrokesToOcrPng,
-  recognize = recognizeHandwritingPng,
-}: UseSpellingOcrOptions): SpellingOcrController {
+export function useSpellingOcr(options: UseSpellingOcrOptions): SpellingOcrController {
+  const { idleMs = AUTO_OCR_IDLE_MS } = options;
+  // InkEngine keeps the same listeners while the task and its callbacks change.
+  const latest = useRef(options);
+  latest.current = options;
+
   const [pendingCountdown, setPendingCountdown] = useState(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<HandwritingOcrResponse | null>(null);
@@ -66,146 +54,121 @@ export function useSpellingOcr({
   const [showSelfGrade, setShowSelfGrade] = useState(false);
 
   const timerRef = useRef<number | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const promiseRef = useRef<Promise<HandwritingOcrResponse | null> | null>(null);
-  const strokeEpochRef = useRef(0);
-
-  const getStrokesRef = useRef(getStrokes);
-  getStrokesRef.current = getStrokes;
-  const targetAnswerRef = useRef(targetAnswer);
-  targetAnswerRef.current = targetAnswer;
-  const isRewritePhaseRef = useRef(isRewritePhase);
-  isRewritePhaseRef.current = isRewritePhase;
-  const canAutoSubmitRef = useRef(canAutoSubmit);
-  canAutoSubmitRef.current = canAutoSubmit;
-  const onAutoSubmitRef = useRef(onAutoSubmit);
-  onAutoSubmitRef.current = onAutoSubmit;
-  const onAutoRewriteCompleteRef = useRef(onAutoRewriteComplete);
-  onAutoRewriteCompleteRef.current = onAutoRewriteComplete;
-  const renderPngRef = useRef(renderPng);
-  renderPngRef.current = renderPng;
-  const recognizeRef = useRef(recognize);
-  recognizeRef.current = recognize;
+  const inFlight = useRef<{
+    controller: AbortController;
+    text: Promise<string>;
+  } | null>(null);
 
   const pauseCountdown = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-      setPendingCountdown(false);
-    }
+    if (timerRef.current === null) return;
+    window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+    setPendingCountdown(false);
   }, []);
 
   const cancel = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    setPendingCountdown(false);
-    abortRef.current?.abort();
-    abortRef.current = null;
-  }, []);
+    pauseCountdown();
+    inFlight.current?.controller.abort();
+    inFlight.current = null;
+    setLoading(false);
+  }, [pauseCountdown]);
 
-  const reset = useCallback(() => {
-    cancel();
-    strokeEpochRef.current += 1;
+  const clearResult = useCallback(() => {
     setResult(null);
     setError(null);
     setRecognizedText("");
     setEditing(false);
-    setShowSelfGrade(false);
-  }, [cancel]);
+  }, []);
 
-  useEffect(() => () => cancel(), [cancel]);
+  const reset = useCallback(() => {
+    cancel();
+    clearResult();
+    setShowSelfGrade(false);
+  }, [cancel, clearResult]);
+
+  useEffect(() => cancel, [cancel]);
+
+  const recognizeText = useCallback(
+    async (png: string, signal: AbortSignal, autoSubmit: boolean) => {
+      const { recognize = recognizeHandwritingPng } = latest.current;
+      try {
+        const response = await recognize(png, signal);
+        if (signal.aborted) return "";
+        setResult(response);
+        setRecognizedText(response.text);
+        setEditing(false);
+
+        const task = latest.current;
+        if (
+          response.text &&
+          normalizeSpellingCompare(response.text) === normalizeSpellingCompare(task.targetAnswer)
+        ) {
+          if (task.isRewritePhase) task.onAutoRewriteComplete();
+          else if (autoSubmit && task.canAutoSubmit) task.onAutoSubmit(response.text);
+        }
+        return response.text.trim();
+      } catch (error) {
+        if (signal.aborted) return "";
+        setError(error instanceof Error ? error.message : "识别失败");
+        setShowSelfGrade(true);
+        return "";
+      }
+    },
+    [],
+  );
 
   const runNow = useCallback(
-    async (options?: { autoSubmit?: boolean }): Promise<HandwritingOcrResponse | null> => {
-      const strokes = getStrokesRef.current();
-      if (strokes.length === 0) return null;
-
+    async ({ autoSubmit }: { autoSubmit: boolean }) => {
       cancel();
-      const epoch = strokeEpochRef.current;
-      const png = renderPngRef.current(strokes);
-      if (!png) return null;
+      const { getStrokes, renderPng = renderStrokesToOcrPng } = latest.current;
+      const strokes = getStrokes();
+      if (!strokes.length) return "";
+      const png = renderPng(strokes);
+      if (!png) return "";
 
-      const controller = new AbortController();
-      abortRef.current = controller;
       setLoading(true);
       setError(null);
-
-      let request: Promise<HandwritingOcrResponse | null> | null = null;
-      request = (async () => {
-        try {
-          const response = await recognizeRef.current(png, controller.signal);
-          if (epoch !== strokeEpochRef.current) return null;
-          setResult(response);
-          setRecognizedText(response.text);
-          setEditing(false);
-
-          const isExactMatch = Boolean(
-            response.text &&
-            normalizeSpellingCompare(response.text) ===
-              normalizeSpellingCompare(targetAnswerRef.current),
-          );
-          if (isExactMatch) {
-            if (isRewritePhaseRef.current) {
-              onAutoRewriteCompleteRef.current();
-            } else if (options?.autoSubmit && canAutoSubmitRef.current) {
-              onAutoSubmitRef.current(response.text);
-            }
-          }
-          return response;
-        } catch (err) {
-          if (controller.signal.aborted || epoch !== strokeEpochRef.current) return null;
-          setError(err instanceof Error ? err.message : "识别失败");
-          setShowSelfGrade(true);
-          return null;
-        } finally {
-          if (abortRef.current === controller) abortRef.current = null;
-          if (promiseRef.current === request) promiseRef.current = null;
-          if (epoch === strokeEpochRef.current) setLoading(false);
+      const controller = new AbortController();
+      const text = recognizeText(png, controller.signal, autoSubmit);
+      inFlight.current = { controller, text };
+      try {
+        return await text;
+      } finally {
+        if (!controller.signal.aborted) {
+          inFlight.current = null;
+          setLoading(false);
         }
-      })();
-
-      promiseRef.current = request;
-      return request;
+      }
     },
-    [cancel],
+    [cancel, recognizeText],
   );
 
   const handleStrokesChange = useCallback(
     (strokeCount: number) => {
-      strokeEpochRef.current += 1;
+      cancel();
       if (strokeCount === 0) {
-        cancel();
-        setResult(null);
-        setError(null);
-        setRecognizedText("");
-        setEditing(false);
+        clearResult();
         return;
       }
-      cancel();
       setPendingCountdown(true);
       timerRef.current = window.setTimeout(() => {
-        timerRef.current = null;
-        setPendingCountdown(false);
         void runNow({ autoSubmit: true });
       }, idleMs);
     },
-    [cancel, idleMs, runNow],
+    [cancel, clearResult, idleMs, runNow],
   );
 
   const resolveAnswerForSubmit = useCallback(
     async (hasStrokes: boolean): Promise<string> => {
-      let finalText = recognizedText.trim();
-      if (!finalText && promiseRef.current) {
-        const pending = await promiseRef.current;
-        finalText = pending?.text?.trim() ?? "";
+      const draft = recognizedText.trim();
+      if (draft) return draft;
+      const pending = inFlight.current;
+      if (pending) {
+        const text = await pending.text;
+        if (pending.controller.signal.aborted) return "";
+        if (text) return text;
       }
-      if (!finalText && hasStrokes) {
-        const fresh = await runNow({ autoSubmit: false });
-        finalText = fresh?.text?.trim() ?? "";
-      }
-      return finalText;
+      return hasStrokes ? runNow({ autoSubmit: false }) : "";
     },
     [recognizedText, runNow],
   );
