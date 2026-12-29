@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +40,54 @@ function writeFakeDist(write) {
   write('web/dist/assets/index-12345678.js', 'console.log(1);');
   write('web/dist/assets/index-12345678.css', 'body{}');
 }
+
+test('根构建始终执行 Web 工作区脚本，启动时只复用成功的构建', (t) => {
+  const { root, write } = makeWorkspace(t);
+  const { build } = JSON.parse(fs.readFileSync('package.json')).scripts;
+  write('package.json', JSON.stringify({ scripts: { build } }));
+  write(
+    'scripts/start-workbench.mjs',
+    fs.readFileSync('scripts/start-workbench.mjs'),
+  );
+  write(
+    'web/package.json',
+    JSON.stringify({ scripts: { build: 'node build.mjs' } }),
+  );
+  write(
+    'web/build.mjs',
+    "import { appendFileSync } from 'node:fs'; appendFileSync('runs', '1');",
+  );
+  writeFakeDist(write);
+  const run = (...args) =>
+    spawnSync(process.execPath, args, {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, WORKBENCH_FORCE_BUILD: '0' },
+    });
+  for (const args of [
+    ['--run', 'build'],
+    ['--run', 'build'],
+    ['scripts/start-workbench.mjs', '--build-only'],
+  ]) {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.equal(fs.readFileSync(path.join(root, 'web/runs'), 'utf8'), '11');
+  write('web/src/main.tsx', 'changed');
+  write('web/build.mjs', 'process.exit(1);');
+  assert.equal(run('--run', 'build').status, 1);
+  assert.equal(run('scripts/start-workbench.mjs', '--build-only').status, 1);
+});
+
+test('构建命令成功但缺少入口文件时不写入缓存', (t) => {
+  const { root, write } = makeWorkspace(t);
+  assert.throws(
+    () => ensureWebBuild({ root, env: {}, runBuild() {} }),
+    /构建产物不完整/,
+  );
+  writeFakeDist(write);
+  assert.equal(ensureWebBuild({ root, env: {}, runBuild() {} }).rebuilt, true);
+});
 
 test('前端构建输入未变且产物完整时跳过重复构建，改动源码、环境变量或缺少产物时重新构建', (t) => {
   const { root, write } = makeWorkspace(t);

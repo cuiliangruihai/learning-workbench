@@ -12,7 +12,7 @@
     "start:lan": "WORKBENCH_HOST=0.0.0.0 node scripts/start-workbench.mjs",
     "dev": "npm run dev -w web -- --port 5188",
     "dev:quick-ink": "npm run dev -w @workbench/quick-ink",
-    "build": "npm run build -w web && node scripts/start-workbench.mjs --write-stamp",
+    "build": "node scripts/start-workbench.mjs --build-only --rebuild",
     "build:quick-ink": "node scripts/build-quick-ink.mjs",
     "install:quick-ink": "node scripts/build-quick-ink.mjs --install --open",
     "test:quick-ink": "cd apps/quick-ink && node --run test --",

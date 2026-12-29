@@ -136,9 +136,8 @@ export function writeWebBuildStamp(
 }
 
 function defaultRunBuild(root) {
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const result = spawnSync(npmCmd, ['run', 'build', '-w', 'web'], {
-    cwd: root,
+  const result = spawnSync(process.execPath, ['--run', 'build'], {
+    cwd: path.join(root, 'web'),
     stdio: 'inherit',
   });
   if (result.error) throw result.error;
@@ -165,9 +164,8 @@ export function ensureWebBuild({
     return { rebuilt: false, fingerprint };
   }
   runBuild(root);
-  if (hasCompleteDist(root)) {
-    writeWebBuildStamp(root, fingerprint);
-  }
+  if (!hasCompleteDist(root)) throw new Error('前端构建产物不完整。');
+  writeWebBuildStamp(root, fingerprint);
   return { rebuilt: true, fingerprint };
 }
 
@@ -176,16 +174,8 @@ async function main() {
     options: {
       rebuild: { type: 'boolean' },
       'build-only': { type: 'boolean' },
-      'write-stamp': { type: 'boolean' },
     },
   });
-
-  if (values['write-stamp']) {
-    if (hasCompleteDist(DEFAULT_ROOT)) {
-      writeWebBuildStamp(DEFAULT_ROOT);
-    }
-    return;
-  }
 
   ensureWebBuild({
     root: DEFAULT_ROOT,

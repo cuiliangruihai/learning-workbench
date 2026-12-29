@@ -24,6 +24,8 @@
 
 三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、Prettier、macOS 离线回放、手写样例和 QuickInk 原生程序也按内容缓存。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
 
+`npm run build` 和 `npm start` 共用[构建入口](../scripts/start-workbench.mjs)。前者每次都执行 Web 工作区的类型检查和 Vite 打包。后者在构建输入未变、入口页面及其引用的资源仍存在时直接启动服务。需要强制重建并启动时运行 `npm start -- --rebuild`。
+
 ### 检查日志与排错
 
 `npm run check` 默认只显示通过项的名称和耗时。某项失败后，其余检查会继续运行，最后汇总所有失败项并返回非零退出码。
@@ -277,7 +279,7 @@ npm run coverage:rust
 
 [Checks](../.github/workflows/ci.yml) 在 PR 进入待审、更新或重新打开时运行。草稿不启动作业。推送到 `main` 时，从上一次成功的主分支推送算起，覆盖中途取消或失败的推送。PR 则比较目标分支基准与本次预合并结果。需要全量重查时，在 Actions 中选择 Checks → Run workflow。
 
-Linux 的 `check` 先运行，通过后才启动选中的 `contracts` 和 `desktop`。[选测脚本](../scripts/ci-scope.mjs)合并所有变更路径的检查范围，重命名同时计算新旧路径。
+Linux 的 `scope` 先运行[选测脚本](../scripts/ci-scope.mjs)，合并所有变更路径的检查范围，重命名同时计算新旧路径。随后 `check` 与选中的 `contracts`、`desktop` 并行运行。选测作业不安装项目依赖。
 
 | 变更范围                                                            | 运行内容                                                                                                            |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -288,6 +290,11 @@ Linux 的 `check` 先运行，通过后才启动选中的 `contracts` 和 `deskt
 | 前端源码、`packages/ink-kit/src/`、静态资源、E2E 或 Playwright 配置 | 带覆盖率的常规检查、Linux 浏览器测试、macOS 原生检查和首页视觉回归                                                  |
 | 服务端                                                              | 带覆盖率的常规检查、连接配置随机测试和变异测试。改实现时加跑两端浏览器测试；改原生包装器或测试时触发 macOS 原生检查 |
 | npm 依赖、工作流、其他未识别路径或基准不可用                        | 全部检查                                                                                                            |
+
+### CI 构建缓存
+
+- Rust 测试和覆盖率各自复用已编译的第三方依赖。保存缓存前用 `cargo clean --workspace` 移除工作区产物。架构、系统、工具链、Cargo 清单或锁文件变化后重新编译依赖。每次仍运行工作区测试并生成新的覆盖率报告。
+- macOS 在 `npm ci` 后恢复 Swift 缓存，包括数位板回放程序、手写识别样例和 QuickInk 原生程序。缓存按架构、系统、SDK、Swift 版本和相关源码区分。命中后仍运行原生测试，重新打包 QuickInk 前端并验证应用签名。
 
 ### 在 CI 中找报告
 
