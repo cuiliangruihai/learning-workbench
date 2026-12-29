@@ -16,15 +16,17 @@
 
   /* Font families */
   --font-interface-theme:
-    "Anthropic Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", sans-serif;
+    "Anthropic Sans", "Anthropic Sans Fallback", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-text-theme:
-    "Anthropic Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", sans-serif;
+    "Anthropic Sans", "Anthropic Sans Fallback", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-monospace-theme:
-    "Anthropic Mono", "SFMono-Regular", Menlo, Consolas, "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", monospace;
-  --font-display-theme: "Anthropic Sans Display", var(--font-text-theme);
+    "Anthropic Mono", "Anthropic Mono Fallback", "SFMono-Regular", Menlo, Consolas, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", monospace;
+  --font-display-theme:
+    "Anthropic Sans Display", "Anthropic Sans Display Fallback", var(--font-text-theme);
+  --font-ipa-theme: "Lucida Grande", "Segoe UI", "Noto Sans", var(--font-interface-theme);
 
   --font-interface: var(--font-interface-theme);
   --font-text: var(--font-text-theme);
@@ -62,11 +64,11 @@
   --h5-weight: 600;
   --h6-weight: 600;
   --h1-line-height: 1.25;
-  --h2-line-height: 1.5;
-  --h3-line-height: 1.5;
-  --h4-line-height: 1.5;
-  --h5-line-height: 1.5;
-  --h6-line-height: 1.5;
+  --h2-line-height: 1.32;
+  --h3-line-height: 1.35;
+  --h4-line-height: 1.4;
+  --h5-line-height: 1.4;
+  --h6-line-height: 1.4;
 
   --inline-title-size: 1.8em;
   --inline-title-weight: 500;
@@ -637,6 +639,7 @@ body {
   background: var(--background-primary);
   color: var(--text-normal);
   font-family: var(--font-interface-theme);
+  text-autospace: normal;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

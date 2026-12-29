@@ -18,6 +18,7 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
   TIMELINE_END_MINUTE,
+  TIMELINE_PADDING_LEFT,
   TIMELINE_PERIODS,
   TIMELINE_START_MINUTE,
   buildBranchPath,
@@ -386,7 +387,8 @@ export const TimelineAtlas = React.memo(
         if (!vp) return;
         stopInertia();
         const targetWorldX = minuteToX(minute);
-        const targetLeft = Math.max(0, targetWorldX * zoomRef.current - vp.clientWidth * 0.32);
+        const rawLeft = Math.max(0, targetWorldX * zoomRef.current - vp.clientWidth * 0.32);
+        const targetLeft = rawLeft < (TIMELINE_PADDING_LEFT + 28) * zoomRef.current ? 0 : rawLeft;
         const useSmooth = smooth && !prefersReducedMotion();
         scrollViewport(vp, { left: targetLeft, behavior: useSmooth ? "smooth" : "auto" });
       },

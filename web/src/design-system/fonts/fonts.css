@@ -15,6 +15,15 @@
 }
 
 @font-face {
+  font-family: "Anthropic Sans Fallback";
+  src: local("Helvetica Neue"), local("Arial");
+  size-adjust: 101.2%;
+  ascent-override: 97.83%;
+  descent-override: 25.69%;
+  line-gap-override: 0%;
+}
+
+@font-face {
   font-family: "Anthropic Mono";
   src: url("./anthropic-mono-300_800-normal-3.woff2") format("woff2");
   font-style: normal;
@@ -31,9 +40,27 @@
 }
 
 @font-face {
+  font-family: "Anthropic Mono Fallback";
+  src: local("Menlo"), local("Consolas"), local("DejaVu Sans Mono");
+  size-adjust: 99.3%;
+  ascent-override: 99.7%;
+  descent-override: 26.18%;
+  line-gap-override: 0%;
+}
+
+@font-face {
   font-family: "Anthropic Sans Display";
   src: url("./anthropic-sans-display-300_800-normal-5.woff2") format("woff2");
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
+}
+
+@font-face {
+  font-family: "Anthropic Sans Display Fallback";
+  src: local("Helvetica Neue"), local("Arial");
+  size-adjust: 103.5%;
+  ascent-override: 95.65%;
+  descent-override: 25.12%;
+  line-gap-override: 0%;
 }

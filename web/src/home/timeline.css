@@ -51,8 +51,9 @@
 
 .mw-atlas-count {
   font-family: var(--font-monospace);
-  font-size: 11px;
-  line-height: 1;
+  font-size: 11.5px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   padding: 3px 7px;
   border-radius: 999px;
@@ -280,7 +281,7 @@
 .mw-atlas-tick text {
   fill: var(--text-faint);
   font-family: var(--font-monospace);
-  font-size: 10.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -381,8 +382,10 @@
 .mw-atlas-ghost-time {
   padding: 6px 9px 0;
   font-family: var(--font-monospace);
-  font-size: 11px;
-  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
 .mw-atlas-ghost-bar {
@@ -525,8 +528,8 @@
 
 .mw-atlas-node-time {
   font-family: var(--font-monospace);
-  font-size: 11px;
-  line-height: 1;
+  font-size: 11.5px;
+  line-height: 1.1;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -575,8 +578,8 @@
 }
 
 .mw-atlas-node-badge {
-  font-size: 11px;
-  line-height: 1.1;
+  font-size: 11.5px;
+  line-height: 1.2;
   color: var(--text-muted);
   white-space: nowrap;
 }

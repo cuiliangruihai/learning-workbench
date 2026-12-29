@@ -139,6 +139,8 @@ body,
   color: var(--qi-text);
   font-family:
     -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-autospace: normal;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -176,8 +178,8 @@ body,
 }
 
 .qi-brand {
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--qi-text);
   margin-right: 4px;
@@ -193,8 +195,9 @@ body,
   border: 1px solid var(--qi-border);
   background: transparent;
   color: var(--qi-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition:
     color 150ms var(--qi-ease-out),
@@ -553,13 +556,15 @@ body,
 }
 
 .qi-preview-hub-index {
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 1.2;
   color: var(--qi-muted);
 }
 
 .qi-preview-hub-name {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.2;
   color: var(--qi-text);
   animation: qi-hub-pop 280ms var(--qi-spring-snappy) both;
 }
@@ -571,8 +576,9 @@ body,
 }
 
 .qi-group-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--qi-muted);
   margin-bottom: 6px;
 }
@@ -678,13 +684,14 @@ body,
 }
 
 .qi-mini-btn {
-  height: 22px;
-  padding: 0 7px;
+  height: 23px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--qi-border);
   background: transparent;
   color: var(--qi-muted);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1;
   cursor: pointer;
 }
 

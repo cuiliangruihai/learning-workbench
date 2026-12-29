@@ -55,6 +55,10 @@
   outline-offset: 2px;
 }
 
+.eng-shell button {
+  font-variant-numeric: inherit;
+}
+
 /* --------------------------------------------------------------------------
    Quiet Seamless Topbar
    -------------------------------------------------------------------------- */
@@ -150,7 +154,9 @@
   font-family: var(--font-display-theme);
   font-size: 23px;
   font-weight: 500;
+  line-height: 1.3;
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 .eng-weak-link {
@@ -508,7 +514,9 @@
   font-size: 36px;
   font-weight: 500;
   letter-spacing: -0.025em;
-  line-height: 1.1;
+  line-height: 1.15;
+  text-wrap: balance;
+  overflow-wrap: break-word;
 }
 
 .eng-word-speak-icon {
@@ -559,8 +567,9 @@
 }
 
 .eng-phonetic {
-  font-family: var(--font-monospace-theme);
-  font-size: 13px;
+  font-family: var(--font-ipa-theme);
+  font-size: 14px;
+  line-height: 1.4;
   color: var(--eng-muted);
 }
 
@@ -600,7 +609,9 @@
   font-family: var(--font-display-theme);
   font-size: 26px;
   font-weight: 500;
+  line-height: 1.3;
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 .eng-options {
@@ -611,7 +622,7 @@
 
 .eng-option {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
   width: 100%;
   padding: 12px 14px;
@@ -621,6 +632,7 @@
   color: var(--eng-ink);
   font: inherit;
   font-size: 14px;
+  line-height: 1.5;
   text-align: left;
   cursor: pointer;
   transition:
@@ -655,6 +667,8 @@
 
 .eng-opt-mark {
   flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 3px;
 }
 
 .eng-option.is-correct {
@@ -732,24 +746,29 @@
   margin: 0;
   font-size: 14.5px;
   font-weight: 500;
+  line-height: 1.55;
+  text-wrap: pretty;
 }
 
 .eng-word-card-example {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   padding-top: 2px;
 }
 
 .eng-example-en {
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
+  text-wrap: pretty;
 }
 
 .eng-example-zh {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
   color: var(--eng-muted);
 }
 
@@ -838,13 +857,16 @@
   font-family: var(--font-display-theme);
   font-size: 22px;
   font-weight: 500;
+  line-height: 1.3;
   letter-spacing: -0.02em;
+  text-wrap: balance;
 }
 
 .eng-cloze-line {
   margin: 0;
   font-size: 15px;
   line-height: 1.65;
+  text-wrap: pretty;
   color: var(--eng-muted);
 }
 
@@ -1134,6 +1156,8 @@
   font-family: var(--font-display-theme);
   font-size: 24px;
   font-weight: 500;
+  line-height: 1.3;
+  text-wrap: balance;
 }
 
 .eng-complete p {
