@@ -196,6 +196,14 @@ human_reviewed: false
 与 [[积分理解|积分的统一视角]] 相关的基础几何内容。
 `;
 
+async function expectLiveEditor() {
+  // The mode switch appears once the note is open and the lazy editor has started loading.
+  // Let Vitest finish the cold CodeMirror import outside the DOM query's timeout.
+  await screen.findByRole("group", { name: /编辑模式$/ });
+  await act(vi.dynamicImportSettled);
+  expect(await screen.findByTestId("editorial-editor")).toBeInTheDocument();
+}
+
 describe("学习工作台", () => {
   it("opens notes, switches modes (live/reading/source), and preserves raw content byte-for-byte", async () => {
     const backend = new MemoryBackendAdapter({
@@ -205,9 +213,7 @@ describe("学习工作台", () => {
 
     render(<App backend={backend} initialNotePath="knowledge/积分理解.md" />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("editorial-editor")).toBeInTheDocument();
-    });
+    await expectLiveEditor();
 
     // Switch to source mode and verify exact byte-for-byte preservation (YAML, wrap image, %%comment%%, callout, math)
     fireEvent.click(screen.getByRole("button", { name: "源码" }));
@@ -264,9 +270,7 @@ describe("学习工作台", () => {
     });
 
     render(<App backend={backend} initialNotePath="knowledge/积分理解.md" />);
-    await waitFor(() => {
-      expect(screen.getByTestId("editorial-editor")).toBeInTheDocument();
-    });
+    await expectLiveEditor();
 
     fireEvent.click(screen.getByRole("button", { name: "源码" }));
     const textarea = (await screen.findByTestId("source-editor")) as HTMLTextAreaElement;
@@ -485,11 +489,9 @@ describe("学习工作台", () => {
 
     // Click bottom-left MD icon -> opens non-disruptive Right Slide-Over Drawer right beside English view
     fireEvent.click(screen.getByTestId("open-md-editor-icon"));
-    await waitFor(() => {
-      expect(screen.getByTestId("note-drawer")).toBeInTheDocument();
-      expect(screen.getByTestId("english-view")).toBeInTheDocument();
-      expect(screen.getByTestId("editorial-editor")).toBeInTheDocument();
-    });
+    await expectLiveEditor();
+    expect(screen.getByTestId("note-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("english-view")).toBeInTheDocument();
 
     // Stage 2: Expand drawer to Fullscreen MD Editor
     fireEvent.click(screen.getByTestId("expand-editor-fullscreen"));
