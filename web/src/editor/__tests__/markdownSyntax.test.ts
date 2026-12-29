@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  TOPIC_PALETTE_DARK,
-  TOPIC_PALETTE_LIGHT,
-  applyTheme,
-  resolveTheme,
-  topicColor,
-  topicColorIndex,
-} from "@/design-system";
+import { applyTheme, resolveTheme } from "@/design-system";
 import {
   KNOWLEDGE_CORE_PROPERTIES,
   classifyCommentLine,
@@ -35,20 +28,7 @@ import {
   updateFrontmatter,
 } from "../markdownSyntax";
 
-describe("Design system theme & 12-color topic palette", () => {
-  it("exports 12 light and dark topic colors with deterministic hashing", () => {
-    expect(TOPIC_PALETTE_LIGHT).toHaveLength(12);
-    expect(TOPIC_PALETTE_DARK).toHaveLength(12);
-    const idxA = topicColorIndex("微积分");
-    const idxB = topicColorIndex("#微积分");
-    expect(idxA).toBe(idxB);
-    expect(idxA).toBeGreaterThanOrEqual(0);
-    expect(idxA).toBeLessThan(12);
-    expect(topicColor("微积分", "light")).toBe(TOPIC_PALETTE_LIGHT[idxA]);
-    expect(topicColor("微积分", "dark")).toBe(TOPIC_PALETTE_DARK[idxA]);
-    expect(topicColor("微积分")).toContain(`--mw-topic-${idxA}`);
-  });
-
+describe("Design system theme", () => {
   it("applies light, dark, and system themes to root element", () => {
     const el = document.createElement("div");
     expect(applyTheme("dark", el)).toBe("dark");

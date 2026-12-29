@@ -17,64 +17,6 @@ export {
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
-/**
- * 12 deterministic topic palette colors — exact match with Rust `mw-graph`
- * and the vault's `tab-colors` semantic palette.
- */
-export const TOPIC_PALETTE_LIGHT: readonly string[] = [
-  "#3e63dd",
-  "#6e56cf",
-  "#8e4ec6",
-  "#d6409f",
-  "#e54666",
-  "#e54d2e",
-  "#cc4e00",
-  "#ab6400",
-  "#5c7c2f",
-  "#218358",
-  "#0d8a7b",
-  "#0d74ce",
-] as const;
-
-export const TOPIC_PALETTE_DARK: readonly string[] = [
-  "#8da4ef",
-  "#9e8cfc",
-  "#d19dff",
-  "#f65cb6",
-  "#ff92ad",
-  "#ff9592",
-  "#ffb381",
-  "#ffca16",
-  "#bde56c",
-  "#3dd68c",
-  "#0bd8b6",
-  "#7ce2fe",
-] as const;
-
-export const TOPIC_PALETTE_SIZE = 12;
-
-/**
- * Deterministic topic hash matching Rust `mw-graph` and `MemoryBackendAdapter`.
- */
-export function topicColorIndex(tag: string): number {
-  const clean = String(tag).replace(/^#/, "");
-  let hash = 0;
-  for (const ch of clean) {
-    hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  }
-  return hash % TOPIC_PALETTE_SIZE;
-}
-
-/**
- * Returns the CSS custom property or concrete hex color for a topic tag.
- */
-export function topicColor(tag: string, theme?: ResolvedTheme): string {
-  const idx = topicColorIndex(tag);
-  if (theme === "light") return TOPIC_PALETTE_LIGHT[idx];
-  if (theme === "dark") return TOPIC_PALETTE_DARK[idx];
-  return `var(--mw-topic-${idx}, ${TOPIC_PALETTE_LIGHT[idx]})`;
-}
-
 export function getSystemPrefersDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return false;

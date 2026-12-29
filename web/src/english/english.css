@@ -1183,17 +1183,6 @@
   }
 }
 
-@keyframes engReveal {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes engOcrCountdown {
   from {
     transform: scaleX(0);

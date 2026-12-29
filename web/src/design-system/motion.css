@@ -264,15 +264,6 @@
   }
 }
 
-@keyframes wb-orbit-drift {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 @keyframes wb-audio-ring {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--eng-accent, var(--text-accent)) 42%, transparent);

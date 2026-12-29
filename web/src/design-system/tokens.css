@@ -100,7 +100,6 @@
 
   /* Unified tactile spring & editorial motion tokens (GPU-composited linear() springs) */
   --wb-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-  --wb-ease-in: cubic-bezier(0.55, 0.05, 0.68, 0.53);
   --wb-ease-in-out: cubic-bezier(0.45, 0, 0.2, 1);
   --wb-ease: var(--wb-ease-out-expo);
   /* Damped harmonic oscillators sampled to <= 0.4% settling residual */
@@ -205,9 +204,7 @@
   --wb-dur-move: 260ms;
   --wb-dur-open: 280ms;
   --wb-dur-close: 140ms;
-  --wb-dur-handoff: 240ms;
   --wb-dur-reveal: 300ms;
-  --wb-stagger-tight: 18ms;
   --wb-stagger-list: 24ms;
   --wb-stagger-card: 28ms;
   --wb-focus-ring: 2px solid var(--background-modifier-border-focus, var(--interactive-accent));
@@ -290,34 +287,6 @@
   /* Scrollbar */
   --scrollbar-thumb-bg: #cfceca;
   --scrollbar-active-thumb-bg: #8d8d86;
-
-  /* 12 deterministic topic palette colors (matches Rust mw-graph & vault tab-colors) */
-  --mw-topic-0: #3e63dd;
-  --mw-topic-1: #6e56cf;
-  --mw-topic-2: #8e4ec6;
-  --mw-topic-3: #d6409f;
-  --mw-topic-4: #e54666;
-  --mw-topic-5: #e54d2e;
-  --mw-topic-6: #cc4e00;
-  --mw-topic-7: #ab6400;
-  --mw-topic-8: #5c7c2f;
-  --mw-topic-9: #218358;
-  --mw-topic-10: #0d8a7b;
-  --mw-topic-11: #0d74ce;
-
-  /* Legacy alias parity */
-  --wb-topic-color-0: var(--mw-topic-0);
-  --wb-topic-color-1: var(--mw-topic-1);
-  --wb-topic-color-2: var(--mw-topic-2);
-  --wb-topic-color-3: var(--mw-topic-3);
-  --wb-topic-color-4: var(--mw-topic-4);
-  --wb-topic-color-5: var(--mw-topic-5);
-  --wb-topic-color-6: var(--mw-topic-6);
-  --wb-topic-color-7: var(--mw-topic-7);
-  --wb-topic-color-8: var(--mw-topic-8);
-  --wb-topic-color-9: var(--mw-topic-9);
-  --wb-topic-color-10: var(--mw-topic-10);
-  --wb-topic-color-11: var(--mw-topic-11);
 
   /* Markdown comments (Radix Slate 11 light) */
   --markdown-comment-text: #60646c;
@@ -472,33 +441,6 @@
   /* Scrollbar */
   --scrollbar-thumb-bg: #3b3a37;
   --scrollbar-active-thumb-bg: #62605b;
-
-  /* 12 deterministic topic palette colors (matches Rust mw-graph & vault tab-colors) */
-  --mw-topic-0: #8da4ef;
-  --mw-topic-1: #9e8cfc;
-  --mw-topic-2: #d19dff;
-  --mw-topic-3: #f65cb6;
-  --mw-topic-4: #ff92ad;
-  --mw-topic-5: #ff9592;
-  --mw-topic-6: #ffb381;
-  --mw-topic-7: #ffca16;
-  --mw-topic-8: #bde56c;
-  --mw-topic-9: #3dd68c;
-  --mw-topic-10: #0bd8b6;
-  --mw-topic-11: #7ce2fe;
-
-  --wb-topic-color-0: var(--mw-topic-0);
-  --wb-topic-color-1: var(--mw-topic-1);
-  --wb-topic-color-2: var(--mw-topic-2);
-  --wb-topic-color-3: var(--mw-topic-3);
-  --wb-topic-color-4: var(--mw-topic-4);
-  --wb-topic-color-5: var(--mw-topic-5);
-  --wb-topic-color-6: var(--mw-topic-6);
-  --wb-topic-color-7: var(--mw-topic-7);
-  --wb-topic-color-8: var(--mw-topic-8);
-  --wb-topic-color-9: var(--mw-topic-9);
-  --wb-topic-color-10: var(--mw-topic-10);
-  --wb-topic-color-11: var(--mw-topic-11);
 
   /* Markdown comments (dark) */
   --markdown-comment-text: color-mix(in srgb, #b0b4ba 86%, var(--background-primary));
