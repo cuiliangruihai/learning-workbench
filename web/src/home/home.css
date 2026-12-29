@@ -295,7 +295,6 @@
   flex: none;
   color: var(--text-faint);
   opacity: 0.45;
-  margin-left: -4px;
   margin-right: -4px;
   transition:
     opacity var(--wb-dur-fast) var(--wb-ease),
