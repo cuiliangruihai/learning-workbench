@@ -6,6 +6,8 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  readFileSync,
+  readdirSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,10 +37,16 @@ function check(t, scripts, ...args) {
       },
     }),
   );
-  return spawnSync(process.execPath, ['--run', 'check', '--', ...args], {
-    cwd,
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    process.execPath,
+    ['--run', 'check', '--', ...args],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, CI: '' },
+    },
+  );
+  return { ...result, cwd };
 }
 
 test('并行检查保留每项诊断，在结束时汇总全部失败和复现命令', (t) => {
@@ -55,6 +63,8 @@ test('并行检查保留每项诊断，在结束时汇总全部失败和复现�
       `最多同时运行 ${Math.max(2, Math.min(9, availableParallelism()))} 项`,
     ),
   );
+  assert.match(result.stderr, /\[typecheck\] 失败 .*检查进程退出码 [1-9]/);
+  assert.doesNotMatch(result.stdout, /web-tests|quick-ink-tests/);
   assert.match(result.stdout, /7\/9/);
   const summary = result.stderr.split('以下检查失败')[1];
   assert.match(summary, /^ +npm run lint$/m);
@@ -87,4 +97,26 @@ test('参数拼错或并发数无效时直接失败，不静默改跑默认检�
     assert.match(result.stderr, /用法：npm run check/);
     assert.equal(result.stdout, '');
   }
+});
+
+test('通过时清理日志，详细模式可查看逐行输出', (t) => {
+  const result = check(t, {});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(join(result.cwd, 'work/agent')), []);
+  assert.doesNotMatch(result.stdout, /web-tests/);
+  const verbose = check(t, {}, '--verbose');
+  assert.equal(verbose.status, 0, verbose.stderr);
+  assert.match(verbose.stdout, /\[test:web\] web-tests/);
+});
+
+test('长输出只显示末尾，完整日志保留标准输出和错误输出', (t) => {
+  const result = check(t, {
+    'test:web': `node -e "console.log('first'); console.log('x'.repeat(10000)); console.error('last'); process.exitCode=1"`,
+  });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /first/);
+  assert.match(result.stderr, /\[test:web\] last/);
+  const [, path] = result.stderr.match(/完整日志 (.*test-web.log)/);
+  const log = readFileSync(join(result.cwd, path), 'utf8');
+  assert.match(log, /^first\nx{10000}\nlast\n$/);
 });

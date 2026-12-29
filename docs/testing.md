@@ -18,7 +18,9 @@
 | 工作台完整检查          | `npm run check:all`                 | 带覆盖率的常规检查，再依次运行浏览器、Rust 和变异测试。需先配置 [Chromium](#浏览器测试) 和 [Rust](#桌面端测试)                                |
 | QuickInk 或共享手写引擎 | `npm run test:quick-ink`            | QuickInk 的 Vitest 测试，已纳入 `npm test`、`npm run check`、`npm run check:all` 和 CI。原生打包和跨应用回归见[验证 QuickInk](#验证-quickink) |
 
-[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认按可用 CPU 核数（2 至 9 项）并行运行全部 9 项，日志每行标明来源。某一项失败后，其余检查仍会完成，最后列出所有失败项的复现命令并返回非零退出码。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
+[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认按可用 CPU 核数（2 至 9 项）并行运行全部 9 项，通过项只显示名称和耗时，覆盖率报告仍实时输出。用 `npm run check -- --verbose` 查看所有检查的实时输出，每行标明来源。
+
+某一项失败后，其余检查仍会完成。本地终端显示失败项最后 8192 字节的输出和退出码或信号，CI 显示完整失败输出。最后汇总复现命令和完整日志路径，并返回非零退出码。默认模式只在 `work/agent/` 下保留失败项日志，实时输出的项目不另存日志。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
 
 机器负载较高时，用 `npm run check -- --jobs 2` 限制同时运行的检查项数。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
 

@@ -1,13 +1,24 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import {
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmdirSync,
+  unlinkSync,
+} from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { createInterface } from 'node:readline';
-import { parseArgs } from 'node:util';
+import { parseArgs, stripVTControlCharacters } from 'node:util';
 
 function options() {
   try {
     const { values } = parseArgs({
       options: {
+        verbose: { type: 'boolean' },
         coverage: { type: 'boolean' },
         jobs: { type: 'string', short: 'j' },
       },
@@ -18,12 +29,12 @@ function options() {
     return values;
   } catch (error) {
     console.error(error.message);
-    console.error('用法：npm run check -- [--coverage] [--jobs N]');
+    console.error('用法：npm run check -- [--verbose] [--coverage] [--jobs N]');
     process.exit(1);
   }
 }
 
-const { coverage, jobs } = options();
+const { coverage, jobs, verbose } = options();
 const checks = [
   coverage ? 'coverage:web' : 'test:web',
   'test:quick-ink',
@@ -46,32 +57,68 @@ function elapsed(start) {
   return ((performance.now() - start) / 1000).toFixed(2) + 's';
 }
 
+let logDir;
+function openLog(name) {
+  if (!logDir) {
+    mkdirSync('work/agent', { recursive: true });
+    logDir = mkdtempSync('work/agent/check-');
+  }
+  const path = logDir + '/' + name.replaceAll(':', '-') + '.log';
+  return { path, fd: openSync(path, 'wx+', 0o600) };
+}
+
+function diagnostics(fd, name) {
+  const size = fstatSync(fd).size;
+  const bytes = Buffer.alloc(process.env.CI ? size : Math.min(size, 8192));
+  readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+  const lines = stripVTControlCharacters(bytes.toString())
+    .trimEnd()
+    .split(/\r?\n/);
+  if (bytes.length < size) lines[0] = '…' + lines[0].replace(/^�/, '');
+  return lines
+    .filter(Boolean)
+    .map((line) => `[${name}] ${line}`)
+    .join('\n');
+}
+
 async function run(name) {
   const start = performance.now();
+  let log;
+  let reason;
   try {
+    if (!verbose && !name.startsWith('coverage:')) log = openLog(name);
     const child = spawn(process.execPath, ['--run', name], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', log?.fd ?? 'pipe', log?.fd ?? 'pipe'],
     });
-    for (const stream of ['stdout', 'stderr']) {
-      const lines = createInterface({
-        input: child[stream],
-        crlfDelay: Infinity,
-      });
-      lines.on('line', (line) => {
-        if (line) process[stream].write(`[${name}] ${line}\n`);
-      });
+    if (!log) {
+      for (const stream of ['stdout', 'stderr']) {
+        const lines = createInterface({
+          input: child[stream],
+          crlfDelay: Infinity,
+        });
+        lines.on('line', (line) => {
+          if (line) process[stream].write(`[${name}] ${line}\n`);
+        });
+      }
     }
     const [code, signal] = await once(child, 'close');
     if (code === 0) {
+      if (log) unlinkSync(log.path);
       console.log(`[${name}] 通过 ${elapsed(start)}`);
       return;
     }
-    if (signal) console.error(`[${name}] ${signal}`);
+    reason = signal ?? `检查进程退出码 ${code}`;
+    if (log) {
+      const output = diagnostics(log.fd, name);
+      if (output) console.error(output);
+    }
   } catch (error) {
-    console.error(`[${name}] ${error.message}`);
+    reason = error.message;
+  } finally {
+    if (log) closeSync(log.fd);
   }
-  console.error(`[${name}] 失败 ${elapsed(start)}`);
-  failures.push(name);
+  console.error(`[${name}] 失败 ${elapsed(start)}（${reason}）`);
+  failures.push({ name, path: log?.path });
 }
 
 const start = performance.now();
@@ -88,6 +135,9 @@ console.log(
 );
 if (failures.length) {
   console.error('以下检查失败，可单独复现：');
-  for (const name of failures) console.error(`  npm run ${name}`);
+  for (const { name, path } of failures) {
+    console.error(`  npm run ${name}`);
+    if (path) console.error(`    完整日志 ${path}`);
+  }
   process.exitCode = 1;
-}
+} else if (logDir) rmdirSync(logDir);
