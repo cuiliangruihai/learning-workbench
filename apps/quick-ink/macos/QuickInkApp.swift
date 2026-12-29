@@ -105,9 +105,9 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private var lastShownAt: Date = .distantPast
   private var pendingMoveSync: DispatchWorkItem?
 
-  private var currentHotkeyLabel = "⌥ Space"
-  private var currentHotkeyCode: UInt32 = 49
-  private var currentHotkeyMods: UInt32 = UInt32(optionKey)
+  private var currentHotkeyLabel = "⌃⌥ D"
+  private var currentHotkeyCode: UInt32 = 2
+  private var currentHotkeyMods: UInt32 = UInt32(optionKey | controlKey)
   private var tabletAutoLock = true
   private var tabletRotation = 0
   private var tabletAspectLock = true

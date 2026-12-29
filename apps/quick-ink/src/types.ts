@@ -27,7 +27,7 @@ export interface HotkeySpec {
   keyCode: number;
   /** Modifier flags: shift=512, cmd=256, option=2048, control=4096 (Carbon masks). */
   modifiers: number;
-  /** Human-readable display label (e.g. "⌥ Space"). */
+  /** Human-readable display label (e.g. "⌃⌥ D"). */
   label: string;
 }
 

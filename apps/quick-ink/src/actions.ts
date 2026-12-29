@@ -165,8 +165,8 @@ export const DEFAULT_SLOTS_BY_COUNT: Readonly<
 
 // Carbon modifier constants: cmdKey=256, shiftKey=512, optionKey=2048, controlKey=4096
 export const HOTKEY_PRESETS: readonly HotkeySpec[] = [
-  { keyCode: 49, modifiers: 2048, label: '⌥ Space' },
   { keyCode: 2, modifiers: 2048 | 4096, label: '⌃⌥ D' },
+  { keyCode: 49, modifiers: 2048, label: '⌥ Space' },
   { keyCode: 2, modifiers: 256 | 512, label: '⌘⇧ D' },
   { keyCode: 34, modifiers: 2048, label: '⌥ I' },
   { keyCode: 49, modifiers: 4096 | 512, label: '⌃⇧ Space' },
