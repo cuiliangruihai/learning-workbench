@@ -123,10 +123,11 @@ button.ce-rail-title {
   background: none;
   box-shadow: none;
   color: var(--ce-text-strong);
-  font: 500 clamp(18px, var(--ce-body-size), 24px) / 1.4 var(--inline-title-font);
+  font: 500 clamp(18px, var(--ce-body-size), 24px) / 1.35 var(--inline-title-font);
   text-align: start;
+  text-wrap: balance;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   cursor: pointer;
 }
 
@@ -387,6 +388,7 @@ button.ce-tree-toggle:focus-visible {
   font-weight: var(--inline-title-weight);
   line-height: var(--inline-title-line-height);
   color: var(--inline-title-color);
+  text-wrap: balance;
   cursor: pointer;
 }
 
@@ -400,7 +402,20 @@ button.ce-tree-toggle:focus-visible {
   width: 100%;
   max-width: var(--file-line-width);
   margin-inline: auto;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+/* Keep continuous prose within a comfortable ~38-40 CJK-character reading measure
+   while allowing wide tables, multi-column layouts, codeblocks, callouts, and wrapped figures to expand. */
+.mw-reading-body:not(
+    :has(
+      .mw-wrap-figure,
+      .image-embed[alt$="%"]:is([alt^="right|"], [alt^="left|"], [alt*="|right|"], [alt*="|left|"])
+    )
+  )
+  > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, .mw-block-comment) {
+  max-inline-size: min(100%, 40em);
+  max-inline-size: min(100%, 38ic);
 }
 
 .mw-reading-body::after {
@@ -411,19 +426,21 @@ button.ce-tree-toggle:focus-visible {
 
 .mw-reading-body p {
   margin-block: 0 var(--p-spacing);
+  text-wrap: pretty;
 }
 
 .mw-reading-body h1 {
-  margin-block: 1.6em 0.8em;
+  margin-block: 1.6em 0.5em;
   font-family: var(--h1-font);
   font-size: var(--h1-size);
   font-weight: var(--h1-weight);
   line-height: var(--h1-line-height);
   color: var(--h1-color);
+  text-wrap: balance;
 }
 
 .mw-reading-body h2 {
-  margin-block: 1.6em 0.65em;
+  margin-block: 1.75em 0.45em;
   padding-bottom: 0.3rem;
   border-bottom: 0.5px solid var(--background-modifier-border);
   font-family: var(--h2-font);
@@ -432,25 +449,28 @@ button.ce-tree-toggle:focus-visible {
   line-height: var(--h2-line-height);
   letter-spacing: normal;
   color: var(--h2-color);
+  text-wrap: balance;
 }
 
 .mw-reading-body h3 {
-  margin-block: 1.3em 0.45em;
+  margin-block: 1.4em 0.35em;
   font-family: var(--h3-font);
   font-size: var(--h3-size);
   font-weight: var(--h3-weight);
   line-height: var(--h3-line-height);
   letter-spacing: normal;
   color: var(--h3-color);
+  text-wrap: balance;
 }
 
 .mw-reading-body h4,
 .mw-reading-body h5,
 .mw-reading-body h6 {
-  margin-block: 1.05em 0.35em;
+  margin-block: 1.15em 0.3em;
   line-height: var(--h4-line-height);
   letter-spacing: normal;
   color: var(--h4-color);
+  text-wrap: balance;
 }
 
 .mw-reading-body h4 {
@@ -528,6 +548,7 @@ button.ce-tree-toggle:focus-visible {
   text-underline-offset: 0.2em;
   text-decoration-thickness: 0.5px;
   text-decoration-color: var(--text-faint);
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -1844,9 +1865,10 @@ button.mw-codeblock-copy.is-copied {
   border-radius: 999px;
   border: 0.5px solid var(--background-modifier-border);
   background: var(--background-secondary);
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-family: var(--font-interface-theme);
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 1.4;
   cursor: pointer;
 }
 

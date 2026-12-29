@@ -214,15 +214,15 @@ open work/quick-ink/QuickInk.app
 
 ## 开发与检查
 
-| 任务                               | 在根目录运行                                                                                                          |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| 启动热更新服务                     | `npm run dev`，默认使用 `5188`，与 `npm start` 二选一                                                                 |
-| 启动局域网 / iPad 可访问服务       | `npm run start:lan`，先阅读[局域网访问](#局域网访问)                                                                  |
-| 检查前端类型并构建到 `web/dist/`   | `npm run build`                                                                                                       |
-| 预览 QuickInk 前端                 | `npm run dev:quick-ink`，打开 <http://127.0.0.1:5192/>。原生功能见 [QuickInk 验证步骤](docs/testing.md#验证-quickink) |
-| 运行提交前的常规检查               | `npm run check`                                                                                                       |
-| 预览本次改动需要哪些测试           | `npm run test:changed -- --dry-run`                                                                                   |
-| 排查失败、查看覆盖率或运行完整检查 | 参见[测试指南](docs/testing.md)                                                                                       |
+| 任务                             | 在根目录运行                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| 启动热更新服务                   | `npm run dev`，默认使用 `5188`，与 `npm start` 二选一                                                                 |
+| 启动局域网 / iPad 可访问服务     | `npm run start:lan`，先阅读[局域网访问](#局域网访问)                                                                  |
+| 检查前端类型并构建到 `web/dist/` | `npm run build`                                                                                                       |
+| 预览 QuickInk 前端               | `npm run dev:quick-ink`，打开 <http://127.0.0.1:5192/>。原生功能见 [QuickInk 验证步骤](docs/testing.md#验证-quickink) |
+| 运行提交前的常规检查             | `npm run check`，失败时按[检查日志与排错](docs/testing.md#检查日志与排错)单独复现                                     |
+| 预览本次改动需要哪些测试         | `npm run test:changed -- --dry-run`                                                                                   |
+| 查看覆盖率或运行完整检查         | 参见[测试指南](docs/testing.md)                                                                                       |
 
 [web/](web/) 是 Web 和 Tauri 共用的 React、TypeScript 前端。Vite 与生产服务共用 [server/](server/) 的 API 处理器。[QuickInk](apps/quick-ink/) 有独立的前端和 macOS 应用壳，与工作台共用 [ink-kit](packages/ink-kit/) 的笔迹引擎、圆环菜单和原生手写模块。根目录的 `package-lock.json` 锁定整个 npm 工作区。
 

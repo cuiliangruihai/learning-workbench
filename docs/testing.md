@@ -2,7 +2,7 @@
 
 从[仓库根目录](../README.md#启动)运行命令。首次使用或依赖变化后先执行 `npm ci`。脚本定义见 [package.json](../package.json)，持续集成配置见 [ci.yml](../.github/workflows/ci.yml)。
 
-[按变更选测](#按变更选择测试) · [统一练习与路线图](#验证统一练习) · [英语](#验证英语练习) · [QuickInk](#验证-quickink) · [数位板](#数位板真机前自验) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
+[检查日志与排错](#检查日志与排错) · [按变更选测](#按变更选择测试) · [统一练习与路线图](#验证统一练习) · [英语](#验证英语练习) · [QuickInk](#验证-quickink) · [数位板](#数位板真机前自验) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
 
 ## 选择检查范围
 
@@ -18,13 +18,23 @@
 | 工作台完整检查          | `npm run check:all`                 | 带覆盖率的常规检查，再依次运行浏览器、Rust 和变异测试。需先配置 [Chromium](#浏览器测试) 和 [Rust](#桌面端测试)                                |
 | QuickInk 或共享手写引擎 | `npm run test:quick-ink`            | QuickInk 的 Vitest 测试，已纳入 `npm test`、`npm run check`、`npm run check:all` 和 CI。原生打包和跨应用回归见[验证 QuickInk](#验证-quickink) |
 
-[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认按可用 CPU 核数（2 至 9 项）并行运行全部 9 项，通过项只显示名称和耗时，覆盖率报告仍实时输出。用 `npm run check -- --verbose` 查看所有检查的实时输出，每行标明来源。
+[提交钩子](../.husky/pre-commit)先运行 lint-staged，通过后再运行 `npm run check`。如果提交在 lint-staged 阶段中断，直接查看终端中对应文件的报错。
 
-某一项失败后，其余检查仍会完成。本地终端显示失败项最后 8192 字节的输出和退出码或信号，CI 显示完整失败输出。最后汇总复现命令和完整日志路径，并返回非零退出码。默认模式只在 `work/agent/` 下保留失败项日志，实时输出的项目不另存日志。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
-
-机器负载较高时，用 `npm run check -- --jobs 2` 限制同时运行的检查项数。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
+[检查脚本](../scripts/check-all.mjs)默认按可用 CPU 核数并行运行全部 9 项检查，同时运行 2 至 9 项。机器负载较高时，用 `npm run check -- --jobs 2` 限制并发。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
 
 三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、Prettier、macOS 离线回放、手写样例和 QuickInk 原生程序也按内容缓存。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
+
+### 检查日志与排错
+
+`npm run check` 默认只显示通过项的名称和耗时。某项失败后，其余检查会继续运行，最后汇总所有失败项并返回非零退出码。
+
+1. **先看末尾汇总。** 找到失败项对应的复现命令。例如，看到 `[test:web] 失败`，就运行 `npm run test:web` 单独复现。
+2. **找不到最早的报错时，打开汇总里的「完整日志」。** 本地终端最多显示每个失败项最后 8192 字节的输出，以及检查进程退出码或信号。完整日志合并了标准输出和错误输出，保存在 `work/agent/check-*/` 下。通过项的日志会自动删除。CI 会显示完整的失败输出。
+3. **需要观察检查进度时，运行 `npm run check -- --verbose`。** 每行开头标明检查项。若多项输出交错，可追加 `--jobs 1`。详细模式和 `--coverage` 中的两项覆盖率检查会实时输出，不另存日志。
+
+如果只有 `format:check` 失败，可用 `npx prettier --write README.md` 直接修复指定文件，将示例路径换成报错文件。需要批量格式化时运行 `npm run format`。
+
+使用[任务快照与自验报告](#任务快照与自验报告)时，报告中的 `log` 指向 `work/agent/run-*/` 下的命令输出。若该命令是 `npm run check`，可从文件末尾的汇总找到各失败项的完整日志。
 
 ### 按变更选择测试
 
