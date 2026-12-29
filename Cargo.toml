@@ -36,7 +36,7 @@ tauri-build = { version = "2.8", features = [] }
 debug = "line-tables-only"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-opt-level = 3
+opt-level = "s"
 strip = true

@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { inflateRawSync } from 'node:zlib';
 import { buildQuickInk } from './build-quick-ink.mjs';
 import { sandbox } from './fixtures/sandbox.mjs';
 
@@ -25,13 +26,23 @@ function fixture(t) {
   write(shared + '/handwriting-ocr-core.swift', 'ocr');
   write(shared + '/tablet-mapper-core.swift', 'tablet');
 
-  const state = { builds: 0, swift: '6', sdk: '25', html: 'first', fail: '' };
+  const state = {
+    builds: 0,
+    swift: '6',
+    sdk: '25',
+    html: 'first',
+    fail: '',
+    assets: {},
+  };
   function run(command, args) {
     const target = args.at(-1);
     if (command === 'npm') {
       assert.equal(args.at(-2), '--outDir');
-      mkdirSync(target, { recursive: true });
+      mkdirSync(join(target, 'assets'), { recursive: true });
       writeFileSync(join(target, 'index.html'), state.html);
+      for (const [file, data] of Object.entries(state.assets)) {
+        writeFileSync(join(target, 'assets', file), data);
+      }
     } else if (command === 'xcrun') return state.sdk;
     else if (command === 'swiftc') {
       if (args[0] === '--version') return state.swift;
@@ -59,6 +70,33 @@ function fixture(t) {
   }
   return { cwd, state, build, write };
 }
+
+test('QuickInk 只保留更小的脚本和样式压缩包，解压后逐字节一致', (t) => {
+  const { cwd, build, state } = fixture(t);
+  state.assets = {
+    'main.js': 'console.log("画板");'.repeat(100),
+    'style.css': '.ink { color: red; }'.repeat(100),
+    'tiny.js': '0',
+    'icon.png': 'png',
+  };
+  build();
+  const assets = join(
+    cwd,
+    'work/quick-ink/QuickInk.app/Contents/Resources/web/assets',
+  );
+  assert.deepEqual(readdirSync(assets).sort(), [
+    'icon.png',
+    'main.js.deflate',
+    'style.css.deflate',
+    'tiny.js',
+  ]);
+  for (const file of ['main.js', 'style.css']) {
+    const compressed = readFileSync(join(assets, file + '.deflate'));
+    const source = Buffer.from(state.assets[file]);
+    assert.ok(compressed.length < source.length);
+    assert.deepEqual(inflateRawSync(compressed), source);
+  }
+});
 
 test('QuickInk 只改前端和 plist 时复用原生程序，每次独立签名', (t) => {
   const { build, state, write } = fixture(t);

@@ -18,6 +18,15 @@ final class LocalBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     self.rootDir = rootDir.standardizedFileURL
   }
 
+  private func readAsset(_ target: URL) throws -> Data {
+    let compressed = target.appendingPathExtension("deflate")
+    if FileManager.default.fileExists(atPath: compressed.path) {
+      let data = try NSData(contentsOf: compressed, options: [])
+      return try data.decompressed(using: .zlib) as Data
+    }
+    return try Data(contentsOf: target)
+  }
+
   func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
     guard let url = urlSchemeTask.request.url else {
       urlSchemeTask.didFailWithError(URLError(.badURL))
@@ -29,10 +38,8 @@ final class LocalBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     }
     let cleanRel = relPath.hasPrefix("/") ? String(relPath.dropFirst()) : relPath
     let target = rootDir.appendingPathComponent(cleanRel).standardizedFileURL
-    let isUnderRoot =
-      target.path == rootDir.path || target.path.hasPrefix(rootDir.path + "/")
-    guard isUnderRoot,
-      let data = try? Data(contentsOf: target)
+    guard target.path.hasPrefix(rootDir.path + "/"),
+      let data = try? readAsset(target)
     else {
       guard
         let notFound = HTTPURLResponse(

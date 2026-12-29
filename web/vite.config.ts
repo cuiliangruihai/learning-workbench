@@ -8,6 +8,15 @@ export default defineConfig({
   plugins: [
     react(),
     {
+      name: "katex-woff2-only",
+      enforce: "pre",
+      transform(css, id) {
+        if (!id.endsWith("/katex/dist/katex.min.css")) return;
+        // All supported browsers use WOFF2. Drop fallbacks before Vite emits font assets.
+        return css.replace(/(format\("woff2"\)),[^;}]+/g, "$1");
+      },
+    },
+    {
       name: "learning-workbench-api",
       async configureServer(server) {
         const handle = await createHandler({

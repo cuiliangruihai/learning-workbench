@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { deflateRawSync } from 'node:zlib';
 
 const macos = 'apps/quick-ink/macos';
 const frameworks = [
@@ -15,6 +16,22 @@ const frameworks = [
   'Vision',
   'WebKit',
 ];
+
+function compressWebAssets(web) {
+  for (const entry of fs.readdirSync(web, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile() || !/\.(?:m?js|css)$/.test(entry.name)) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const source = fs.readFileSync(file);
+    // Foundation's .zlib decoder expects raw DEFLATE, without a zlib header.
+    const compressed = deflateRawSync(source, { level: 9 });
+    if (compressed.length >= source.length) continue;
+    fs.writeFileSync(file + '.deflate', compressed, { flag: 'wx' });
+    fs.unlinkSync(file);
+  }
+}
 
 function buildNative(root, binary, run) {
   const sources = [
@@ -28,7 +45,12 @@ function buildNative(root, binary, run) {
   ];
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
   const args = [
-    '-O',
+    '-Osize',
+    '-whole-module-optimization',
+    '-Xlinker',
+    '-dead_strip',
+    '-Xlinker',
+    '-x',
     '-target',
     arch + '-apple-macos13.0',
     ...sources,
@@ -110,6 +132,7 @@ export function buildQuickInk(root, run = execFileSync) {
       options,
     );
     fs.accessSync(path.join(web, 'index.html'));
+    compressWebAssets(web);
 
     console.log('2/3 检查 Swift 构建输入…');
     buildNative(root, path.join(bin, 'QuickInk'), run);
