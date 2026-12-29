@@ -86,7 +86,7 @@ test('图解只随本题核对区出现，可以原地改动，切题后不泄�
   expect(await current()).toEqual([]);
   await page.getByRole('button', { name: /阻塞态 → 运行态/ }).click();
   await expect(diagram.getByText(/进程 P 请求读盘/)).toBeVisible();
-  expect(await current()).toEqual([examples.process.target.questionId]);
+  await expect.poll(current).toEqual([examples.process.target.questionId]);
   await diagram.getByRole('button', { name: '读盘完成' }).click();
   await expect(diagram.getByText(/P 进入就绪队列/)).toBeVisible();
   await diagram.scrollIntoViewIfNeeded();

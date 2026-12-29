@@ -410,9 +410,15 @@ describe("practice adapters and sketch canvas", () => {
     render(<SketchCanvas source="mock" questionId="sketch-test-1" onChange={onChange} />);
     const stage = screen.getByTestId("ink-canvas-stage");
     const canvas = stage.querySelectorAll("canvas")[3] ?? stage.querySelector("canvas")!;
-    fireEvent.pointerDown(canvas, { pointerId: 1, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 30, clientY: 40, pressure: 0.5 });
-    fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 30, clientY: 40 });
+    fireEvent.pointerDown(canvas, { pointerId: 1, pointerType: "pen", clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(canvas, {
+      pointerId: 1,
+      pointerType: "pen",
+      clientX: 30,
+      clientY: 40,
+      pressure: 0.5,
+    });
+    fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: "pen", clientX: 30, clientY: 40 });
     await waitFor(() => expect(onChange).toHaveBeenCalledWith("data:image/png;base64,SNAP"));
 
     expect(document.querySelector(".pw-ink-hud-dock")).toBeNull();

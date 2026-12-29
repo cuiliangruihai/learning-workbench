@@ -559,9 +559,18 @@ export function createRoadmapStore({ vaultDir, mockRoadmapsPath }) {
     }
     const filePath = vaultFilePath(patch.roadmapId);
     if (!fs.existsSync(filePath)) fail(404, '未找到对应路线图。');
-    const existing = parseStoredRoadmap(
-      JSON.parse(fs.readFileSync(filePath, 'utf8')),
-    );
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (error) {
+      console.error(
+        '[roadmaps] failed to parse vault roadmap:',
+        filePath,
+        error,
+      );
+      fail(422, '路线图文件已损坏，无法更新关口。');
+    }
+    const existing = parseStoredRoadmap(raw);
     const roadmap = applyMilestonePatch(existing, patch);
     writeJsonAtomic(filePath, roadmap);
     return { roadmap, roadmaps: list('vault') };

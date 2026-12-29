@@ -6,7 +6,6 @@ import { createIllustrations } from './illustrations.mjs';
 import { PracticeInkStore } from './ink-store.mjs';
 import { MOCK_QUESTIONS, createInitialMockState } from './mock-data.mjs';
 import { loadVaultQuestions } from './parser.mjs';
-import { createRoadmapStore } from './roadmaps.mjs';
 import { PracticeStore, buildSubjectSummaries } from './store.mjs';
 import { appendCustomQuestion } from './vault-files.mjs';
 
@@ -32,6 +31,15 @@ function openVault(vaultDir, watchVault) {
       watcher = fs.watch(checkDir, { recursive: true }, () => {
         current = undefined;
       });
+      watcher.on('error', () => {
+        current = undefined;
+        try {
+          watcher?.close();
+        } catch {
+          // Watcher may already be closed after filesystem errors.
+        }
+        watcher = undefined;
+      });
       watcher.unref?.();
     } catch {
       // Manual refresh still works on filesystems without recursive watching.
@@ -45,7 +53,12 @@ function openVault(vaultDir, watchVault) {
       return current;
     },
     close() {
-      watcher?.close();
+      try {
+        watcher?.close();
+      } catch {
+        // Ignore close errors if the watcher already terminated.
+      }
+      watcher = undefined;
     },
   };
 }
@@ -152,7 +165,8 @@ function createBank(source, store, ink, readCatalog) {
 }
 
 export function createPracticeLibrary(vaultDir, options) {
-  const vaultStore = new PracticeStore(vaultDir, options.statePath);
+  const vaultStatePath =
+    options.statePath || path.join(vaultDir, '.myworld', 'practice-state.json');
   const mockStore = new PracticeStore(
     vaultDir,
     options.mockStatePath || defaultMockStatePath,
@@ -160,44 +174,72 @@ export function createPracticeLibrary(vaultDir, options) {
   );
   const mockDir = path.dirname(mockStore.statePath);
   const separateInk =
-    mockDir === path.dirname(vaultStore.statePath) ||
+    mockDir === path.dirname(vaultStatePath) ||
     path.basename(mockStore.statePath).includes('mock');
-  const vaultInk = new PracticeInkStore(vaultStore.statePath, {
-    inkDir: options.vaultInkDir,
-  });
   const mockInk = new PracticeInkStore(mockStore.statePath, {
     inkDir:
       options.mockInkDir ||
       (separateInk ? path.join(mockDir, 'practice-mock-ink') : undefined),
   });
-  const roadmaps = createRoadmapStore({
-    vaultDir,
-    mockRoadmapsPath:
-      options.mockRoadmapsPath ||
-      path.join(mockDir, 'practice-mock-roadmaps.json'),
-  });
-  const files = openVault(vaultDir, options.watchVault ?? true);
+  const mockRoadmapsPath =
+    options.mockRoadmapsPath ||
+    path.join(mockDir, 'practice-mock-roadmaps.json');
+
+  let roadmapsStore = null;
+  let roadmapsPromise = null;
+  async function getRoadmaps() {
+    if (roadmapsStore) return roadmapsStore;
+    roadmapsPromise ??= import('./roadmaps.mjs').then(
+      ({ createRoadmapStore }) => {
+        roadmapsStore = createRoadmapStore({ vaultDir, mockRoadmapsPath });
+        return roadmapsStore;
+      },
+    );
+    return roadmapsPromise;
+  }
+
+  let vaultStore = null;
+  let files = null;
+  let vaultBank = null;
+  function getVault() {
+    if (!vaultBank) {
+      vaultStore = new PracticeStore(vaultDir, options.statePath);
+      const vaultInk = new PracticeInkStore(vaultStore.statePath, {
+        inkDir: options.vaultInkDir,
+      });
+      files = openVault(vaultDir, options.watchVault ?? true);
+      vaultBank = createBank('vault', vaultStore, vaultInk, files.read);
+    }
+    return vaultBank;
+  }
+
   const mockCatalog = catalog(MOCK_QUESTIONS);
-  const vault = createBank('vault', vaultStore, vaultInk, files.read);
   const mock = createBank('mock', mockStore, mockInk, () => mockCatalog);
-  const forSource = (source) => (source === 'mock' ? mock : vault);
+  const forSource = (source) => (source === 'mock' ? mock : getVault());
   const illustrations = createIllustrations((source) =>
     forSource(source).readForIllustrations(),
   );
 
   return {
     forSource,
-    roadmaps,
+    getRoadmaps,
     illustrations,
-    close: files.close,
+    close() {
+      files?.close();
+    },
     resetMock() {
       illustrations.clear('mock');
       mockInk.resetAll();
-      roadmaps.resetMock();
+      if (roadmapsStore) {
+        roadmapsStore.resetMock();
+      } else if (fs.existsSync(mockRoadmapsPath)) {
+        fs.unlinkSync(mockRoadmapsPath);
+      }
       mockStore.resetState();
       return mock;
     },
     createQuestion(input) {
+      const vault = getVault();
       const sourcePath = appendCustomQuestion(vaultDir, input);
       const { questions } = files.read(true);
       if (input.addToFsrs) {

@@ -2,6 +2,7 @@
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "mutate": [
     "server/connections.mjs",
+    "server/http-json.mjs",
     "server/media-type.mjs",
     "server/projects.mjs"
   ],
@@ -18,7 +19,7 @@
   "tempDirName": "work/stryker-tmp",
   "testRunner": "command",
   "commandRunner": {
-    "command": "node --test --test-force-exit --experimental-test-isolation=none server/projects.test.mjs && node --test --test-force-exit --experimental-test-isolation=none server/workbench.test.mjs && node --test --test-force-exit \"server/!(projects|workbench).test.mjs\""
+    "command": "(test ! -f server/http-json.test.mjs || node --test --test-force-exit --experimental-test-isolation=none server/http-json.test.mjs) && node --test --test-force-exit --experimental-test-isolation=none server/projects.test.mjs && node --test --test-force-exit --experimental-test-isolation=none server/workbench.test.mjs && node --test --test-force-exit \"server/!(projects|workbench|http-json).test.mjs\""
   },
   "coverageAnalysis": "off",
   "concurrency": 3,

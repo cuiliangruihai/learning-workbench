@@ -72,13 +72,32 @@ export function serveVaultAsset(res, vaultDir, rel) {
     res.end();
     return;
   }
-  res.writeHead(200, {
-    'content-type': mime,
-    'content-length': size,
-    etag,
-    'cache-control': cacheControl,
+  const stream = fs.createReadStream(filePath);
+  stream.once('open', () => {
+    if (res.writableEnded || res.destroyed) {
+      stream.destroy();
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': mime,
+      'content-length': size,
+      etag,
+      'cache-control': cacheControl,
+    });
+    stream.pipe(res);
   });
-  fs.createReadStream(filePath).pipe(res);
+  stream.on('error', (error) => {
+    if (!res.headersSent) {
+      const status = error?.code === 'ENOENT' ? 404 : 500;
+      res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(status === 404 ? 'Asset not found' : 'Failed to read asset');
+      return;
+    }
+    res.destroy();
+  });
+  res.once('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
 }
 
 export function readKnowledgeDoc(vaultDir, titleQuery) {

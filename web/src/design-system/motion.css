@@ -296,7 +296,7 @@
   left: 0;
   pointer-events: none;
   z-index: 0;
-  will-change: transform, width, height;
+  will-change: transform;
 }
 
 .wb-sliding-pill.is-animated {

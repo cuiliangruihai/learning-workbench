@@ -1,7 +1,15 @@
 import { afterEach, vi } from "vitest";
 
 const hasDom = typeof window !== "undefined";
-if (hasDom) await import("@testing-library/jest-dom/vitest");
+if (hasDom) {
+  await import("@testing-library/jest-dom/vitest");
+  const { configure } = await import("@testing-library/react");
+  const isCi = Boolean(
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CI,
+  );
+  // Give lazy panel imports under parallel V8 coverage runs headroom beyond the 1s default.
+  configure({ asyncUtilTimeout: isCi ? 5000 : 3000 });
+}
 
 afterEach(() => {
   vi.useRealTimers();

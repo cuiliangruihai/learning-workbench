@@ -255,7 +255,6 @@
   height: 6px;
   border-radius: 999px;
   background: var(--eng-accent);
-  animation: wb-pulse-beacon 2.4s var(--wb-ease-in-out) infinite;
 }
 
 .eng-cell-count {
@@ -364,9 +363,11 @@
 }
 
 .eng-session-rail-fill {
+  width: 100%;
   height: 100%;
   background: var(--eng-accent);
-  transition: width var(--wb-dur-move) var(--wb-spring-fluid);
+  transform-origin: left center;
+  transition: transform var(--wb-dur-move) var(--wb-spring-fluid);
 }
 
 .eng-btn {
@@ -1111,141 +1112,6 @@
   font-family: var(--font-interface-theme);
   border-color: var(--eng-bad-border);
   color: var(--eng-bad);
-}
-
-/* --------------------------------------------------------------------------
-   Pen Secondary-Barrel Radial Ring (4 Cardinal Sectors)
-   -------------------------------------------------------------------------- */
-
-@keyframes engRadialPop {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.76);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-}
-
-.eng-radial-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-}
-
-.eng-radial-backdrop.is-holding {
-  pointer-events: none;
-}
-
-.eng-radial-ring {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--eng-surface) 84%, transparent);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid color-mix(in srgb, var(--eng-ink) 12%, transparent);
-  box-shadow:
-    0 14px 36px rgba(0, 0, 0, 0.2),
-    0 2px 8px rgba(0, 0, 0, 0.08),
-    inset 0 1px 0 color-mix(in srgb, #ffffff 35%, transparent);
-  animation: engRadialPop var(--wb-dur-open) var(--wb-spring-bouncy) both;
-  user-select: none;
-}
-
-.eng-radial-svg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.eng-radial-wedge {
-  opacity: 0;
-  transition:
-    transform var(--wb-dur-snap) var(--wb-spring-snappy),
-    opacity var(--wb-dur-fast) var(--wb-ease-out-expo);
-}
-
-.eng-radial-wedge.is-visible {
-  opacity: 1;
-}
-
-.eng-radial-wedge path {
-  fill: color-mix(in srgb, var(--eng-accent) 18%, var(--eng-ink) 6%);
-}
-
-.eng-radial-slot {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  min-width: 44px;
-  height: 36px;
-  border-radius: 10px;
-  border: none;
-  background: transparent;
-  color: var(--eng-ink);
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  cursor: pointer;
-  padding: 0 4px;
-  transition:
-    transform var(--wb-dur-snap) var(--wb-spring-bouncy),
-    color var(--wb-dur-fast) var(--wb-ease-out-expo);
-}
-
-.eng-radial-slot.is-accent:not(:disabled) {
-  color: var(--eng-accent);
-}
-
-.eng-radial-slot.is-hovered:not(:disabled) {
-  transform: translate(-50%, -50%) scale(1.12);
-  color: var(--eng-accent);
-}
-
-.eng-radial-slot:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-}
-
-.eng-radial-slot-label {
-  font-size: 10.5px;
-  font-weight: 550;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.eng-radial-hub {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--eng-ink) 10%, transparent);
-  background: color-mix(in srgb, var(--eng-bg) 84%, transparent);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
-  color: var(--eng-ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 4px;
-  cursor: pointer;
-}
-
-.eng-radial-hub-label {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-}
-
-.eng-radial-hub-close {
-  color: var(--eng-muted);
-  opacity: 0.7;
 }
 
 /* --------------------------------------------------------------------------

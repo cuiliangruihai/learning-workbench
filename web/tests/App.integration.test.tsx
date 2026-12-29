@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "@/App";
+import { loadPanel } from "@/loadPanel";
 import { MemoryBackendAdapter } from "@/contracts/ipc";
 import type { Project, ProjectId } from "@/home/projects";
 
@@ -647,5 +648,57 @@ describe("学习工作台", () => {
       expect(screen.getByText("FSRS 复习")).toBeInTheDocument();
     });
     expect(screen.getByText(/二重积分何时把积分区域一分为二/)).toBeInTheDocument();
+  });
+
+  it("opens notes via Quick Open modal keyboard navigation without disrupting shell state", async () => {
+    const backend = new MemoryBackendAdapter({
+      "knowledge/积分理解.md": SAMPLE_NOTE_A,
+      "knowledge/空间直线在平面上的正交投影.md": SAMPLE_NOTE_B,
+    });
+
+    render(<App backend={backend} initialNotePath="knowledge/积分理解.md" />);
+    await expectLiveEditor();
+
+    fireEvent.keyDown(window, { key: "p", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "快速切换笔记" });
+    const input = dialog.querySelector("input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "正交投影" } });
+
+    await waitFor(() => {
+      expect(dialog).toHaveTextContent("空间直线在平面上的正交投影");
+    });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "快速切换笔记" })).not.toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /空间直线在平面上的正交投影/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+  });
+
+  it("preloads lazy panels cleanly and recovers from a failed preload", async () => {
+    let attempts = 0;
+    const Demo = ({ label }: { label: string }) => <div data-testid="preloaded-panel">{label}</div>;
+    const Panel = loadPanel(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("network hiccup");
+      return Demo;
+    });
+
+    // First preload fails silently and clears pending state so retry succeeds
+    await Panel.preload();
+    expect(attempts).toBe(1);
+
+    // Second preload caches the resolved component
+    await Panel.preload();
+    expect(attempts).toBe(2);
+
+    // Subsequent mount renders immediately with no loading flash and no duplicate import
+    render(<Panel label="ready" />);
+    expect(screen.getByTestId("preloaded-panel")).toHaveTextContent("ready");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 });

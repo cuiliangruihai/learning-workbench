@@ -114,6 +114,7 @@ async function plan(files) {
         'scripts/fixtures/sandbox.mjs',
         'scripts/illustration-examples.mjs',
         'scripts/merge-patches.mjs',
+        'scripts/start-workbench.mjs',
         'scripts/sync-cloud.mjs',
         'scripts/test-changed.mjs',
         'scripts/test-report.mjs',

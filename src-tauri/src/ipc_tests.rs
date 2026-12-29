@@ -1,6 +1,6 @@
 use super::{with_commands, AppState};
 use serde_json::{json, Value};
-use std::fs;
+use std::{cell::RefCell, collections::BTreeSet, fs};
 use tauri::{
     ipc::{CallbackFn, InvokeBody},
     test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
@@ -34,7 +34,9 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
         serde_json::from_str(include_str!("../../web/tests/desktop-commands.json")).unwrap();
     assert_eq!(requests["open_vault"]["vaultPath"], "$TEMP_VAULT");
     requests["open_vault"]["vaultPath"] = json!(vault);
+    let exercised = RefCell::new(BTreeSet::new());
     let send = |cmd: &str, args: Value| {
+        exercised.borrow_mut().insert(cmd.to_string());
         get_ipc_response(
             &view,
             InvokeRequest {
@@ -124,6 +126,17 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
     assert_eq!(
         fs::read_to_string(vault.join("knowledge/final.md")).unwrap(),
         saved["content"]
+    );
+    let expected_commands: BTreeSet<String> = requests
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(
+        *exercised.borrow(),
+        expected_commands,
+        "every command in desktop-commands.json must be exercised by ipc_tests"
     );
     let active = app.state::<AppState>().inner.lock().unwrap().take();
     drop(active);

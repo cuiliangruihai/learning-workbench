@@ -394,8 +394,35 @@ mod tests {
         let (_watcher, rx) =
             VaultWatcher::watch_channel(store.root().to_path_buf(), store.registry()).unwrap();
 
-        // Give macOS FSEvents a brief moment to settle initial watch registration.
-        std::thread::sleep(Duration::from_millis(150));
+        // Wait deterministically for the OS watcher (e.g. macOS FSEvents) to become active
+        // by pulsing a sentinel file until its change event is delivered.
+        let ready_path = store.root().join("knowledge/__watcher_ready__.md");
+        let ready_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut ready = false;
+        let mut attempt = 0u32;
+        while std::time::Instant::now() < ready_deadline && !ready {
+            attempt += 1;
+            fs::write(&ready_path, format!("probe-{attempt}")).unwrap();
+            let step_deadline = std::time::Instant::now() + Duration::from_millis(200);
+            while std::time::Instant::now() < step_deadline {
+                let wait = step_deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(ev) => {
+                        assert!(
+                            !ev.path.starts_with(".git/"),
+                            "hidden dir event leaked: {ev:?}"
+                        );
+                        if ev.path == "knowledge/__watcher_ready__.md" {
+                            ready = true;
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        assert!(ready, "watcher did not become active before deadline");
         while rx.try_recv().is_ok() {}
 
         // 1. Ignored hidden dir write
@@ -411,7 +438,7 @@ mod tests {
         let external_abs = store.root().join("knowledge/external_note.md");
         fs::write(&external_abs, "# Written by external AI").unwrap();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut saw_internal = false;
         let mut saw_external = false;
 

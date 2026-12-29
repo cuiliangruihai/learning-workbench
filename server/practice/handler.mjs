@@ -1,8 +1,15 @@
 import { readJsonBody, sendJson } from '../http-json.mjs';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createPracticeLibrary } from './library.mjs';
-import { createOtdController } from './otd.mjs';
 import { readKnowledgeDoc, serveVaultAsset } from './vault-files.mjs';
+
+const OTD_BASELINE_FILE = path.resolve(
+  fileURLToPath(new URL('../../', import.meta.url)),
+  'work/otd-baseline.json',
+);
 
 export const DEFAULT_VAULT_DIR =
   '/Users/reha/Library/CloudStorage/GoogleDrive-c997726019@gmail.com/我的云端硬盘/my_world';
@@ -129,10 +136,23 @@ export function createPracticeService(options = {}) {
     process.env.VAULT_DIR ||
     DEFAULT_VAULT_DIR;
   const host = options.host || '127.0.0.1';
-  const otd =
-    options.otd || createOtdController({ enabled: Boolean(options.enableOtd) });
+  const enableOtd = Boolean(options.enableOtd);
+  let otdInstance = options.otd || null;
+  let otdPromise = null;
+  function getOtd() {
+    if (otdInstance) return Promise.resolve(otdInstance);
+    otdPromise ??= import('./otd.mjs').then(({ createOtdController }) => {
+      otdInstance = createOtdController({ enabled: enableOtd });
+      return otdInstance;
+    });
+    return otdPromise;
+  }
+  // Only load OTD eagerly if a crash-recovery baseline journal exists on disk.
+  if (!otdInstance && enableOtd && fs.existsSync(OTD_BASELINE_FILE)) {
+    void getOtd().catch(() => {});
+  }
   const library = createPracticeLibrary(vaultDir, options);
-  const { roadmaps, illustrations } = library;
+  const { getRoadmaps, illustrations } = library;
 
   function bootstrap(bank, port, options) {
     return {
@@ -171,7 +191,7 @@ export function createPracticeService(options = {}) {
       return illustrations.call(path.slice('/agent/'.length), body);
     }
     if (path.startsWith('/otd/'))
-      return tabletRequest(otd, route, params, body);
+      return tabletRequest(await getOtd(), route, params, body);
 
     const bank = library.forSource(params.get('source'));
     if (path.startsWith('/ink/'))
@@ -222,13 +242,19 @@ export function createPracticeService(options = {}) {
       case 'PATCH /settings':
         return bank.updateSettings(body);
       case 'GET /roadmaps':
-        return { source: bank.source, roadmaps: roadmaps.list(bank.source) };
+        return {
+          source: bank.source,
+          roadmaps: (await getRoadmaps()).list(bank.source),
+        };
       case 'PUT /roadmaps':
-        return roadmaps.save(bank.source, body);
+        return (await getRoadmaps()).save(bank.source, body);
       case 'PATCH /roadmaps/milestone':
-        return roadmaps.updateMilestone(bank.source, body);
+        return (await getRoadmaps()).updateMilestone(bank.source, body);
       case 'DELETE /roadmaps':
-        return roadmaps.remove(bank.source, params.get('id') || '');
+        return (await getRoadmaps()).remove(
+          bank.source,
+          params.get('id') || '',
+        );
       default:
         fail(404, '接口不存在。');
     }
@@ -277,7 +303,7 @@ export function createPracticeService(options = {}) {
     handle,
     close() {
       library.close();
-      otd.close();
+      otdInstance?.close();
     },
   };
 }

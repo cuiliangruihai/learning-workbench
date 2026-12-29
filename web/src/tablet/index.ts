@@ -2,7 +2,6 @@ export { tabletApi } from "./api";
 export {
   resolveDocumentTheme,
   subscribeDocumentTheme,
-  useDocumentTheme,
   type ResolvedDocumentTheme,
 } from "./documentTheme";
 export type {

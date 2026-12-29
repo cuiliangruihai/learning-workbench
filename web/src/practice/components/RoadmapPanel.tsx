@@ -38,6 +38,7 @@ interface RoadmapPanelProps {
   resetSignal?: number;
   onStartMilestone: (milestone: RoadmapMilestone, matched: QuestionItem[]) => void;
   onOpenKnowledge?: (title: string) => void;
+  onPrefetchSession?: () => void;
 }
 
 type PanelView = "gallery" | "map" | "material";
@@ -48,6 +49,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   resetSignal = 0,
   onStartMilestone,
   onOpenKnowledge,
+  onPrefetchSession,
 }) => {
   const [roadmaps, setRoadmaps] = useState<LearningRoadmap[]>([]);
   const [view, setView] = useState<PanelView>("gallery");
@@ -606,6 +608,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   <button
                     type="button"
                     className="pw-btn pw-btn-primary pw-btn-xs"
+                    onPointerDown={onPrefetchSession}
                     onClick={() => onStartMilestone(selectedMilestone, matched)}
                   >
                     <Play size={12} />

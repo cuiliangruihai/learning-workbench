@@ -18,7 +18,6 @@ export interface DeckProgressItem {
   learningCount: number;
   unseenCount: number;
   totalCards: number;
-  dueToday: number;
   accuracyRate: number; // 0..100
   forgotTotal: number;
 }
@@ -27,10 +26,7 @@ export interface EnglishSkillStat {
   key: "reading" | "listening" | "spelling" | "speaking" | "usage";
   label: string;
   masteryPercent: number; // 0..100 radar axis value
-  masteredWords: number;
   accuracyRate: number; // 0..100
-  mistakeCount: number;
-  dueToday: number;
 }
 
 export interface EnglishProgressSummary {
@@ -54,26 +50,7 @@ export interface MistakeCauseItem {
   targetSkill?: EnglishSkillStat["key"];
 }
 
-export interface MistakeCardItem {
-  id: string;
-  question: string;
-  deckPath: string;
-  deckName: string;
-  forgotCount: number;
-}
-
-export interface MistakeWordItem {
-  id: string;
-  text: string;
-  meaningZh: string;
-  weakSkill: EnglishSkillStat["key"];
-  weakSkillLabel: string;
-  mistakeCount: number;
-  accuracyRate: number; // 0..100
-}
-
 export interface InsightsSnapshot {
-  generatedDate: string;
   cardsSummary: {
     masteredCount: number;
     learningCount: number;
@@ -91,6 +68,4 @@ export interface InsightsSnapshot {
   };
   englishMistakeCauses: MistakeCauseItem[];
   cardMistakeByDeck: MistakeCauseItem[];
-  mistakeCards: MistakeCardItem[];
-  mistakeWords: MistakeWordItem[];
 }

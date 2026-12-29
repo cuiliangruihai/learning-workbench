@@ -28,10 +28,32 @@ export interface ResolvedAnalyticsConfig {
   uiHost: string;
 }
 
+export interface InitAnalyticsOptions {
+  defer?: boolean;
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 let client: PostHog | undefined;
 let initializing: Promise<boolean> | undefined;
+let initGeneration = 0;
+
+function waitForIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    const scheduleIdle = () => {
+      if (typeof requestIdleCallback === "function") {
+        requestIdleCallback(() => resolve(), { timeout: 1500 });
+      } else {
+        setTimeout(resolve, 0);
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(scheduleIdle);
+    } else {
+      scheduleIdle();
+    }
+  });
+}
 
 function parseAllowedHost(raw: string): string | null {
   try {
@@ -85,11 +107,16 @@ export function isAnalyticsEnabled(): boolean {
 }
 
 export function resetAnalyticsForTest(): void {
+  initGeneration += 1;
   client = undefined;
+  initializing = undefined;
   clearTrajectoryForTest();
 }
 
-export async function initAnalytics(env: AnalyticsEnvInput = import.meta.env): Promise<boolean> {
+export async function initAnalytics(
+  env: AnalyticsEnvInput = import.meta.env,
+  options: InitAnalyticsOptions = {},
+): Promise<boolean> {
   if (client) return true;
   if (initializing) return initializing;
   const config = resolveAnalyticsConfig(env, {
@@ -97,17 +124,33 @@ export async function initAnalytics(env: AnalyticsEnvInput = import.meta.env): P
   });
   if (!config) return false;
 
-  initializing = loadAnalytics(config, env.MODE);
+  const generation = initGeneration;
+  const start = async () => {
+    if (options.defer) {
+      await waitForIdle();
+      if (generation !== initGeneration) return false;
+    }
+    return loadAnalytics(config, env.MODE, generation);
+  };
+
+  initializing = start();
   try {
     return await initializing;
   } finally {
-    initializing = undefined;
+    if (generation === initGeneration) {
+      initializing = undefined;
+    }
   }
 }
 
-async function loadAnalytics(config: ResolvedAnalyticsConfig, mode?: string): Promise<boolean> {
+async function loadAnalytics(
+  config: ResolvedAnalyticsConfig,
+  mode: string | undefined,
+  generation: number,
+): Promise<boolean> {
   try {
     const { default: posthog } = await import("posthog-js/no-external");
+    if (generation !== initGeneration) return false;
     posthog.init(config.apiKey, {
       api_host: config.apiHost,
       ui_host: config.uiHost,

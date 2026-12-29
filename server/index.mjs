@@ -13,7 +13,6 @@ import {
   getLanAddresses,
   getLanUrls,
 } from './practice/handler.mjs';
-import { createHandwritingOcr } from './english/handwriting-ocr.mjs';
 import { createEnglishProxy } from './english/proxy.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -57,7 +56,18 @@ export async function createHandler({
   handwritingOcr,
 } = {}) {
   const store = await connectionStore(configFile);
-  const ocr = handwritingOcr || createHandwritingOcr();
+  let ocrInstance = handwritingOcr || null;
+  let ocrPromise = null;
+  function getOcr() {
+    if (ocrInstance) return Promise.resolve(ocrInstance);
+    ocrPromise ??= import('./english/handwriting-ocr.mjs').then(
+      ({ createHandwritingOcr }) => {
+        ocrInstance = createHandwritingOcr();
+        return ocrInstance;
+      },
+    );
+    return ocrPromise;
+  }
   const englishProxy = createEnglishProxy({
     getApiUrl: () => store.read().projects.english.apiUrl,
   });
@@ -87,6 +97,25 @@ export async function createHandler({
     }
     return asset;
   }
+
+  function warmIndexAssets(html) {
+    for (const [, file] of html.matchAll(
+      /(?:src|href)=["']\/?(assets\/[^"'?#]+)["']/g,
+    )) {
+      if (
+        !/^assets\/.+-[\w-]{8}\.[\w]+$/.test(file) ||
+        !types.has(extname(file))
+      ) {
+        continue;
+      }
+      void loadAsset(file, /\.(js|css)$/.test(file), true).catch(() => {});
+    }
+  }
+
+  // Pre-read and pre-gzip startup bundles in the background while the server binds.
+  void readFile(resolve(assetDir, 'index.html'), 'utf8')
+    .then(warmIndexAssets)
+    .catch(() => {});
 
   function isAllowedHost(reqHost, port) {
     if ([`127.0.0.1:${port}`, `localhost:${port}`].includes(reqHost))
@@ -209,6 +238,7 @@ export async function createHandler({
           return;
         }
         try {
+          const ocr = await getOcr();
           const result = await ocr.recognizePngBase64(input?.pngBase64);
           sendJson(response, 200, result);
         } catch (error) {
@@ -240,6 +270,9 @@ export async function createHandler({
             : 'no-cache',
         });
         response.end(request.method === 'HEAD' ? undefined : body);
+        if (file === 'index.html' && request.method === 'GET') {
+          warmIndexAssets(body.toString('utf8'));
+        }
       } else {
         sendJson(response, 404, { error: '页面不存在。' });
       }
@@ -253,7 +286,7 @@ export async function createHandler({
   };
   handler.close = () => {
     practice.close();
-    ocr.close?.();
+    ocrInstance?.close?.();
   };
   return handler;
 }
@@ -267,10 +300,7 @@ export async function createWorkbench(options) {
   return server;
 }
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+export async function startServer() {
   const port = Number(process.env.WORKBENCH_PORT || 5188);
   if (!Number.isInteger(port) || port < 1024 || port > 65535)
     throw new Error('WORKBENCH_PORT 须为 1024–65535 的整数。');
@@ -303,4 +333,12 @@ if (
       server.close();
       server.closeIdleConnections?.();
     });
+  return server;
+}
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  await startServer();
 }

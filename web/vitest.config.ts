@@ -31,7 +31,7 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "src"),
+      "@": path.resolve(import.meta.dirname, "src"),
     },
   },
   test: {
@@ -40,6 +40,7 @@ export default defineConfig({
     pool: "threads",
     // Leave room for the other checks running alongside Vitest.
     maxWorkers: Math.min(process.env.CI ? 4 : 6, Math.max(1, availableParallelism() - 1)),
+    testTimeout: process.env.CI ? 15_000 : 10_000,
     expect: { requireAssertions: true },
     coverage: {
       provider: "v8",

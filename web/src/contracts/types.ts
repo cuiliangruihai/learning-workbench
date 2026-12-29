@@ -1,16 +1,5 @@
 // Minimal v1 contracts mirroring crates/mw-core/src/lib.rs & src-tauri/src/state.rs (camelCase serde)
 
-export interface FileStat {
-  path: string;
-  name: string;
-  folder: string;
-  ext: string;
-  size: number;
-  ctimeMs: number;
-  mtimeMs: number;
-  isDir: boolean;
-}
-
 export interface HeadingEntry {
   level: number;
   text: string;
@@ -116,8 +105,6 @@ export interface VaultChangeEvent {
   internal: boolean;
   timestampMs: number;
 }
-
-export type SplitRatioPreset = 0.5 | 0.6 | 0.4;
 
 export type OpenTargetMode = "active" | "tab" | "split-left" | "split-right" | "new-window";
 

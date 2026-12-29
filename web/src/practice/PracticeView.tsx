@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { loadPanel } from "@/loadPanel";
 import { CreateQuestionModal } from "./components/CreateQuestionModal";
 import { Dashboard } from "./components/Dashboard";
@@ -61,6 +61,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     }
     onInitialStrategyHandled?.();
   }, [initialStrategy, data, onInitialStrategyHandled]);
+
+  const handlePrefetchSession = useCallback(() => {
+    void SessionRunner.preload();
+  }, []);
 
   function runAction(action: Promise<void>, fallback: string) {
     setActionError(null);
@@ -146,6 +150,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               onOpenCreate={(kind, subject) => setCreateDefaults({ kind, subject })}
               onOpenKnowledge={(title) => setKnowledgeTitle(title)}
               onUpdateSettings={handleUpdateSettings}
+              onPrefetchSession={handlePrefetchSession}
             />
           )}
 

@@ -1,5 +1,14 @@
 import { git } from './changes.mjs';
 
+const nativeServerFiles = new Set([
+  'server/swift-service.mjs',
+  'server/english/handwriting-ocr.mjs',
+  'server/practice/mac-tablet-mapper.mjs',
+  'server/handwriting-ocr.test.mjs',
+  'server/tablet-native.test.mjs',
+  'server/testing/tablet-replay.swift',
+]);
+
 const full = {
   code: true,
   browser: true,
@@ -48,13 +57,7 @@ function select(files) {
     } else if (path.startsWith('server/')) {
       scope.code = scope.contracts = true;
       if (!path.endsWith('.test.mjs')) scope.browser = true;
-      if (
-        /^server\/(?:(?:tablet-native|handwriting-ocr)\.test\.mjs|practice\/mac-tablet-mapper\.mjs|english\/handwriting-ocr\.mjs|testing\/tablet-replay\.swift)$/.test(
-          path,
-        )
-      ) {
-        scope.native = true;
-      }
+      if (nativeServerFiles.has(path)) scope.native = true;
     } else {
       // Shared inputs (including npm locks and the workflow itself) require every gate.
       return full;

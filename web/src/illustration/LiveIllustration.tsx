@@ -32,6 +32,7 @@ function Shape({ mark }: { mark: Mark }) {
     );
   if (mark.kind === "line") {
     const { points } = mark;
+    if (!Array.isArray(points) || points.length < 2) return null;
     const tip = points[points.length - 1];
     const from = points[points.length - 2];
     const angle = (Math.atan2(tip.y - from.y, tip.x - from.x) * 180) / Math.PI;
@@ -73,7 +74,13 @@ function Shape({ mark }: { mark: Mark }) {
 function Figure({ diagram }: { diagram: Diagram }) {
   const [index, setIndex] = useState(0);
   const { title, frames, slider } = diagram;
-  const frame = frames[index];
+  if (!Array.isArray(frames) || frames.length === 0) return null;
+  const safeIndex = Math.max(
+    0,
+    Math.min(frames.length - 1, Number.isFinite(index) ? Math.trunc(index) : 0),
+  );
+  const frame = frames[safeIndex];
+  const frameMarks = Array.isArray(frame.marks) ? frame.marks : [];
   return (
     <details open className="mw-figure" onKeyDown={(e) => e.stopPropagation()}>
       <summary>
@@ -82,10 +89,10 @@ function Figure({ diagram }: { diagram: Diagram }) {
       </summary>
       <figure>
         <svg viewBox="0 0 400 200" role="img" aria-label={title + " · " + frame.label}>
-          {diagram.base?.map((mark, i) => (
-            <Shape key={i} mark={mark} />
-          ))}
-          {frame.marks.map((mark, i) => (
+          {Array.isArray(diagram.base)
+            ? diagram.base.map((mark, i) => <Shape key={i} mark={mark} />)
+            : null}
+          {frameMarks.map((mark, i) => (
             <Shape key={i} mark={mark} />
           ))}
         </svg>
@@ -98,25 +105,30 @@ function Figure({ diagram }: { diagram: Diagram }) {
                 min={0}
                 max={frames.length - 1}
                 step={1}
-                value={index}
+                value={safeIndex}
                 aria-valuetext={frame.label}
-                onChange={(e) => setIndex(e.target.valueAsNumber)}
+                onChange={(e) => {
+                  const next = e.target.valueAsNumber;
+                  if (Number.isFinite(next)) {
+                    setIndex(Math.max(0, Math.min(frames.length - 1, Math.trunc(next))));
+                  }
+                }}
               />
             </label>
             <output>{frame.label}</output>
             <button
               type="button"
               aria-label="上一步"
-              onClick={() => setIndex(index - 1)}
-              disabled={!index}
+              onClick={() => setIndex((prev) => Math.max(0, prev - 1))}
+              disabled={safeIndex <= 0}
             >
               <ChevronLeft size={16} />
             </button>
             <button
               type="button"
               aria-label="下一步"
-              onClick={() => setIndex(index + 1)}
-              disabled={index === frames.length - 1}
+              onClick={() => setIndex((prev) => Math.min(frames.length - 1, prev + 1))}
+              disabled={safeIndex >= frames.length - 1}
             >
               <ChevronRight size={16} />
             </button>
@@ -124,7 +136,12 @@ function Figure({ diagram }: { diagram: Diagram }) {
         ) : (
           <div role="group" aria-label="切换图解步骤" className="mw-figure-steps">
             {frames.map((item, i) => (
-              <button key={i} type="button" aria-pressed={i === index} onClick={() => setIndex(i)}>
+              <button
+                key={i}
+                type="button"
+                aria-pressed={i === safeIndex}
+                onClick={() => setIndex(i)}
+              >
                 {item.label}
               </button>
             ))}
@@ -136,6 +153,31 @@ function Figure({ diagram }: { diagram: Diagram }) {
   );
 }
 
+function parseSnapshot(raw: string): Snapshot | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const record = parsed as Partial<Snapshot>;
+    const diagram = record.diagram;
+    if (
+      diagram !== null &&
+      diagram !== undefined &&
+      (typeof diagram !== "object" ||
+        typeof diagram.title !== "string" ||
+        !Array.isArray(diagram.frames) ||
+        diagram.frames.length === 0)
+    ) {
+      return null;
+    }
+    return {
+      revision: typeof record.revision === "string" ? record.revision : null,
+      diagram: diagram ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function Stream({ url }: { url: string }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   useEffect(() => {
@@ -145,7 +187,10 @@ function Stream({ url }: { url: string }) {
       events?.close();
       if (document.hidden) return;
       events = new EventSource(url);
-      events.onmessage = (event) => setSnapshot(JSON.parse(event.data));
+      events.onmessage = (event) => {
+        const next = parseSnapshot(event.data);
+        if (next) setSnapshot(next);
+      };
     }
     sync();
     document.addEventListener("visibilitychange", sync);

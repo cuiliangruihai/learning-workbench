@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { test, drawPenStroke } from './tablet-fixture.mjs';
+import { test, drawPenStroke, tapSecondaryBarrel } from './tablet-fixture.mjs';
 
 async function configurePaper(page, setting) {
   await page.getByTestId('ink-otd-toggle').click();
@@ -10,17 +10,7 @@ async function configurePaper(page, setting) {
 
 async function addPage(page) {
   const surface = page.getByTestId('ink-surface');
-  const { x, y } = await surface.boundingBox();
-  for (const type of ['pointerdown', 'pointerup']) {
-    await surface.dispatchEvent(type, {
-      pointerType: 'pen',
-      pointerId: 47,
-      clientX: x + 225,
-      clientY: y + 260,
-      button: 1,
-      buttons: type === 'pointerdown' ? 4 : 0,
-    });
-  }
+  await tapSecondaryBarrel(surface, { relX: 225, relY: 260, pointerId: 47 });
   await page.getByRole('menuitem', { name: '加页' }).click();
 }
 
@@ -91,21 +81,10 @@ async function openDeck(page, connectEnglish, deck = '多元微积分') {
   await page.getByRole('button', { name: '体验 3 题' }).click();
 }
 
-test('数学刷题手绘板完整工作流：KaTeX分栏、Pen手写、快捷键、矢量快照、深浅主题与刷新留存', async ({
+test('数学演草纸排版、1:1实体尺寸、横竖屏切换、Q收起侧栏与窄屏无溢出', async ({
   page,
   connectEnglish,
 }) => {
-  const consoleErrors = [];
-  const pageErrors = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
-    }
-  });
-  page.on('pageerror', (err) => {
-    pageErrors.push(String(err));
-  });
-
   await openDeck(page, connectEnglish);
 
   // Question 1 (math fill): defaults to full-width landscape side-by-side on the right
@@ -187,8 +166,32 @@ test('数学刷题手绘板完整工作流：KaTeX分栏、Pen手写、快捷键
   await expect(sheet).toHaveAttribute('data-sheet-mode', 'physical');
   await expect(sheet).toHaveAttribute('data-physical-scale', '1');
   const restoredPhysicalBox = await sheet.boundingBox();
-  await expect(restoredPhysicalBox.width).toBeGreaterThanOrEqual(495);
+  expect(restoredPhysicalBox.width).toBeGreaterThanOrEqual(495);
   expect(restoredPhysicalBox.width).toBeLessThanOrEqual(515);
+
+  // Narrow laptop / split-pane viewport (900x760): zero top-bar overflow
+  await page.setViewportSize({ width: 900, height: 760 });
+  const narrowMetrics = await page.evaluate(() => {
+    const bar = globalThis.document.querySelector('.pw-runner-bar');
+    return {
+      barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 999,
+    };
+  });
+  expect(narrowMetrics.barOverflow).toBeLessThanOrEqual(1);
+});
+
+test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专注模式与刷新留存', async ({
+  page,
+  connectEnglish,
+}) => {
+  await openDeck(page, connectEnglish);
+
+  const sheet = page.getByTestId('ink-sheet');
+  const stage = page.getByTestId('ink-canvas-stage');
+  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /1:1 实体尺寸/);
+  await expect(sheet).toHaveAttribute('data-sheet-mode', 'physical');
+  await expect(sheet).toHaveAttribute('data-physical-scale', '1');
 
   // Switch to Question 2 (mock_m1_qa_green: display KaTeX printed on Page 1 + prior mistake anti-peek + checkpoints)
   await page.getByRole('button', { name: '2', exact: true }).click();
@@ -419,19 +422,6 @@ test('数学刷题手绘板完整工作流：KaTeX分栏、Pen手写、快捷键
     'data-focus-mode',
     'false',
   );
-
-  // Narrow laptop / split-pane viewport (900x760): zero top-bar overflow
-  await page.setViewportSize({ width: 900, height: 760 });
-  const narrowMetrics = await page.evaluate(() => {
-    const bar = globalThis.document.querySelector('.pw-runner-bar');
-    return {
-      barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 999,
-    };
-  });
-  expect(narrowMetrics.barOverflow).toBeLessThanOrEqual(1);
-
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
 });
 
 test('数学填空题无提示答对后可直接一键跳转同类迁移变式', async ({
@@ -552,13 +542,10 @@ test('数学选择题自动隐藏左侧冗余面板，在纸面括号内手写 B
 
   await expect(page.getByTestId('choice-recognized-letter')).toContainText(
     '识别为 B',
-    { timeout: 3000 },
   );
 
   // Auto-submit opens review feedback automatically
-  await expect(page.locator('.pw-review-drawer')).toBeVisible({
-    timeout: 4000,
-  });
+  await expect(page.locator('.pw-review-drawer')).toBeVisible();
   await expect(page.locator('.pw-answer-status')).toHaveText('选择 B 正确');
 });
 
@@ -615,14 +602,15 @@ async function verifyPressureStroke(page, tablet) {
           columns[x] += data[i] / 255;
         }
         const bandWidth = Math.max(1, Math.floor((right - left) / 5));
+        const dpr = globalThis.devicePixelRatio || 1;
         const meanWidth = (start) =>
           columns.slice(start, start + bandWidth).reduce((a, b) => a + b, 0) /
-          bandWidth;
+          (bandWidth * dpr);
         return {
-          left,
-          right,
-          top,
-          bottom,
+          left: left / dpr,
+          right: right / dpr,
+          top: top / dpr,
+          bottom: bottom / dpr,
           light: meanWidth(left + bandWidth),
           firm: meanWidth(right - 2 * bandWidth),
           gaps: columns.slice(left, right + 1).filter((value) => value === 0)
@@ -666,15 +654,6 @@ test('OTD 自动锁板在进入演草纸时锁定、L 切换、1:1 重同步、�
   connectEnglish,
   tablet,
 }) => {
-  const consoleErrors = [];
-  const pageErrors = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => {
-    pageErrors.push(String(err));
-  });
-
   const { state, trace } = tablet;
   const checkMapping = async (rotation, size) => {
     await expect
@@ -789,16 +768,15 @@ test('OTD 自动锁板在进入演草纸时锁定、L 切换、1:1 重同步、�
   await page.getByRole('button', { name: '退出', exact: true }).click();
   await expect(page.getByTestId('practice-dashboard')).toBeVisible();
   await expect.poll(() => state).toEqual(trace.before);
-
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
 });
 
 test('OTD 重映射失败撤销锁定提示，L 重试后能正常书写', async ({
   page,
   connectEnglish,
   tablet,
+  browserErrors,
 }) => {
+  browserErrors.allowConsoleError(/status of 502/);
   await openDeck(page, connectEnglish);
   const sheet = page.getByTestId('ink-sheet');
   await expect(sheet).toHaveAttribute('data-otd-locked', 'true');

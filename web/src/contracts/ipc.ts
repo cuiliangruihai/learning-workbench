@@ -1413,7 +1413,3 @@ export function getBackend(): WorkbenchBackend {
   }
   return activeBackend;
 }
-
-export function setBackend(next: WorkbenchBackend | null): void {
-  activeBackend = next;
-}

@@ -24,6 +24,7 @@ import {
   currentMinuteOfDay,
   type ResolvedTimelineItem,
   type TimelineAtlasHandle,
+  type TimelineViewState,
 } from "./TimelineAtlas";
 import {
   TIMELINE_PERIODS,
@@ -43,6 +44,9 @@ export interface HomeViewProps {
   practice: Pick<Practice, "source" | "loading" | "error" | "switchSource" | "reload">;
   todos: TodayTodos;
   projects: Projects;
+  timelineViewRef?: React.RefObject<TimelineViewState | null>;
+  onPrefetchPractice?: () => void;
+  onPrefetchEnglish?: () => void;
   onStartPractice: (subject?: string) => void;
   onOpenEnglish: (skillKey?: string) => void;
 }
@@ -57,6 +61,12 @@ interface ActiveDrag {
   clientX: number;
   clientY: number;
   moved: boolean;
+}
+
+interface CachedDragGeometry {
+  vpRect: DOMRect;
+  worldOffsetLeft: number;
+  worldOffsetTop: number;
 }
 
 const DRAG_THRESHOLD_PX = 6;
@@ -74,13 +84,16 @@ function isSameDropTarget(a: TimelineDropTarget | null, b: TimelineDropTarget | 
   return false;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({
+export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
   practice,
   todos,
   projects,
+  timelineViewRef,
+  onPrefetchPractice,
+  onPrefetchEnglish,
   onStartPractice,
   onOpenEnglish,
-}) => {
+}) {
   const {
     manualTodos,
     subjectItems,
@@ -91,7 +104,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     toggleEnglish,
   } = todos;
   const [draftTodo, setDraftTodo] = useState("");
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(() => timelineViewRef?.current?.zoom ?? 1);
   const [activePeriod, setActivePeriod] = useState<TimelinePeriodId>(() =>
     periodForMinute(currentMinuteOfDay()),
   );
@@ -107,10 +120,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const dragTiltRef = useRef<DragTiltController | null>(null);
   const activeDragRef = useRef<ActiveDrag | null>(null);
   const dropTargetRef = useRef<TimelineDropTarget | null>(null);
+  const dragGeometryRef = useRef<CachedDragGeometry | null>(null);
+  const detachDragListenersRef = useRef<(() => void) | null>(null);
   const suppressClickRef = useRef(false);
 
   const manualTodoOrderKey = manualTodos.map((t) => t.id).join(",");
-  useFlipGroup(manualListRef, manualTodoOrderKey, { duration: 360, enterDuration: 420 });
+  useFlipGroup(manualListRef, manualTodoOrderKey, { duration: 240, enterDuration: 280 });
 
   const timeline = useTimelinePlan(true);
   const { placeOnMain, placeAsBranch, removeNode, pruneInvalid } = timeline;
@@ -225,11 +240,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
+  const captureDragGeometry = useCallback((): CachedDragGeometry | null => {
+    const vp = viewportRef.current;
+    if (!vp) return null;
+    const vpRect = vp.getBoundingClientRect();
+    let worldOffsetLeft = 0;
+    let worldOffsetTop = 0;
+    const worldEl = worldRef.current;
+    if (worldEl) {
+      const wRect = worldEl.getBoundingClientRect();
+      if (wRect.width > 0 && wRect.height > 0) {
+        worldOffsetLeft = wRect.left - vpRect.left + vp.scrollLeft;
+        worldOffsetTop = wRect.top - vpRect.top + vp.scrollTop;
+      }
+    }
+    const geometry: CachedDragGeometry = { vpRect, worldOffsetLeft, worldOffsetTop };
+    dragGeometryRef.current = geometry;
+    return geometry;
+  }, []);
+
   const evaluateDropAt = useCallback(
     (clientX: number, clientY: number, drag: ActiveDrag): TimelineDropTarget | null => {
       const vp = viewportRef.current;
       if (!vp) return null;
-      const vpRect = vp.getBoundingClientRect();
+      const geom = dragGeometryRef.current ?? captureDragGeometry();
+      if (!geom) return null;
+      const { vpRect, worldOffsetLeft, worldOffsetTop } = geom;
       const inside =
         clientX >= vpRect.left &&
         clientX <= vpRect.right &&
@@ -238,22 +274,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (!inside) return null;
 
       const currentZoom = zoomRef.current;
-      const worldEl = worldRef.current;
-      let worldX: number;
-      let worldY: number;
-      if (worldEl) {
-        const wRect = worldEl.getBoundingClientRect();
-        if (wRect.width > 0 && wRect.height > 0) {
-          worldX = (clientX - wRect.left) / currentZoom;
-          worldY = (clientY - wRect.top) / currentZoom;
-        } else {
-          worldX = (clientX - vpRect.left + vp.scrollLeft) / currentZoom;
-          worldY = (clientY - vpRect.top + vp.scrollTop) / currentZoom;
-        }
-      } else {
-        worldX = (clientX - vpRect.left + vp.scrollLeft) / currentZoom;
-        worldY = (clientY - vpRect.top + vp.scrollTop) / currentZoom;
-      }
+      const worldX = (clientX - vpRect.left + vp.scrollLeft - worldOffsetLeft) / currentZoom;
+      const worldY = (clientY - vpRect.top + vp.scrollTop - worldOffsetTop) / currentZoom;
       return computeDropTarget(
         worldX,
         worldY,
@@ -262,8 +284,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         currentZoom,
       );
     },
-    [],
+    [captureDragGeometry],
   );
+
+  const stopPendingDrag = useCallback(() => {
+    detachDragListenersRef.current?.();
+    detachDragListenersRef.current = null;
+    dragGeometryRef.current = null;
+    activeDragRef.current = null;
+    dropTargetRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => stopPendingDrag();
+  }, [stopPendingDrag]);
 
   const beginDrag = useCallback(
     (e: React.PointerEvent, item: ResolvedTimelineItem, fromTimeline: boolean) => {
@@ -271,6 +305,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, a, [data-no-drag='true']")) return;
 
+      stopPendingDrag();
       const nextDrag: ActiveDrag = {
         item,
         fromTimeline,
@@ -284,9 +319,109 @@ export const HomeView: React.FC<HomeViewProps> = ({
       };
       suppressClickRef.current = false;
       activeDragRef.current = nextDrag;
-      setActiveDrag(nextDrag);
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const current = activeDragRef.current;
+        if (!current || moveEvent.pointerId !== current.pointerId) return;
+        const dx = moveEvent.clientX - current.startX;
+        const dy = moveEvent.clientY - current.startY;
+        const moved = current.moved || Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX;
+        const updated: ActiveDrag = {
+          ...current,
+          clientX: moveEvent.clientX,
+          clientY: moveEvent.clientY,
+          moved,
+        };
+        activeDragRef.current = updated;
+
+        if (moved) {
+          if (!current.moved) {
+            captureDragGeometry();
+            window.getSelection?.()?.removeAllRanges();
+            setActiveDrag(updated);
+          } else {
+            dragTiltRef.current?.move(moveEvent.clientX, moveEvent.clientY);
+          }
+          const nextDrop = evaluateDropAt(moveEvent.clientX, moveEvent.clientY, updated);
+          if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
+            dropTargetRef.current = nextDrop;
+            setDropTarget(nextDrop);
+          }
+        }
+      };
+
+      const finishDrag = (endEvent: PointerEvent, cancelled: boolean) => {
+        const current = activeDragRef.current;
+        if (!current || endEvent.pointerId !== current.pointerId) return;
+
+        const finalDrop = cancelled
+          ? null
+          : current.moved
+            ? evaluateDropAt(endEvent.clientX, endEvent.clientY, current)
+            : null;
+
+        if (
+          current.moved &&
+          endEvent.target instanceof Node &&
+          current.sourceEl?.contains(endEvent.target)
+        ) {
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 0);
+        }
+
+        const wasMoved = current.moved;
+        stopPendingDrag();
+
+        if (!cancelled && wasMoved) {
+          if (finalDrop) {
+            if (finalDrop.mode === "main") {
+              placeOnMain(current.item.ref, finalDrop.minuteOfDay);
+            } else {
+              placeAsBranch(current.item.ref, finalDrop.parentId, finalDrop.branchOrder);
+            }
+          } else if (current.fromTimeline) {
+            removeNode(current.item.id);
+          }
+        }
+
+        if (wasMoved) {
+          setActiveDrag(null);
+          setDropTarget(null);
+        }
+      };
+
+      const handleUp = (upEvent: PointerEvent) => finishDrag(upEvent, false);
+      const handleCancel = (cancelEvent: PointerEvent) => finishDrag(cancelEvent, true);
+      const handleResize = () => {
+        if (activeDragRef.current?.moved) captureDragGeometry();
+      };
+      const handleKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === "Escape") {
+          const wasMoved = Boolean(activeDragRef.current?.moved);
+          stopPendingDrag();
+          if (wasMoved) {
+            setActiveDrag(null);
+            setDropTarget(null);
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleCancel);
+      window.addEventListener("resize", handleResize);
+      window.addEventListener("keydown", handleKeyDown);
+      detachDragListenersRef.current = () => {
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleCancel);
+        window.removeEventListener("resize", handleResize);
+        window.removeEventListener("keydown", handleKeyDown);
+      };
     },
-    [],
+    [captureDragGeometry, evaluateDropAt, placeAsBranch, placeOnMain, removeNode, stopPendingDrag],
   );
 
   const handleStartNodeDrag = useCallback(
@@ -295,98 +430,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     },
     [beginDrag],
   );
-
-  const hasActiveDrag = activeDrag !== null;
-
-  useEffect(() => {
-    if (!hasActiveDrag) return;
-
-    const handleMove = (e: PointerEvent) => {
-      const current = activeDragRef.current;
-      if (!current || e.pointerId !== current.pointerId) return;
-      const dx = e.clientX - current.startX;
-      const dy = e.clientY - current.startY;
-      const moved = current.moved || Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX;
-      const updated: ActiveDrag = {
-        ...current,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        moved,
-      };
-      activeDragRef.current = updated;
-
-      if (moved) {
-        if (!current.moved) {
-          window.getSelection?.()?.removeAllRanges();
-          setActiveDrag(updated);
-        } else {
-          dragTiltRef.current?.move(e.clientX, e.clientY);
-        }
-        const nextDrop = evaluateDropAt(e.clientX, e.clientY, updated);
-        if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
-          dropTargetRef.current = nextDrop;
-          setDropTarget(nextDrop);
-        }
-      }
-    };
-
-    const finishDrag = (e: PointerEvent, cancelled: boolean) => {
-      const current = activeDragRef.current;
-      if (!current || e.pointerId !== current.pointerId) return;
-
-      const finalDrop = cancelled
-        ? null
-        : current.moved
-          ? evaluateDropAt(e.clientX, e.clientY, current)
-          : null;
-
-      if (current.moved && e.target instanceof Node && current.sourceEl?.contains(e.target)) {
-        suppressClickRef.current = true;
-        window.setTimeout(() => {
-          suppressClickRef.current = false;
-        }, 0);
-      }
-
-      if (!cancelled && current.moved) {
-        if (finalDrop) {
-          if (finalDrop.mode === "main") {
-            placeOnMain(current.item.ref, finalDrop.minuteOfDay);
-          } else {
-            placeAsBranch(current.item.ref, finalDrop.parentId, finalDrop.branchOrder);
-          }
-        } else if (current.fromTimeline) {
-          removeNode(current.item.id);
-        }
-      }
-
-      activeDragRef.current = null;
-      dropTargetRef.current = null;
-      setActiveDrag(null);
-      setDropTarget(null);
-    };
-
-    const handleUp = (e: PointerEvent) => finishDrag(e, false);
-    const handleCancel = (e: PointerEvent) => finishDrag(e, true);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        activeDragRef.current = null;
-        dropTargetRef.current = null;
-        setActiveDrag(null);
-        setDropTarget(null);
-      }
-    };
-
-    window.addEventListener("pointermove", handleMove);
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleCancel);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleCancel);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [hasActiveDrag, evaluateDropAt, placeOnMain, placeAsBranch, removeNode]);
 
   useEffect(() => {
     if (!activeDrag?.moved) {
@@ -419,7 +462,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
       const current = activeDragRef.current;
       const vp = viewportRef.current;
       if (!current?.moved || !vp) return;
-      const rect = vp.getBoundingClientRect();
+      const rect = (dragGeometryRef.current ?? captureDragGeometry())?.vpRect;
+      if (!rect) return;
       const insideY = current.clientY >= rect.top && current.clientY <= rect.bottom;
       if (insideY) {
         let delta = 0;
@@ -444,7 +488,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeDrag?.moved, evaluateDropAt]);
+  }, [activeDrag?.moved, captureDragGeometry, evaluateDropAt]);
 
   const handleSubmitTodo = (e: React.FormEvent) => {
     e.preventDefault();
@@ -646,6 +690,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             onZoomChange={setZoom}
             viewportRef={viewportRef}
             worldRef={worldRef}
+            viewStateRef={timelineViewRef}
             dropTarget={dropTarget}
             draggingItem={draggingItem}
             draggingNodeId={
@@ -734,6 +779,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   type="button"
                   data-no-drag="true"
                   className="mw-section-cta"
+                  onPointerDown={onPrefetchPractice}
                   onClick={() => onStartPractice()}
                   data-testid="home-start-practice"
                 >
@@ -762,6 +808,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <button
                         type="button"
                         className="mw-todo-row-body"
+                        onPointerDown={onPrefetchPractice}
                         onClick={() => {
                           if (suppressClickRef.current) return;
                           onStartPractice(subj.subject);
@@ -820,6 +867,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     data-no-drag="true"
                     className="mw-section-cta"
+                    onPointerDown={onPrefetchEnglish}
                     onClick={() => onOpenEnglish()}
                     disabled={!canOpen}
                     data-testid="home-start-english"
@@ -865,9 +913,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             disabled={!canOpen}
                             type="button"
                             className={`mw-skill-chip${skillScheduled ? " is-scheduled" : ""}`}
-                            onPointerDown={(e) =>
-                              resolvedSkill && beginDrag(e, resolvedSkill, false)
-                            }
+                            onPointerDown={(e) => {
+                              onPrefetchEnglish?.();
+                              if (resolvedSkill) beginDrag(e, resolvedSkill, false);
+                            }}
                             onClick={() => {
                               if (suppressClickRef.current) return;
                               onOpenEnglish(skill.key);
@@ -920,4 +969,4 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
     </div>
   );
-};
+});

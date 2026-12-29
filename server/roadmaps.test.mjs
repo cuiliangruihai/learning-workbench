@@ -118,6 +118,17 @@ test('roadmap store handles mock seed, persistence, reset, and vault isolation',
     assert.equal(vaultPatched.roadmap.milestones[1].status, 'stuck');
     assert.equal(vaultPatched.roadmap.milestones[1].note, '卡在 TLB 未命中');
 
+    // Updating a corrupt vault roadmap returns 422 cleanly instead of uncaught SyntaxError.
+    assert.throws(
+      () =>
+        store.updateMilestone('vault', {
+          roadmapId: 'broken',
+          milestoneId: 'vm',
+          status: 'passed',
+        }),
+      { status: 422 },
+    );
+
     const removed = store.remove('vault', created.roadmap.id);
     assert.equal(removed.ok, true);
     assert.equal(store.list('vault').length, 0);

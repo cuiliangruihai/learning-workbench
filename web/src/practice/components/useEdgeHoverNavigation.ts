@@ -37,6 +37,24 @@ export function useEdgeHoverNavigation({
     const sheetEl = sheetRef.current;
     if (!sheetEl) return;
 
+    let cachedRect: { left: number; width: number } | null = null;
+    const invalidateRect = () => {
+      cachedRect = null;
+    };
+
+    const readRect = () => {
+      if (cachedRect) return cachedRect;
+      const rect = sheetEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        cachedRect = { left: rect.left, width: rect.width };
+        return cachedRect;
+      }
+      return null;
+    };
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidateRect) : null;
+    ro?.observe(sheetEl);
+
     const cancelDwell = () => {
       if (dwellTimerRef.current !== null) {
         window.clearTimeout(dwellTimerRef.current);
@@ -55,8 +73,8 @@ export function useEdgeHoverNavigation({
         cancelDwell();
         return;
       }
-      const rect = sheetEl.getBoundingClientRect();
-      if (rect.width <= 0) return;
+      const rect = readRect();
+      if (!rect) return;
       const relX = e.clientX - rect.left;
       let zone: "left" | "right" | null = null;
       if (relX <= EDGE_PX && canGoPrevRef.current) zone = "left";
@@ -92,11 +110,16 @@ export function useEdgeHoverNavigation({
     sheetEl.addEventListener("pointermove", onPointerMove);
     sheetEl.addEventListener("pointerleave", onPointerLeave);
     sheetEl.addEventListener("pointerdown", cancelDwell);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    window.addEventListener("scroll", invalidateRect, { capture: true, passive: true });
     return () => {
       cancelDwell();
+      ro?.disconnect();
       sheetEl.removeEventListener("pointermove", onPointerMove);
       sheetEl.removeEventListener("pointerleave", onPointerLeave);
       sheetEl.removeEventListener("pointerdown", cancelDwell);
+      window.removeEventListener("resize", invalidateRect);
+      window.removeEventListener("scroll", invalidateRect, true);
     };
   }, [sheetRef]);
 

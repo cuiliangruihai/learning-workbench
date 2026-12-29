@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { availableParallelism } from 'node:os';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 
@@ -34,7 +35,11 @@ const checks = [
   'lint',
   'audit:analytics',
 ];
-const concurrency = Math.min(Number(jobs ?? checks.length), checks.length);
+const defaultJobs = Math.max(
+  2,
+  Math.min(checks.length, availableParallelism()),
+);
+const concurrency = Math.min(Number(jobs ?? defaultJobs), checks.length);
 const failures = [];
 
 function elapsed(start) {

@@ -283,6 +283,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
 
   const inkBoardRef = useRef<MathInkBoardHandle | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
+  const dividerStageRectRef = useRef<{ left: number; width: number } | null>(null);
   const enteredNativeFullscreenRef = useRef(false);
   const splitRatioRef = useRef(splitRatio);
   splitRatioRef.current = splitRatio;
@@ -592,7 +593,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
         transitionTimerRef.current = window.setTimeout(() => {
           transitionTimerRef.current = null;
           setSheetTransition(null);
-        }, 440);
+        }, 280);
       }
       setIndex(nextIdx);
     },
@@ -792,22 +793,41 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
 
   const handleDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Synthetic or ended pointers can reject pointer capture.
+    }
+    if (stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      dividerStageRectRef.current = rect.width > 0 ? { left: rect.left, width: rect.width } : null;
+    } else {
+      dividerStageRectRef.current = null;
+    }
     setDraggingDivider(true);
   };
 
   const handleDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!draggingDivider || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
+    const cached = dividerStageRectRef.current;
+    const rect = cached && cached.width > 0 ? cached : stageRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
     const relX = (e.clientX - rect.left) / rect.width;
-    const nextStemRatio = handedness === "left" ? 1 - relX : relX;
-    setSplitRatio(clampSplitRatio(nextStemRatio));
+    const nextStemRatio = clampSplitRatio(handedness === "left" ? 1 - relX : relX);
+    splitRatioRef.current = nextStemRatio;
+    const nextStemPct = Math.round(nextStemRatio * 100);
+    const nextInkPct = 100 - nextStemPct;
+    stageRef.current.style.gridTemplateColumns =
+      handedness === "left"
+        ? `minmax(0, ${nextInkPct}%) 10px minmax(0, ${nextStemPct}%)`
+        : `minmax(0, ${nextStemPct}%) 10px minmax(0, ${nextInkPct}%)`;
   };
 
   const handleDividerPointerUp = () => {
     if (!draggingDivider) return;
+    dividerStageRectRef.current = null;
     setDraggingDivider(false);
+    setSplitRatio(splitRatioRef.current);
     onUpdateSettings?.({ splitRatio: splitRatioRef.current });
   };
 
@@ -898,7 +918,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     const next = (event.altKey && key === "arrowright") || (plain && showInkBoard && key === "j");
     if ((previous && index > 0) || (next && index + 1 < queue.length)) {
       event.preventDefault();
-      setIndex(index + (previous ? -1 : 1));
+      switchToIndex(index + (previous ? -1 : 1));
       return;
     }
     if (!plain) return;
@@ -929,6 +949,65 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     else return;
     event.preventDefault();
   });
+
+  const paperQuestionNode: React.ReactNode = useMemo(
+    () => (!finished && showInkBoard && current ? renderPaperQuestionContent(current, true) : null),
+    [finished, showInkBoard, current],
+  );
+
+  const showCarouselWings = !finished && showInkBoard && !showSideColumn && inkStemOnPaper;
+  const prevQueueItem = showCarouselWings && index > 0 ? queue[index - 1] : null;
+  const nextQueueItem = showCarouselWings && index + 1 < queue.length ? queue[index + 1] : null;
+  const prevEntry = prevQueueItem ? results[prevQueueItem.id] : undefined;
+  const nextEntry = nextQueueItem ? results[nextQueueItem.id] : undefined;
+
+  const leftDeskWing: React.ReactNode = useMemo(
+    () =>
+      prevQueueItem ? (
+        <button
+          type="button"
+          className={`pw-carousel-card is-left ${prevEntry ? `is-completed is-${prevEntry.outcome}` : ""}`}
+          data-testid="carousel-prev-card"
+          data-card-state={prevEntry ? "completed" : "pending"}
+          onClick={() => switchToIndex(index - 1)}
+          aria-label={`切换到上一题：第 ${index} 题`}
+        >
+          {prevEntry ? (
+            <span className={`pw-carousel-status is-${prevEntry.outcome}`}>
+              {OUTCOME_BADGE_LABELS[prevEntry.outcome]}
+            </span>
+          ) : null}
+          <div className="pw-ink-sheet-question is-preview">
+            {renderPaperQuestionContent(prevQueueItem, false)}
+          </div>
+        </button>
+      ) : null,
+    [prevQueueItem, prevEntry, switchToIndex, index],
+  );
+
+  const rightDeskWing: React.ReactNode = useMemo(
+    () =>
+      nextQueueItem ? (
+        <button
+          type="button"
+          className={`pw-carousel-card is-right ${nextEntry ? `is-completed is-${nextEntry.outcome}` : ""}`}
+          data-testid="carousel-next-card"
+          data-card-state={nextEntry ? "completed" : "pending"}
+          onClick={() => switchToIndex(index + 1)}
+          aria-label={`切换到下一题：第 ${index + 2} 题`}
+        >
+          {nextEntry ? (
+            <span className={`pw-carousel-status is-${nextEntry.outcome}`}>
+              {OUTCOME_BADGE_LABELS[nextEntry.outcome]}
+            </span>
+          ) : null}
+          <div className="pw-ink-sheet-question is-preview">
+            {renderPaperQuestionContent(nextQueueItem, false)}
+          </div>
+        </button>
+      ) : null,
+    [nextQueueItem, nextEntry, switchToIndex, index],
+  );
 
   if (finished) {
     const entries = Object.values(results);
@@ -1173,56 +1252,6 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     (current.kind === "fill" && current.payload.variant === "output");
 
   const showReviewDrawer = showInkBoard && hasReviewContent && !reviewDrawerCollapsed;
-
-  const paperQuestionNode: React.ReactNode = showInkBoard
-    ? renderPaperQuestionContent(current, true)
-    : null;
-
-  const showCarouselWings = showInkBoard && !showSideColumn && inkStemOnPaper;
-  const prevQueueItem = showCarouselWings && index > 0 ? queue[index - 1] : null;
-  const nextQueueItem = showCarouselWings && index + 1 < queue.length ? queue[index + 1] : null;
-  const prevEntry = prevQueueItem ? results[prevQueueItem.id] : undefined;
-  const nextEntry = nextQueueItem ? results[nextQueueItem.id] : undefined;
-
-  const leftDeskWing: React.ReactNode = prevQueueItem ? (
-    <button
-      type="button"
-      className={`pw-carousel-card is-left ${prevEntry ? `is-completed is-${prevEntry.outcome}` : ""}`}
-      data-testid="carousel-prev-card"
-      data-card-state={prevEntry ? "completed" : "pending"}
-      onClick={() => switchToIndex(index - 1)}
-      aria-label={`切换到上一题：第 ${index} 题`}
-    >
-      {prevEntry ? (
-        <span className={`pw-carousel-status is-${prevEntry.outcome}`}>
-          {OUTCOME_BADGE_LABELS[prevEntry.outcome]}
-        </span>
-      ) : null}
-      <div className="pw-ink-sheet-question is-preview">
-        {renderPaperQuestionContent(prevQueueItem, false)}
-      </div>
-    </button>
-  ) : null;
-
-  const rightDeskWing: React.ReactNode = nextQueueItem ? (
-    <button
-      type="button"
-      className={`pw-carousel-card is-right ${nextEntry ? `is-completed is-${nextEntry.outcome}` : ""}`}
-      data-testid="carousel-next-card"
-      data-card-state={nextEntry ? "completed" : "pending"}
-      onClick={() => switchToIndex(index + 1)}
-      aria-label={`切换到下一题：第 ${index + 2} 题`}
-    >
-      {nextEntry ? (
-        <span className={`pw-carousel-status is-${nextEntry.outcome}`}>
-          {OUTCOME_BADGE_LABELS[nextEntry.outcome]}
-        </span>
-      ) : null}
-      <div className="pw-ink-sheet-question is-preview">
-        {renderPaperQuestionContent(nextQueueItem, false)}
-      </div>
-    </button>
-  ) : null;
 
   const showSideStem =
     !isStemPrintedOnPaper &&
@@ -1600,7 +1629,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           <div className="pw-progress-track">
             <div
               className="pw-progress-fill"
-              style={{ width: `${((index + 1) / queue.length) * 100}%` }}
+              style={{ transform: `scaleX(${Math.min(1, (index + 1) / queue.length)})` }}
             />
           </div>
         </div>

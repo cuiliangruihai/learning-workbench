@@ -20,10 +20,35 @@ export default defineConfig({
         });
       },
     },
+    {
+      name: "preload-primary-fonts",
+      transformIndexHtml: {
+        order: "post",
+        handler(_html, ctx) {
+          if (!ctx.bundle) return [];
+          return Object.keys(ctx.bundle)
+            .filter((file) =>
+              /^assets\/anthropic-(?:sans|mono)-300_800-normal-[\w-]+\.woff2$/.test(file),
+            )
+            .sort()
+            .map((file) => ({
+              tag: "link",
+              attrs: {
+                rel: "preload",
+                href: `/${file}`,
+                as: "font",
+                type: "font/woff2",
+                crossorigin: "",
+              },
+              injectTo: "head" as const,
+            }));
+        },
+      },
+    },
   ],
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "src"),
+      "@": path.resolve(import.meta.dirname, "src"),
     },
   },
   clearScreen: false,
@@ -33,25 +58,28 @@ export default defineConfig({
     strictPort: true,
     fs: {
       allow: [
-        __dirname,
-        path.resolve(__dirname, "../node_modules"),
-        path.resolve(__dirname, "../packages"),
+        import.meta.dirname,
+        path.resolve(import.meta.dirname, "../node_modules"),
+        path.resolve(import.meta.dirname, "../packages"),
       ],
     },
   },
   build: {
     target: ["safari17", "es2022"],
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         // Keep the runtimes cacheable across changes to UI and Markdown rules.
-        manualChunks: {
-          "react-core": ["react", "react/jsx-runtime", "react-dom/client"],
-          "codemirror-core": [
-            "@codemirror/state",
-            "@codemirror/view",
-            "@codemirror/language",
-            "@codemirror/commands",
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-core",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "codemirror-core",
+              test: /[\\/]node_modules[\\/]@codemirror[\\/](state|view|language|commands)[\\/]/,
+            },
           ],
         },
       },

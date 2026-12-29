@@ -28,6 +28,7 @@ import {
 import { InlineWordCard } from "./InlineWordCard";
 import {
   TabletSpellingPad,
+  type SpellingAnswer,
   type SpellingInputMode,
   type SpellingSubmission,
 } from "./TabletSpellingPad";
@@ -56,6 +57,11 @@ export interface EnglishWorkspaceViewProps {
 type ActiveStage =
   { kind: "hub" } | { kind: "practice"; mode: EnglishModeKey; tasks: EnglishPracticeTask[] };
 
+type TaskAnswer =
+  | SpellingAnswer
+  | { userAnswer: string; selfRating?: "success" | "almost" | "failed" }
+  | { userAnswer?: never; selfRating: "success" | "failed" };
+
 interface TaskOutcomeState {
   result: EnglishPracticeResult;
   selectedOption?: string;
@@ -65,6 +71,66 @@ interface TaskOutcomeState {
 
 const CORE_SKILLS: EnglishSkillKey[] = ["reading", "listening", "spelling", "speaking"];
 const MANUAL_REFRESH_WINDOW_MS = 30_000;
+const UNKNOWN_ANSWER = "__unknown__";
+const USAGE_RATINGS = [
+  { value: "success", label: "用得自然" },
+  { value: "almost", label: "基本可用" },
+  { value: "failed", label: "不会" },
+] as const;
+
+function isChoiceTask(task: EnglishPracticeTask) {
+  return task.task_type === "reading_choice" || task.task_type === "listening_choice";
+}
+
+function ChoiceOptions({
+  options,
+  outcome,
+  submitting,
+  onSelect,
+}: {
+  options?: string[];
+  outcome: TaskOutcomeState | null;
+  submitting: boolean;
+  onSelect: (option: string) => void;
+}) {
+  return (
+    <>
+      <div className="eng-options" role="group" aria-label="中文释义选项">
+        {options?.map((option, index) => {
+          const correct = option === outcome?.result.correct_answer;
+          const wrong = outcome && !outcome.result.is_correct && outcome.selectedOption === option;
+          const muted = outcome && !correct && !wrong;
+          return (
+            <button
+              key={option}
+              type="button"
+              disabled={Boolean(outcome) || submitting}
+              className={`eng-option ${correct ? "is-correct" : ""} ${wrong ? "is-wrong" : ""} ${muted ? "is-muted" : ""}`}
+              onClick={() => onSelect(option)}
+            >
+              <span className="eng-opt-num">{index + 1}</span>
+              <span className="eng-option-text">{option}</span>
+              {correct && <Check size={15} className="eng-opt-mark" />}
+              {wrong && <X size={15} className="eng-opt-mark" />}
+            </button>
+          );
+        })}
+      </div>
+      {!outcome && (
+        <div className="eng-unknown-row">
+          <button
+            type="button"
+            className="eng-link-muted"
+            disabled={submitting}
+            onClick={() => onSelect(UNKNOWN_ANSWER)}
+          >
+            不知道
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
 
 function SkillIcon({ mode }: { mode: EnglishModeKey }) {
   switch (mode) {
@@ -204,16 +270,13 @@ function SkillIcon({ mode }: { mode: EnglishModeKey }) {
 }
 
 function taskTerm(task: EnglishPracticeTask, item: EnglishItem | null): string {
-  return (
-    task.item_text?.trim() ||
-    task.word_card_item?.text?.trim() ||
-    item?.text?.trim() ||
-    (task.task_type === "reading_choice"
-      ? task.prompt.trim()
-      : task.task_type === "spelling_input" || task.task_type === "speaking_self_check"
-        ? task.correct_answer.trim()
-        : "")
-  );
+  const term = task.item_text?.trim() || task.word_card_item?.text?.trim() || item?.text?.trim();
+  if (term) return term;
+  if (task.task_type === "reading_choice") return task.prompt.trim();
+  if (task.task_type === "spelling_input" || task.task_type === "speaking_self_check") {
+    return task.correct_answer.trim();
+  }
+  return "";
 }
 
 function buildDisplayWordCard(
@@ -230,9 +293,7 @@ function buildDisplayWordCard(
   const meaning =
     task.item_meaning_zh ||
     base?.meaning_zh ||
-    (task.task_type === "reading_choice" || task.task_type === "listening_choice"
-      ? task.correct_answer
-      : task.prompt);
+    (isChoiceTask(task) ? task.correct_answer : task.prompt);
   return {
     id: task.item_id,
     text,
@@ -309,14 +370,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
   const audioAbortRef = useRef<AbortController | null>(null);
   const audioSeqRef = useRef(0);
   const sourceAudioRef = useRef<HTMLAudioElement | null>(null);
-  const lastSubmissionRef = useRef<{
-    taskId: string;
-    payload: { user_answer?: string; self_rating?: string };
-    meta?: {
-      selectedOption?: string;
-      spellingSubmission?: Omit<SpellingSubmission, "isCorrect">;
-    };
-  } | null>(null);
+  const lastSubmissionRef = useRef<{ taskId: string; answer: TaskAnswer } | null>(null);
   const lastRefreshAtRef = useRef<number | null>(null);
   const consecutiveRefreshRef = useRef(0);
 
@@ -508,11 +562,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     setAudioLoading(false);
 
     if (!currentTask) return;
-    if (
-      (currentTask.task_type === "reading_choice" ||
-        currentTask.task_type === "listening_choice") &&
-      !currentTask.source_audio_url
-    ) {
+    if (isChoiceTask(currentTask) && !currentTask.source_audio_url) {
       const term = taskTerm(currentTask, null);
       if (term) void playWordAudio(term, { autoPlay: true });
     }
@@ -547,38 +597,29 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     return () => controller.abort();
   }, [currentTask?.id]);
 
-  const executeSubmit = useCallback(
-    async (
-      task: EnglishPracticeTask,
-      payload: { user_answer?: string; self_rating?: string },
-      meta?: {
-        selectedOption?: string;
-        spellingSubmission?: Omit<SpellingSubmission, "isCorrect">;
-      },
-    ) => {
-      if (submittingRef.current || outcomesRef.current[task.id]) return;
+  const submitAnswer = useCallback(
+    async (answer: TaskAnswer) => {
+      const task = currentTask;
+      if (!task || submittingRef.current || outcomesRef.current[task.id]) return;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitError(null);
-      lastSubmissionRef.current = { taskId: task.id, payload, meta };
+      lastSubmissionRef.current = { taskId: task.id, answer };
 
       try {
-        const result = await submitEnglishTask(task.id, payload);
+        const result = await submitEnglishTask(task.id, {
+          user_answer: answer.userAnswer,
+          self_rating: answer.selfRating,
+        });
         submittedItemIdsRef.current.add(task.item_id);
-
-        const spellingSub: SpellingSubmission | undefined = meta?.spellingSubmission
-          ? {
-              ...meta.spellingSubmission,
-              isCorrect: result.is_correct,
-            }
-          : undefined;
 
         setOutcomes((prev) => ({
           ...prev,
           [task.id]: {
             result,
-            selectedOption: meta?.selectedOption,
-            spellingSubmission: spellingSub,
+            selectedOption: answer.userAnswer,
+            spellingSubmission:
+              "via" in answer ? { ...answer, isCorrect: result.is_correct } : undefined,
             rewriteCompleted: task.task_type !== "spelling_input" || result.is_correct,
           },
         }));
@@ -604,7 +645,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
         setSubmitting(false);
       }
     },
-    [playWordAudio, taskItem],
+    [currentTask, playWordAudio, taskItem],
   );
 
   const returnToHub = useCallback(() => {
@@ -690,96 +731,59 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [advancePractice, audioPlaying, currentOutcome, currentTask, shouldAutoAdvance]);
 
+  const revealSpeaking = useCallback(() => {
+    if (!currentTask) return;
+    setSpeakingRevealed(true);
+    const term = taskTerm(currentTask, taskItem);
+    if (term) void playWordAudio(term);
+  }, [currentTask, playWordAudio, taskItem]);
+
   useEffect(() => {
+    if (!currentTask) return;
+    const choice = isChoiceTask(currentTask);
+    const speaking = currentTask.task_type === "speaking_self_check";
+    const canReplay =
+      choice ||
+      (speaking && speakingRevealed) ||
+      (currentTask.task_type === "spelling_input" && currentOutcome);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      if (stage.kind !== "practice" || !currentTask) return;
+      if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+      const confirm = e.key === "Enter" || e.key === " ";
 
-      if (
-        currentTask.task_type === "reading_choice" ||
-        currentTask.task_type === "listening_choice"
-      ) {
-        if (e.key.toLowerCase() === "r") {
-          e.preventDefault();
-          replayCurrentAudio();
-          return;
-        }
-        if (currentOutcome) {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            advancePractice();
-          }
-          return;
-        }
-        if (/^[1-4]$/.test(e.key)) {
-          const opt = currentTask.options?.[Number(e.key) - 1];
-          if (opt) {
-            e.preventDefault();
-            void executeSubmit(currentTask, { user_answer: opt }, { selectedOption: opt });
-          }
-        } else if (e.key === " " || e.key === "Enter") {
-          e.preventDefault();
-          void executeSubmit(
-            currentTask,
-            { user_answer: "__unknown__" },
-            { selectedOption: "__unknown__" },
-          );
-        }
+      if (canReplay && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        replayCurrentAudio();
         return;
       }
 
-      if (currentTask.task_type === "speaking_self_check") {
-        if (e.key.toLowerCase() === "r" && speakingRevealed) {
-          e.preventDefault();
-          replayCurrentAudio();
-          return;
-        }
-        if (!speakingRevealed) {
-          if (e.key === " " || e.key === "Enter") {
-            e.preventDefault();
-            setSpeakingRevealed(true);
-            const term = taskTerm(currentTask, taskItem);
-            if (term) void playWordAudio(term, { autoPlay: true });
-          }
-          return;
-        }
-        if (!currentOutcome) {
-          if (e.key === "1") {
-            e.preventDefault();
-            void executeSubmit(currentTask, { self_rating: "success" });
-          } else if (e.key === "2") {
-            e.preventDefault();
-            void executeSubmit(currentTask, { self_rating: "failed" });
-          }
-          return;
-        }
-        if (e.key === "Enter" || e.key === " ") {
+      if (currentOutcome) {
+        if (confirm && currentOutcome.rewriteCompleted) {
           e.preventDefault();
           advancePractice();
         }
         return;
       }
 
-      if (currentTask.task_type === "spelling_input" && currentOutcome) {
-        if (e.key.toLowerCase() === "r") {
+      if (choice) {
+        if (!confirm && !/^[1-4]$/.test(e.key)) return;
+        const userAnswer = confirm ? UNKNOWN_ANSWER : currentTask.options?.[Number(e.key) - 1];
+        if (userAnswer) {
           e.preventDefault();
-          replayCurrentAudio();
-          return;
-        }
-        if ((e.key === "Enter" || e.key === " ") && currentOutcome.rewriteCompleted) {
-          e.preventDefault();
-          advancePractice();
+          void submitAnswer({ userAnswer });
         }
         return;
       }
 
-      if (currentTask.task_type === "usage_self_check") {
-        if (currentOutcome && (e.key === "Enter" || e.key === " ")) {
-          e.preventDefault();
-          advancePractice();
-        }
+      if (!speaking) return;
+      if (!speakingRevealed && confirm) {
+        e.preventDefault();
+        revealSpeaking();
+      } else if (speakingRevealed && (e.key === "1" || e.key === "2")) {
+        e.preventDefault();
+        void submitAnswer({ selfRating: e.key === "1" ? "success" : "failed" });
       }
     };
 
@@ -789,12 +793,10 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     advancePractice,
     currentOutcome,
     currentTask,
-    executeSubmit,
-    playWordAudio,
     replayCurrentAudio,
+    revealSpeaking,
     speakingRevealed,
-    stage.kind,
-    taskItem,
+    submitAnswer,
   ]);
 
   const skillCounts = useMemo(() => {
@@ -818,6 +820,25 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
   }, [skillCounts, today?.weak_skill]);
 
   const displayCardItem = currentTask ? buildDisplayWordCard(currentTask, taskItem) : null;
+  const result = currentOutcome?.result;
+  const needsRewrite = currentOutcome && !currentOutcome.rewriteCompleted;
+  const resultCard = currentTask && displayCardItem && result && (
+    <InlineWordCard
+      item={displayCardItem}
+      skill={currentTask.skill}
+      scoreBefore={result.new_skill_score - result.score_change}
+      scoreAfter={result.new_skill_score}
+      scoreDelta={result.score_change}
+      linkedSkill={currentTask.task_type === "usage_self_check" ? undefined : result.linked_skill}
+      linkedDelta={result.linked_score_change}
+      outcome={result.is_correct ? "correct" : "wrong"}
+      audioPlaying={audioPlaying}
+      onPlayAudio={replayCurrentAudio}
+      onContinue={advancePractice}
+      continueDisabled={Boolean(needsRewrite)}
+      continueLabel={needsRewrite ? "先重写一遍" : "下一题"}
+    />
+  );
 
   return (
     <div className="eng-shell" data-testid="english-view">
@@ -1022,7 +1043,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
               <div
                 className="eng-session-rail-fill"
                 style={{
-                  width: `${Math.round(((taskIndex + (currentOutcome ? 1 : 0)) / stage.tasks.length) * 100)}%`,
+                  transform: `scaleX(${Math.min(1, Math.max(0, (taskIndex + (currentOutcome ? 1 : 0)) / stage.tasks.length))})`,
                 }}
               />
             </div>
@@ -1037,7 +1058,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   onClick={() => {
                     const last = lastSubmissionRef.current;
                     if (last && last.taskId === currentTask.id) {
-                      void executeSubmit(currentTask, last.payload, last.meta);
+                      void submitAnswer(last.answer);
                     }
                   }}
                 >
@@ -1046,110 +1067,30 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
               </div>
             )}
 
-            {/* READING */}
-            {currentTask.task_type === "reading_choice" && (
+            {isChoiceTask(currentTask) && (
               <div key={currentTask.id} className="eng-choice-stage">
                 <div className="eng-word-hero">
-                  <button
-                    type="button"
-                    className="eng-word-speak-btn"
-                    onClick={replayCurrentAudio}
-                    disabled={audioLoading}
-                    title="播放发音 (R)"
-                  >
-                    <span className="eng-word-display">{currentTask.prompt}</span>
-                    <Volume2
-                      size={17}
-                      className={`eng-word-speak-icon ${audioPlaying ? "is-playing" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  {displayCardItem.phonetic && (
-                    <span className="eng-phonetic">{displayCardItem.phonetic}</span>
-                  )}
-                  {audioError && <span className="eng-ocr-hint">{audioError}</span>}
-                </div>
-
-                <div className="eng-options" role="group" aria-label="中文释义选项">
-                  {currentTask.options?.map((option, idx) => {
-                    const isCorrectOpt = Boolean(
-                      currentOutcome && option === currentOutcome.result.correct_answer,
-                    );
-                    const isWrongSelected = Boolean(
-                      currentOutcome &&
-                      !currentOutcome.result.is_correct &&
-                      currentOutcome.selectedOption === option,
-                    );
-                    const isMuted = Boolean(currentOutcome && !isCorrectOpt && !isWrongSelected);
-                    return (
+                  {currentTask.task_type === "reading_choice" ? (
+                    <>
                       <button
-                        key={option}
                         type="button"
-                        disabled={Boolean(currentOutcome) || submitting}
-                        className={`eng-option ${isCorrectOpt ? "is-correct" : ""} ${
-                          isWrongSelected ? "is-wrong" : ""
-                        } ${isMuted ? "is-muted" : ""}`}
-                        onClick={() =>
-                          void executeSubmit(
-                            currentTask,
-                            { user_answer: option },
-                            { selectedOption: option },
-                          )
-                        }
+                        className="eng-word-speak-btn"
+                        onClick={replayCurrentAudio}
+                        disabled={audioLoading}
+                        title="播放发音 (R)"
                       >
-                        <span className="eng-opt-num">{idx + 1}</span>
-                        <span className="eng-option-text">{option}</span>
-                        {isCorrectOpt && <Check size={15} className="eng-opt-mark" />}
-                        {isWrongSelected && <X size={15} className="eng-opt-mark" />}
+                        <span className="eng-word-display">{currentTask.prompt}</span>
+                        <Volume2
+                          size={17}
+                          className={`eng-word-speak-icon ${audioPlaying ? "is-playing" : ""}`}
+                          aria-hidden="true"
+                        />
                       </button>
-                    );
-                  })}
-                </div>
-
-                {!currentOutcome && (
-                  <div className="eng-unknown-row">
-                    <button
-                      type="button"
-                      className="eng-link-muted"
-                      disabled={submitting}
-                      onClick={() =>
-                        void executeSubmit(
-                          currentTask,
-                          { user_answer: "__unknown__" },
-                          { selectedOption: "__unknown__" },
-                        )
-                      }
-                    >
-                      不知道
-                    </button>
-                  </div>
-                )}
-
-                {currentOutcome && (
-                  <InlineWordCard
-                    item={displayCardItem}
-                    skill={currentTask.skill}
-                    scoreBefore={
-                      currentOutcome.result.new_skill_score - currentOutcome.result.score_change
-                    }
-                    scoreAfter={currentOutcome.result.new_skill_score}
-                    scoreDelta={currentOutcome.result.score_change}
-                    linkedSkill={currentOutcome.result.linked_skill}
-                    linkedDelta={currentOutcome.result.linked_score_change}
-                    outcome={currentOutcome.result.is_correct ? "correct" : "wrong"}
-                    audioPlaying={audioPlaying}
-                    onPlayAudio={replayCurrentAudio}
-                    onContinue={advancePractice}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* LISTENING */}
-            {currentTask.task_type === "listening_choice" && (
-              <div key={currentTask.id} className="eng-choice-stage">
-                <div className="eng-word-hero">
-                  {currentTask.source_audio_url ? (
+                      {displayCardItem.phonetic && (
+                        <span className="eng-phonetic">{displayCardItem.phonetic}</span>
+                      )}
+                    </>
+                  ) : currentTask.source_audio_url ? (
                     <div className="eng-source-audio">
                       <audio
                         ref={sourceAudioRef}
@@ -1179,78 +1120,13 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   {audioError && <span className="eng-ocr-hint">{audioError}</span>}
                 </div>
 
-                <div className="eng-options" role="group" aria-label="中文释义选项">
-                  {currentTask.options?.map((option, idx) => {
-                    const isCorrectOpt = Boolean(
-                      currentOutcome && option === currentOutcome.result.correct_answer,
-                    );
-                    const isWrongSelected = Boolean(
-                      currentOutcome &&
-                      !currentOutcome.result.is_correct &&
-                      currentOutcome.selectedOption === option,
-                    );
-                    const isMuted = Boolean(currentOutcome && !isCorrectOpt && !isWrongSelected);
-                    return (
-                      <button
-                        key={option}
-                        type="button"
-                        disabled={Boolean(currentOutcome) || submitting}
-                        className={`eng-option ${isCorrectOpt ? "is-correct" : ""} ${
-                          isWrongSelected ? "is-wrong" : ""
-                        } ${isMuted ? "is-muted" : ""}`}
-                        onClick={() =>
-                          void executeSubmit(
-                            currentTask,
-                            { user_answer: option },
-                            { selectedOption: option },
-                          )
-                        }
-                      >
-                        <span className="eng-opt-num">{idx + 1}</span>
-                        <span className="eng-option-text">{option}</span>
-                        {isCorrectOpt && <Check size={15} className="eng-opt-mark" />}
-                        {isWrongSelected && <X size={15} className="eng-opt-mark" />}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {!currentOutcome && (
-                  <div className="eng-unknown-row">
-                    <button
-                      type="button"
-                      className="eng-link-muted"
-                      disabled={submitting}
-                      onClick={() =>
-                        void executeSubmit(
-                          currentTask,
-                          { user_answer: "__unknown__" },
-                          { selectedOption: "__unknown__" },
-                        )
-                      }
-                    >
-                      不知道
-                    </button>
-                  </div>
-                )}
-
-                {currentOutcome && (
-                  <InlineWordCard
-                    item={displayCardItem}
-                    skill={currentTask.skill}
-                    scoreBefore={
-                      currentOutcome.result.new_skill_score - currentOutcome.result.score_change
-                    }
-                    scoreAfter={currentOutcome.result.new_skill_score}
-                    scoreDelta={currentOutcome.result.score_change}
-                    linkedSkill={currentOutcome.result.linked_skill}
-                    linkedDelta={currentOutcome.result.linked_score_change}
-                    outcome={currentOutcome.result.is_correct ? "correct" : "wrong"}
-                    audioPlaying={audioPlaying}
-                    onPlayAudio={replayCurrentAudio}
-                    onContinue={advancePractice}
-                  />
-                )}
+                <ChoiceOptions
+                  options={currentTask.options}
+                  outcome={currentOutcome}
+                  submitting={submitting}
+                  onSelect={(userAnswer) => void submitAnswer({ userAnswer })}
+                />
+                {resultCard}
               </div>
             )}
 
@@ -1263,57 +1139,29 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                     <button
                       type="button"
                       className="eng-btn eng-btn-primary"
-                      onClick={() => {
-                        setSpeakingRevealed(true);
-                        const term = taskTerm(currentTask, taskItem);
-                        if (term) void playWordAudio(term, { autoPlay: true });
-                      }}
+                      onClick={revealSpeaking}
                     >
                       <span>显示英文</span>
                     </button>
                   )}
                 </div>
 
-                {speakingRevealed && (
+                {speakingRevealed && !currentOutcome && (
                   <InlineWordCard
                     item={displayCardItem}
                     skill={currentTask.skill}
-                    scoreBefore={
-                      currentOutcome
-                        ? currentOutcome.result.new_skill_score - currentOutcome.result.score_change
-                        : displayCardItem.skills?.speaking
-                    }
-                    scoreAfter={
-                      currentOutcome
-                        ? currentOutcome.result.new_skill_score
-                        : displayCardItem.skills?.speaking
-                    }
-                    scoreDelta={currentOutcome?.result.score_change}
-                    linkedSkill={currentOutcome?.result.linked_skill}
-                    linkedDelta={currentOutcome?.result.linked_score_change}
-                    outcome={
-                      currentOutcome
-                        ? currentOutcome.result.is_correct
-                          ? "correct"
-                          : "wrong"
-                        : null
-                    }
+                    scoreBefore={displayCardItem.skills?.speaking}
+                    scoreAfter={displayCardItem.skills?.speaking}
                     submitting={submitting}
                     audioPlaying={audioPlaying}
                     onPlayAudio={replayCurrentAudio}
-                    speakingActions={
-                      !currentOutcome
-                        ? {
-                            onKnown: () =>
-                              void executeSubmit(currentTask, { self_rating: "success" }),
-                            onUnknown: () =>
-                              void executeSubmit(currentTask, { self_rating: "failed" }),
-                          }
-                        : undefined
-                    }
-                    onContinue={currentOutcome ? advancePractice : undefined}
+                    speakingActions={{
+                      onKnown: () => void submitAnswer({ selfRating: "success" }),
+                      onUnknown: () => void submitAnswer({ selfRating: "failed" }),
+                    }}
                   />
                 )}
+                {speakingRevealed && resultCard}
               </div>
             )}
 
@@ -1326,37 +1174,13 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   submitted={currentOutcome?.spellingSubmission ?? null}
                   submitting={submitting}
                   rewriteCompleted={Boolean(currentOutcome?.rewriteCompleted)}
-                  onSubmit={(sub) => {
-                    const payload: { user_answer?: string; self_rating?: string } = {
-                      user_answer: sub.userAnswer,
-                      ...(sub.selfRating ? { self_rating: sub.selfRating } : {}),
-                    };
-                    void executeSubmit(currentTask, payload, { spellingSubmission: sub });
-                  }}
+                  onSubmit={submitAnswer}
                   onRewriteComplete={markRewriteComplete}
                   onContinue={currentOutcome?.rewriteCompleted ? advancePractice : undefined}
                   onPlayAudio={replayCurrentAudio}
                 />
 
-                {currentOutcome && (
-                  <InlineWordCard
-                    item={displayCardItem}
-                    skill={currentTask.skill}
-                    scoreBefore={
-                      currentOutcome.result.new_skill_score - currentOutcome.result.score_change
-                    }
-                    scoreAfter={currentOutcome.result.new_skill_score}
-                    scoreDelta={currentOutcome.result.score_change}
-                    linkedSkill={currentOutcome.result.linked_skill}
-                    linkedDelta={currentOutcome.result.linked_score_change}
-                    outcome={currentOutcome.result.is_correct ? "correct" : "wrong"}
-                    audioPlaying={audioPlaying}
-                    onPlayAudio={replayCurrentAudio}
-                    onContinue={advancePractice}
-                    continueDisabled={!currentOutcome.rewriteCompleted}
-                    continueLabel={currentOutcome.rewriteCompleted ? "下一题" : "先重写一遍"}
-                  />
-                )}
+                {resultCard}
               </div>
             )}
 
@@ -1387,60 +1211,22 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   </div>
                 ) : !currentOutcome ? (
                   <div className="eng-speaking-rating">
-                    <button
-                      type="button"
-                      className="eng-btn eng-btn-primary"
-                      disabled={submitting}
-                      onClick={() =>
-                        void executeSubmit(currentTask, {
-                          user_answer: usageDraft,
-                          self_rating: "success",
-                        })
-                      }
-                    >
-                      用得自然
-                    </button>
-                    <button
-                      type="button"
-                      className="eng-btn eng-btn-ghost"
-                      disabled={submitting}
-                      onClick={() =>
-                        void executeSubmit(currentTask, {
-                          user_answer: usageDraft,
-                          self_rating: "almost",
-                        })
-                      }
-                    >
-                      基本可用
-                    </button>
-                    <button
-                      type="button"
-                      className="eng-btn eng-btn-ghost"
-                      disabled={submitting}
-                      onClick={() =>
-                        void executeSubmit(currentTask, {
-                          user_answer: usageDraft,
-                          self_rating: "failed",
-                        })
-                      }
-                    >
-                      不会
-                    </button>
+                    {USAGE_RATINGS.map(({ value, label }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={`eng-btn ${value === "success" ? "eng-btn-primary" : "eng-btn-ghost"}`}
+                        disabled={submitting}
+                        onClick={() =>
+                          void submitAnswer({ userAnswer: usageDraft, selfRating: value })
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 ) : (
-                  <InlineWordCard
-                    item={displayCardItem}
-                    skill={currentTask.skill}
-                    scoreBefore={
-                      currentOutcome.result.new_skill_score - currentOutcome.result.score_change
-                    }
-                    scoreAfter={currentOutcome.result.new_skill_score}
-                    scoreDelta={currentOutcome.result.score_change}
-                    outcome={currentOutcome.result.is_correct ? "correct" : "wrong"}
-                    audioPlaying={audioPlaying}
-                    onPlayAudio={replayCurrentAudio}
-                    onContinue={advancePractice}
-                  />
+                  resultCard
                 )}
               </div>
             )}

@@ -105,7 +105,7 @@ test('取消后重新打开设置，迟到的旧响应不能覆盖本次编辑',
   await finished;
   await dialog.getByRole('button', { name: '保存并检查' }).click();
   await open.click();
-  await expect(math).toHaveValue(draft, { timeout: 2000 });
+  await expect(math).toHaveValue(draft);
 });
 
 for (const [label, width] of [
@@ -169,7 +169,9 @@ test('首页按需加载编辑器，打开笔记后才请求编辑器和公式�
 test('编辑器资源加载失败时仍可使用首页和源码编辑', async ({
   page,
   connectEnglish,
+  browserErrors,
 }) => {
+  browserErrors.allowConsoleError(/ERR_FAILED|Failed to load resource/);
   await connectEnglish();
   await page.route('**/assets/NoteEditor-*.js', (route) => route.abort());
   await page.getByTestId('open-md-editor-icon').click();

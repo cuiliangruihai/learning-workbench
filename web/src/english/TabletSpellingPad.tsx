@@ -25,11 +25,14 @@ import type { EnglishPracticeTask } from "./types";
 
 export type SpellingInputMode = "tablet" | "keyboard";
 
-export interface SpellingSubmission {
+export interface SpellingAnswer {
   userAnswer: string;
-  isCorrect: boolean;
   via: "ocr" | "keyboard" | "self-grade" | "skip";
   selfRating?: "success" | "failed";
+}
+
+export interface SpellingSubmission extends SpellingAnswer {
+  isCorrect: boolean;
 }
 
 export interface TabletSpellingPadProps {
@@ -38,11 +41,7 @@ export interface TabletSpellingPadProps {
   submitted: SpellingSubmission | null;
   submitting: boolean;
   rewriteCompleted: boolean;
-  onSubmit: (submission: {
-    userAnswer: string;
-    via: SpellingSubmission["via"];
-    selfRating?: "success" | "failed";
-  }) => void;
+  onSubmit: (submission: SpellingAnswer) => void;
   onRewriteComplete: () => void;
   onContinue?: () => void;
   onPlayAudio?: () => void;
@@ -444,6 +443,39 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       ? diffSpelling(submitted.userAnswer, task.correct_answer)
       : null;
 
+  const selfGradeButtons = (wrongAnswer: string) => (
+    <>
+      <button
+        type="button"
+        className="eng-cand-chip is-good"
+        disabled={submitting}
+        onClick={() =>
+          onSubmit({
+            userAnswer: task.correct_answer,
+            via: "self-grade",
+            selfRating: "success",
+          })
+        }
+      >
+        写对了
+      </button>
+      <button
+        type="button"
+        className="eng-cand-chip is-bad"
+        disabled={submitting}
+        onClick={() =>
+          onSubmit({
+            userAnswer: wrongAnswer,
+            via: "self-grade",
+            selfRating: "failed",
+          })
+        }
+      >
+        写错了
+      </button>
+    </>
+  );
+
   return (
     <div className="eng-spelling-stage" data-testid="eng-tablet-spelling-pad">
       <div className="eng-spelling-prompt">
@@ -648,38 +680,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
                         自评
                       </button>
                     )}
-                    {!isRewritePhase && ocr.showSelfGrade && (
-                      <>
-                        <button
-                          type="button"
-                          className="eng-cand-chip is-good"
-                          disabled={submitting}
-                          onClick={() =>
-                            onSubmit({
-                              userAnswer: task.correct_answer,
-                              via: "self-grade",
-                              selfRating: "success",
-                            })
-                          }
-                        >
-                          写对了
-                        </button>
-                        <button
-                          type="button"
-                          className="eng-cand-chip is-bad"
-                          disabled={submitting}
-                          onClick={() =>
-                            onSubmit({
-                              userAnswer: ocr.recognizedText,
-                              via: "self-grade",
-                              selfRating: "failed",
-                            })
-                          }
-                        >
-                          写错了
-                        </button>
-                      </>
-                    )}
+                    {!isRewritePhase && ocr.showSelfGrade && selfGradeButtons(ocr.recognizedText)}
                   </div>
                 ) : hasStrokes ? (
                   ocr.pendingCountdown ? (
@@ -687,38 +688,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
                   ) : ocr.result && !ocr.result.text ? (
                     <div className="eng-ocr-result-group">
                       <span className="eng-ocr-hint">未认清</span>
-                      {!isRewritePhase && (
-                        <>
-                          <button
-                            type="button"
-                            className="eng-cand-chip is-good"
-                            disabled={submitting}
-                            onClick={() =>
-                              onSubmit({
-                                userAnswer: task.correct_answer,
-                                via: "self-grade",
-                                selfRating: "success",
-                              })
-                            }
-                          >
-                            写对了
-                          </button>
-                          <button
-                            type="button"
-                            className="eng-cand-chip is-bad"
-                            disabled={submitting}
-                            onClick={() =>
-                              onSubmit({
-                                userAnswer: "",
-                                via: "self-grade",
-                                selfRating: "failed",
-                              })
-                            }
-                          >
-                            写错了
-                          </button>
-                        </>
-                      )}
+                      {!isRewritePhase && selfGradeButtons("")}
                     </div>
                   ) : null
                 ) : null

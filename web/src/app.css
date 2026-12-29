@@ -401,6 +401,7 @@ body,
   border-left: 1px solid var(--mw-border-strong);
   box-shadow: var(--mw-shadow-drawer);
   z-index: 40;
+  contain: layout style;
   animation: wb-drawer-right-in var(--wb-dur-move) var(--wb-spring-fluid) backwards;
 }
 
@@ -558,7 +559,6 @@ body,
   padding: 0 12px;
   border-bottom: 1px solid var(--mw-border);
   background: var(--mw-surface);
-  backdrop-filter: blur(12px);
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
@@ -782,6 +782,7 @@ body,
   flex-shrink: 0;
   background: var(--mw-sidebar-bg);
   min-height: 0;
+  contain: layout style;
 }
 
 .mw-sidebar-left {
@@ -801,10 +802,6 @@ body,
   padding: 0 4px;
   border-bottom: 1px solid var(--mw-border);
   flex-shrink: 0;
-}
-
-.mw-sidebar-tabs-2 {
-  grid-template-columns: repeat(2, 1fr);
 }
 
 .mw-sidebar-tabs button {
@@ -848,18 +845,6 @@ body,
   height: 2px;
   border-radius: 999px;
   background: var(--mw-accent);
-}
-
-.mw-sidebar-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--mw-border);
-  font-size: 12.5px;
-  font-weight: 500;
-  flex-shrink: 0;
 }
 
 .mw-sidebar-body {
@@ -1246,7 +1231,7 @@ body,
   min-height: 0;
   display: flex;
   flex-direction: column;
-  animation: wb-view-fade 190ms var(--wb-ease-out-expo) backwards;
+  animation: wb-view-fade 120ms var(--wb-ease-out-expo) backwards;
 }
 
 .mw-source-editor {
@@ -1271,38 +1256,8 @@ body,
 }
 
 /* ==========================================================================
-   6. Shared Buttons, Welcome & Error Banner
+   6. Shared Buttons & Error Banner
    ========================================================================== */
-
-.mw-welcome {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  height: 100%;
-  padding: 24px;
-  text-align: center;
-}
-
-.mw-welcome h1 {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.mw-welcome p {
-  margin: 0;
-  color: var(--mw-text-muted);
-  font-size: 14px;
-}
-
-.mw-welcome-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 6px;
-}
 
 .mw-primary-btn,
 .mw-secondary-btn {
@@ -1353,15 +1308,6 @@ body,
 
 .mw-secondary-btn:hover {
   background: var(--mw-hover);
-}
-
-.mw-stats-line {
-  font-size: 12px;
-  opacity: 0.7;
-}
-
-.mw-error {
-  color: #c53030 !important;
 }
 
 .mw-error-banner {
@@ -1533,6 +1479,7 @@ body,
   gap: 8px;
   z-index: 1000;
   pointer-events: none;
+  contain: layout style;
 }
 
 .mw-toast {

@@ -174,7 +174,33 @@ test('手写识别拒绝空白输入、检测源码更新重编译并处理异�
   });
   await assert.rejects(spawnErr.recognizePngBase64('img'), /ENOENT/);
 
-  // Silent child triggers command timeout and cleans up.
+  // stdout/stderr stream errors and diagnostic stderr output never crash the host process.
+  const streamErr = createHandwritingOcr({
+    platform: 'darwin',
+    existsSync: () => true,
+    statSync: () => ({ mtimeMs: 1 }),
+    spawnProcess: () => {
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {};
+      queueMicrotask(() => {
+        child.stderr.write('diagnostic warning\n');
+        child.stderr.emit('error', new Error('stderr pipe closed'));
+        child.stdout.emit('error', new Error('stdout read failed'));
+      });
+      return child;
+    },
+  });
+  await assert.rejects(
+    streamErr.recognizePngBase64('img'),
+    /stdout read failed/,
+  );
+
+  // A late reply or exit from a timed-out helper cannot interrupt the retry.
+  let previous;
   const slow = createHandwritingOcr({
     platform: 'darwin',
     existsSync: () => true,
@@ -189,6 +215,16 @@ test('手写识别拒绝空白输入、检测源码更新重编译并处理异�
       child.stdin = new PassThrough();
       child.stdout = new PassThrough();
       child.kill = () => {};
+      queueMicrotask(() => child.stdout.write('{"type":"ready"}\n'));
+      child.stdin.on('data', () => {
+        if (!previous) {
+          previous = child;
+          return;
+        }
+        previous.stdout.write('{"rawText":"old"}\n');
+        previous.emit('exit');
+        child.stdout.write('{"rawText":"new"}\n');
+      });
       return child;
     },
   });
@@ -197,6 +233,7 @@ test('手写识别拒绝空白输入、检测源码更新重编译并处理异�
   const hold = setInterval(() => {}, 10);
   try {
     await assert.rejects(slow.recognizePngBase64('img'), /超时/);
+    assert.equal((await slow.recognizePngBase64('retry')).text, 'new');
   } finally {
     clearInterval(hold);
   }

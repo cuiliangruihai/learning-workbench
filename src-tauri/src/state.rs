@@ -12,7 +12,7 @@ use mw_vault::{VaultStore, VaultWatcher};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter};
 
@@ -39,10 +39,12 @@ pub struct ActiveVault {
     pub _watcher: Option<VaultWatcher>,
 }
 
+#[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<Mutex<Option<ActiveVault>>>,
     /// Pure rebuildable SQLite FTS5 cache directory (`~/Library/Caches/myworld/`).
     pub cache_root: PathBuf,
+    pub(crate) startup_pending: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Default for AppState {
@@ -60,14 +62,40 @@ impl AppState {
         Self {
             inner: Arc::new(Mutex::new(None)),
             cache_root,
+            startup_pending: Arc::new((Mutex::new(false), Condvar::new())),
         }
     }
 
-    pub fn open_vault<R: tauri::Runtime>(
+    pub fn begin_startup_open(&self) {
+        if let Ok(mut pending) = self.startup_pending.0.lock() {
+            *pending = true;
+        }
+    }
+
+    pub fn finish_startup_open(&self) {
+        if let Ok(mut pending) = self.startup_pending.0.lock() {
+            *pending = false;
+            self.startup_pending.1.notify_all();
+        }
+    }
+
+    fn wait_for_startup_open(&self) {
+        let (lock, cvar) = &*self.startup_pending;
+        if let Ok(mut pending) = lock.lock() {
+            while *pending {
+                match cvar.wait(pending) {
+                    Ok(next) => pending = next,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    fn build_active_vault<R: tauri::Runtime>(
         &self,
         vault_root: PathBuf,
         app: Option<AppHandle<R>>,
-    ) -> MwResult<VaultStats> {
+    ) -> MwResult<(ActiveVault, VaultStats)> {
         let store = VaultStore::new(vault_root)?;
         let canonical_root = store.root().to_path_buf();
         let db_dir = self.cache_root.join(vault_id_hash(&canonical_root));
@@ -131,17 +159,55 @@ impl AppState {
         )
         .ok();
 
+        Ok((
+            ActiveVault {
+                store,
+                index,
+                learning,
+                _watcher: watcher,
+            },
+            stats,
+        ))
+    }
+
+    pub fn open_vault<R: tauri::Runtime>(
+        &self,
+        vault_root: PathBuf,
+        app: Option<AppHandle<R>>,
+    ) -> MwResult<VaultStats> {
+        let (active, stats) = self.build_active_vault(vault_root, app)?;
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| MwError::InvalidOperation("vault state lock poisoned".into()))?;
-        *guard = Some(ActiveVault {
-            store,
-            index,
-            learning,
-            _watcher: watcher,
-        });
+        *guard = Some(active);
         Ok(stats)
+    }
+
+    pub fn open_vault_if_unopened<R: tauri::Runtime>(
+        &self,
+        vault_root: PathBuf,
+        app: Option<AppHandle<R>>,
+    ) -> MwResult<Option<VaultStats>> {
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| MwError::InvalidOperation("vault state lock poisoned".into()))?;
+            if guard.is_some() {
+                return Ok(None);
+            }
+        }
+        let (active, stats) = self.build_active_vault(vault_root, app)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| MwError::InvalidOperation("vault state lock poisoned".into()))?;
+        if guard.is_some() {
+            return Ok(None);
+        }
+        *guard = Some(active);
+        Ok(Some(stats))
     }
 
     pub fn with_vault<T>(&self, f: impl FnOnce(&mut ActiveVault) -> MwResult<T>) -> MwResult<T> {
@@ -149,6 +215,14 @@ impl AppState {
             .inner
             .lock()
             .map_err(|_| MwError::InvalidOperation("vault state lock poisoned".into()))?;
+        if guard.is_none() {
+            drop(guard);
+            self.wait_for_startup_open();
+            guard = self
+                .inner
+                .lock()
+                .map_err(|_| MwError::InvalidOperation("vault state lock poisoned".into()))?;
+        }
         let active = guard
             .as_mut()
             .ok_or_else(|| MwError::NotFound("no vault is currently open".into()))?;
@@ -438,4 +512,50 @@ pub fn create_learning_attempt_op(
     input: CreateAttemptInput,
 ) -> MwResult<LearningAttemptRecord> {
     active.learning.create_attempt(input, now_ms())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_vault_waits_for_background_startup_and_respects_explicit_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let default_vault = tmp.path().join("default-vault");
+        let explicit_vault = tmp.path().join("explicit-vault");
+        fs::create_dir_all(&default_vault).unwrap();
+        fs::create_dir_all(&explicit_vault).unwrap();
+        fs::write(default_vault.join("a.md"), "# Default").unwrap();
+        fs::write(explicit_vault.join("b.md"), "# Explicit").unwrap();
+
+        let state = AppState {
+            cache_root: tmp.path().join("cache"),
+            ..AppState::new()
+        };
+        state.begin_startup_open();
+
+        let bg_state = state.clone();
+        let bg_vault = default_vault.clone();
+        let handle = std::thread::spawn(move || {
+            let opened = bg_state
+                .open_vault_if_unopened::<tauri::test::MockRuntime>(bg_vault, None)
+                .unwrap();
+            assert!(opened.is_some());
+            bg_state.finish_startup_open();
+        });
+
+        let stats = state
+            .with_vault(|active| active.index.get_stats())
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(stats.markdown_files, 1);
+
+        // Once a vault is open, background startup must not overwrite it.
+        let skipped = state
+            .open_vault_if_unopened::<tauri::test::MockRuntime>(explicit_vault, None)
+            .unwrap();
+        assert!(skipped.is_none());
+        let active = state.inner.lock().unwrap().take();
+        drop(active);
+    }
 }

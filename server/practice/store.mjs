@@ -171,7 +171,16 @@ export class PracticeStore {
   }
 
   ensureProgress(questionId) {
-    if (!this.state.progress[questionId]) {
+    if (
+      typeof questionId !== 'string' ||
+      !questionId ||
+      questionId === '__proto__' ||
+      questionId === 'constructor' ||
+      questionId === 'prototype'
+    ) {
+      throw Object.assign(new Error('无效的题目 ID。'), { status: 400 });
+    }
+    if (!Object.hasOwn(this.state.progress, questionId)) {
       this.state.progress[questionId] = { attempts: [] };
     }
     return this.state.progress[questionId];
@@ -370,7 +379,9 @@ export function buildSubjectSummaries(questions, state, now = new Date()) {
       subj.decks.push(deck);
     }
 
-    const prog = state.progress[q.id];
+    const prog = Object.hasOwn(state.progress, q.id)
+      ? state.progress[q.id]
+      : undefined;
     const attempted = (prog?.attempts?.length || 0) > 0;
     const mistake = Boolean(prog?.mistakeActive);
     const due = isFsrsDue(prog?.fsrs, nowMs);

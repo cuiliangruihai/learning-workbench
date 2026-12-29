@@ -266,9 +266,31 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 macos::apply_minimal_macos_chrome(&window);
             }
-            if let Some(vault_path) = default_vault_candidate() {
-                let state = app.state::<AppState>();
-                let _ = state.open_vault(vault_path, Some(app.handle().clone()));
+            let app_handle = app.handle().clone();
+            let startup_state = app.state::<AppState>().inner().clone();
+            let worker_state = startup_state.clone();
+            startup_state.begin_startup_open();
+            if std::thread::Builder::new()
+                .name("vault-startup".into())
+                .spawn(move || {
+                    struct StartupGuard(AppState);
+                    impl Drop for StartupGuard {
+                        fn drop(&mut self) {
+                            self.0.finish_startup_open();
+                        }
+                    }
+                    let _guard = StartupGuard(worker_state.clone());
+                    if let Some(vault_path) = default_vault_candidate() {
+                        if let Ok(Some(_)) = worker_state
+                            .open_vault_if_unopened(vault_path, Some(app_handle.clone()))
+                        {
+                            let _ = app_handle.emit("vault://ready", ());
+                        }
+                    }
+                })
+                .is_err()
+            {
+                startup_state.finish_startup_open();
             }
             Ok(())
         })

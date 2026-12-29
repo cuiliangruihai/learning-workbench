@@ -1,12 +1,18 @@
 import { useEffect, useState, type ComponentType } from "react";
 
+export type LazyPanel<Props extends object> = ComponentType<Props> & {
+  preload: () => Promise<void>;
+};
+
 // Newly mounted Suspense boundaries kept the loading message visible for ~300 ms
 // on localhost. Render on module resolution and skip the loading state on reopen.
-export function loadPanel<Props extends object>(load: () => Promise<ComponentType<Props>>) {
+export function loadPanel<Props extends object>(
+  load: () => Promise<ComponentType<Props>>,
+): LazyPanel<Props> {
   let cached: ComponentType<Props> | undefined;
   let pending: Promise<ComponentType<Props>> | undefined;
 
-  return function Panel(props: Props) {
+  const Panel: LazyPanel<Props> = function Panel(props: Props) {
     const [Component, setComponent] = useState(() => cached);
     const [failed, setFailed] = useState(false);
 
@@ -43,4 +49,19 @@ export function loadPanel<Props extends object>(load: () => Promise<ComponentTyp
       </p>
     );
   };
+
+  Panel.preload = () => {
+    if (cached) return Promise.resolve();
+    pending ??= load();
+    return pending.then(
+      (panel) => {
+        cached = panel;
+      },
+      () => {
+        pending = undefined;
+      },
+    );
+  };
+
+  return Panel;
 }

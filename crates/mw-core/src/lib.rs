@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -49,7 +51,10 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> i64 {
-        chrono::Utc::now().timestamp_millis()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
     }
 }
 
@@ -207,7 +212,11 @@ pub fn vault_id_hash(vault_root: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(vault_root.to_string_lossy().as_bytes());
     let digest = hasher.finalize();
-    hex::encode(&digest[..8])
+    let mut out = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,5 +645,14 @@ mod tests {
         assert!(VaultPath::parse("AGENTS.md").unwrap().is_recent_excluded());
         assert!(VaultPath::parse("What I Own/Clothes/t.md").unwrap().is_activity_excluded());
         assert!(!VaultPath::parse("knowledge/积分理解.md").unwrap().is_recent_excluded());
+    }
+
+    #[test]
+    fn vault_id_hash_and_system_clock_work_without_extra_crates() {
+        let hash = vault_id_hash(Path::new("/tmp/learning-workbench-vault"));
+        assert_eq!(hash.len(), 16);
+        assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(hash, vault_id_hash(Path::new("/tmp/learning-workbench-vault")));
+        assert!(SystemClock.now_ms() > 1_700_000_000_000);
     }
 }

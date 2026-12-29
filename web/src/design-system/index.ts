@@ -75,13 +75,6 @@ export function topicColor(tag: string, theme?: ResolvedTheme): string {
   return `var(--mw-topic-${idx}, ${TOPIC_PALETTE_LIGHT[idx]})`;
 }
 
-export function topicColorByIndex(index: number, theme?: ResolvedTheme): string {
-  const normalized = ((index % TOPIC_PALETTE_SIZE) + TOPIC_PALETTE_SIZE) % TOPIC_PALETTE_SIZE;
-  if (theme === "light") return TOPIC_PALETTE_LIGHT[normalized];
-  if (theme === "dark") return TOPIC_PALETTE_DARK[normalized];
-  return `var(--mw-topic-${normalized}, ${TOPIC_PALETTE_LIGHT[normalized]})`;
-}
-
 export function getSystemPrefersDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return false;

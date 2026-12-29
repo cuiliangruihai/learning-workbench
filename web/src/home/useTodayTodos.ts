@@ -134,29 +134,58 @@ export function useTodayTodos(
   const englishDone =
     englishChecked ||
     (summary?.pending === 0 && !summary.skills.some((skill) => skill.key === "course"));
-  const progress = {
-    total:
-      manualTodos.length +
-      (source === "vault" ? practice.subjectItems.length : 0) +
-      (summary ? 1 : 0),
-    done:
-      manualDone + (source === "vault" ? practice.completed : 0) + (summary && englishDone ? 1 : 0),
-  };
+  const progress = useMemo(
+    () => ({
+      total:
+        manualTodos.length +
+        (source === "vault" ? practice.subjectItems.length : 0) +
+        (summary ? 1 : 0),
+      done:
+        manualDone +
+        (source === "vault" ? practice.completed : 0) +
+        (summary && englishDone ? 1 : 0),
+    }),
+    [
+      englishDone,
+      manualDone,
+      manualTodos.length,
+      practice.completed,
+      practice.subjectItems.length,
+      source,
+      summary,
+    ],
+  );
 
-  return {
-    manualTodos,
-    manualDone,
-    remainingManualCount,
-    addManual,
-    changeManual,
-    englishDone,
-    toggleEnglish,
-    toggleSubject,
-    progress,
-    subjectItems: practice.subjectItems,
-    remainingDueFsrs: practice.remainingDueFsrs,
-    remainingMistakes: practice.remainingMistakes,
-  };
+  return useMemo(
+    () => ({
+      manualTodos,
+      manualDone,
+      remainingManualCount,
+      addManual,
+      changeManual,
+      englishDone,
+      toggleEnglish,
+      toggleSubject,
+      progress,
+      subjectItems: practice.subjectItems,
+      remainingDueFsrs: practice.remainingDueFsrs,
+      remainingMistakes: practice.remainingMistakes,
+    }),
+    [
+      addManual,
+      changeManual,
+      englishDone,
+      manualDone,
+      manualTodos,
+      practice.remainingDueFsrs,
+      practice.remainingMistakes,
+      practice.subjectItems,
+      progress,
+      remainingManualCount,
+      toggleEnglish,
+      toggleSubject,
+    ],
+  );
 }
 
 export type TodayTodos = ReturnType<typeof useTodayTodos>;

@@ -328,3 +328,37 @@ test('带哈希的脚本和样式按客户端能力压缩，保留原文和 HEAD
     }
   }
 });
+
+test('访问首页时会在后台预热 index.html 引用的带哈希资源', async (t) => {
+  const { base, assetDir } = await startWorkbench(t);
+  await mkdir(assetDir + '/assets');
+  const script = 'export const ready = true;\n'.repeat(120);
+  const font = Buffer.alloc(2048, 0x41);
+  await writeFile(assetDir + '/assets/app-a1b2c3d4.js', script);
+  await writeFile(assetDir + '/assets/font-a1b2c3d4.woff2', font);
+  await writeFile(
+    assetDir + '/index.html',
+    '<!doctype html><head>' +
+      '<link rel="preload" href="/assets/font-a1b2c3d4.woff2" as="font">' +
+      '<script type="module" src="/assets/app-a1b2c3d4.js"></script>' +
+      '<script type="module" src="/assets/unhashed.js"></script>' +
+      '</head>',
+  );
+
+  const html = await fetch(base + '/');
+  assert.equal(html.status, 200);
+  assert.match(await html.text(), /app-a1b2c3d4\.js/);
+
+  const jsRes = await fetch(base + '/assets/app-a1b2c3d4.js', {
+    headers: { 'accept-encoding': 'gzip' },
+  });
+  assert.equal(jsRes.headers.get('content-encoding'), 'gzip');
+  assert.equal(await jsRes.text(), script);
+
+  const fontRes = await fetch(base + '/assets/font-a1b2c3d4.woff2', {
+    headers: { 'accept-encoding': 'gzip' },
+  });
+  assert.equal(fontRes.headers.get('content-encoding'), null);
+  assert.equal(fontRes.headers.get('content-type'), 'font/woff2');
+  assert.equal((await fontRes.arrayBuffer()).byteLength, font.byteLength);
+});

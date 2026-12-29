@@ -53,8 +53,10 @@ import type {
 } from "@/contracts/types";
 import { useSlidingIndicator, watchSystemTheme, type ThemeMode } from "@/design-system";
 import { DEMO_VAULT_FILES, EnglishView, HomeView, useTodayTodos } from "@/home";
+import type { TimelineViewState } from "@/home/TimelineAtlas";
 import { usePractice } from "@/practice/usePractice";
 import type { InitialStrategyRequest } from "@/practice/PracticeView";
+import { QuickOpenModal } from "@/shell/QuickOpenModal";
 import { loadPanel } from "./loadPanel";
 
 const FolderBrowser = loadPanel(() =>
@@ -181,9 +183,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const [selectedProp, setSelectedProp] = useState<string | null>(null);
 
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
-  const [quickQuery, setQuickQuery] = useState("");
-  const [quickHits, setQuickHits] = useState<SearchHit[]>([]);
-  const [quickIndex, setQuickIndex] = useState(0);
 
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   const toastSeq = useRef(1);
@@ -202,13 +201,11 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const editorModeRef = useRef<EditorMode>(editorMode);
   const leftOpenRef = useRef(leftOpen);
   const leftTabRef = useRef<LeftTab>(leftTab);
-  const quickOpenSessionRef = useRef<{ openedAt: number } | null>(null);
-  const quickQueryRef = useRef(quickQuery);
-  const quickHitsRef = useRef<SearchHit[]>(quickHits);
   const sidebarSearchSessionRef = useRef<{ startedAt: number; interacted: boolean } | null>(null);
   const searchTextRef = useRef(searchText);
   const searchHitsRef = useRef<SearchHit[]>(searchHits);
   const appOpenedRef = useRef(false);
+  const timelineViewRef = useRef<TimelineViewState | null>(null);
   const railTopRef = useRef<HTMLDivElement | null>(null);
   const topbarModeRef = useRef<HTMLDivElement | null>(null);
   const drawerModeRef = useRef<HTMLDivElement | null>(null);
@@ -236,8 +233,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   editorModeRef.current = editorMode;
   leftOpenRef.current = leftOpen;
   leftTabRef.current = leftTab;
-  quickQueryRef.current = quickQuery;
-  quickHitsRef.current = quickHits;
   searchTextRef.current = searchText;
   searchHitsRef.current = searchHits;
 
@@ -266,24 +261,48 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   }, []);
 
   const openQuickOpen = useCallback(() => {
-    quickOpenSessionRef.current = { openedAt: performance.now() };
-    quickQueryRef.current = "";
-    setQuickQuery("");
     setQuickOpenVisible(true);
   }, []);
 
-  const closeQuickOpen = useCallback((outcome: "opened" | "dismissed") => {
-    const session = quickOpenSessionRef.current;
-    quickOpenSessionRef.current = null;
+  const dismissQuickOpen = useCallback(() => {
     setQuickOpenVisible(false);
-    if (!session) return;
-    trackEvent("search_ended", {
-      surface: "quick_open",
-      query_len_bucket: queryLenBucket(quickQueryRef.current.trim().length),
-      result_count_bucket: smallCountBucket(quickHitsRef.current.length),
-      outcome,
-      duration_ms: Math.max(0, Math.round(performance.now() - session.openedAt)),
-    });
+  }, []);
+
+  const railHoverTimerRef = useRef<number | null>(null);
+  const scheduleRailPreload = useCallback((fn: () => void) => {
+    if (railHoverTimerRef.current !== null) window.clearTimeout(railHoverTimerRef.current);
+    railHoverTimerRef.current = window.setTimeout(() => {
+      railHoverTimerRef.current = null;
+      fn();
+    }, 120);
+  }, []);
+  const cancelRailPreload = useCallback(() => {
+    if (railHoverTimerRef.current !== null) {
+      window.clearTimeout(railHoverTimerRef.current);
+      railHoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelRailPreload, [cancelRailPreload]);
+
+  const prefetchPractice = useCallback(() => {
+    void PracticeView.preload();
+  }, []);
+
+  const prefetchEnglish = useCallback(() => {
+    void EnglishView.preload();
+  }, []);
+
+  const prefetchInsights = useCallback(() => {
+    void InsightsView.preload();
+  }, []);
+
+  const prefetchNoteEditor = useCallback(() => {
+    void NoteEditor.preload();
+  }, []);
+
+  const prefetchFolderBrowser = useCallback(() => {
+    void FolderBrowser.preload();
   }, []);
 
   const flushSidebarSearch = useCallback((outcome: "opened" | "dismissed") => {
@@ -804,26 +823,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     return () => window.clearTimeout(timer);
   }, [backend, leftTab, searchText, vaultStats]);
 
-  // Quick Open search
-  useEffect(() => {
-    if (!quickOpenVisible || !vaultStats) return;
-    const timer = window.setTimeout(() => {
-      void backend
-        .searchVault({
-          text: quickQuery,
-          limit: 30,
-          sortBy: quickQuery.trim() ? "relevance" : "mtime",
-        })
-        .then((hits) => {
-          quickHitsRef.current = hits;
-          setQuickHits(hits);
-          setQuickIndex(0);
-        })
-        .catch(() => setQuickHits([]));
-    }, 60);
-    return () => window.clearTimeout(timer);
-  }, [backend, quickOpenVisible, quickQuery, vaultStats]);
-
   // Global keyboard shortcuts (Cmd+N New note, Cmd/Ctrl+P Quick Open, Cmd/Ctrl+S Save)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -836,7 +835,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       if (mod && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "k")) {
         e.preventDefault();
         if (quickOpenVisible) {
-          closeQuickOpen("dismissed");
+          dismissQuickOpen();
         } else {
           openQuickOpen();
         }
@@ -852,7 +851,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       if (e.key === "Escape") {
         if (quickOpenVisible) {
           e.preventDefault();
-          closeQuickOpen("dismissed");
+          dismissQuickOpen();
           return;
         }
         if (showVaultInput) {
@@ -876,8 +875,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    closeQuickOpen,
     consumeDrawerDwellMs,
+    dismissQuickOpen,
     drawerOpen,
     handleCreateNote,
     openQuickOpen,
@@ -928,6 +927,30 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     leftTabsRef,
     isEditorView && leftOpen ? leftTab : null,
     { selector: "button.is-active", axis: "x" },
+  );
+
+  const handleStartPracticeFromHome = useCallback((subject?: string) => {
+    setPracticeInitialSubject(subject ?? null);
+    setPracticeInitialStrategy(null);
+    setMainView("practice");
+  }, []);
+
+  const handleOpenEnglishFromHome = useCallback(
+    (skillKey?: string) => {
+      trackEnglishOpened(skillKey ? "home_skill" : "home_card");
+      setEnglishInitialSkill(skillKey ?? null);
+      setMainView("english");
+      void projects.refresh(false, "view_switch");
+    },
+    [projects, trackEnglishOpened],
+  );
+
+  const handleSelectQuickOpenPath = useCallback(
+    (path: string) => {
+      setQuickOpenVisible(false);
+      void openNote(path);
+    },
+    [openNote],
   );
 
   const handleToggleNoteDrawer = useCallback(() => {
@@ -1023,6 +1046,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "practice" ? "is-active" : ""}`}
+            onPointerEnter={() => scheduleRailPreload(prefetchPractice)}
+            onPointerLeave={cancelRailPreload}
+            onPointerDown={prefetchPractice}
             onClick={() => {
               setPracticeInitialSubject(null);
               setPracticeInitialStrategy(null);
@@ -1038,6 +1064,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "english" ? "is-active" : ""}`}
+            onPointerEnter={() => scheduleRailPreload(prefetchEnglish)}
+            onPointerLeave={cancelRailPreload}
+            onPointerDown={prefetchEnglish}
             onClick={() => {
               setEnglishInitialSkill(null);
               if (mainView !== "english") {
@@ -1055,6 +1084,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "insights" ? "is-active" : ""}`}
+            onPointerEnter={() => scheduleRailPreload(prefetchInsights)}
+            onPointerLeave={cancelRailPreload}
+            onPointerDown={prefetchInsights}
             onClick={() => setMainView("insights")}
             title="学习概览"
             aria-label="学习概览"
@@ -1078,6 +1110,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           <button
             type="button"
             className={`mw-rail-btn ${isEditorView || drawerOpen ? "is-active" : ""} ${!isEditorView && drawerOpen ? "is-drawer-active" : ""}`}
+            onPointerEnter={() => scheduleRailPreload(prefetchNoteEditor)}
+            onPointerLeave={cancelRailPreload}
+            onPointerDown={prefetchNoteEditor}
             onClick={handleToggleNoteDrawer}
             title="Markdown 笔记抽屉（新建 ⌘N）"
             aria-label="Markdown 编辑器"
@@ -1611,17 +1646,11 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       practice={practice}
                       todos={todos}
                       projects={projects}
-                      onStartPractice={(subject) => {
-                        setPracticeInitialSubject(subject ?? null);
-                        setPracticeInitialStrategy(null);
-                        setMainView("practice");
-                      }}
-                      onOpenEnglish={(skillKey) => {
-                        trackEnglishOpened(skillKey ? "home_skill" : "home_card");
-                        setEnglishInitialSkill(skillKey ?? null);
-                        setMainView("english");
-                        void projects.refresh(false, "view_switch");
-                      }}
+                      timelineViewRef={timelineViewRef}
+                      onPrefetchPractice={prefetchPractice}
+                      onPrefetchEnglish={prefetchEnglish}
+                      onStartPractice={handleStartPracticeFromHome}
+                      onOpenEnglish={handleOpenEnglishFromHome}
                     />
                   ) : (
                     renderEditor(activeDoc, "fullscreen")
@@ -1759,6 +1788,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                   <button
                     type="button"
                     className="mw-icon-btn"
+                    onPointerDown={prefetchFolderBrowser}
                     onClick={() => {
                       const dwellMs = consumeDrawerDwellMs();
                       setDrawerOpen(false);
@@ -1856,77 +1886,13 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       </div>
 
       {/* Quick Open Modal */}
-      {quickOpenVisible && (
-        <div
-          className="mw-modal-backdrop"
-          onClick={() => closeQuickOpen("dismissed")}
-          role="dialog"
-          aria-modal="true"
-          aria-label="快速切换笔记"
-        >
-          <div className="mw-quick-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="mw-quick-input-wrap">
-              <Search size={15} className="mw-quick-input-icon" aria-hidden="true" />
-              <input
-                type="text"
-                className="mw-quick-input"
-                placeholder="搜索笔记…"
-                value={quickQuery}
-                onChange={(e) => {
-                  quickQueryRef.current = e.target.value;
-                  setQuickQuery(e.target.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setQuickIndex((i) => Math.min(i + 1, Math.max(0, quickHits.length - 1)));
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setQuickIndex((i) => Math.max(i - 1, 0));
-                  } else if (e.key === "Enter" && quickHits[quickIndex]) {
-                    e.preventDefault();
-                    const hit = quickHits[quickIndex];
-                    closeQuickOpen("opened");
-                    trackEvent("note_action", { action: "quick_open_used" });
-                    void openNote(hit.path);
-                  }
-                }}
-                autoFocus
-              />
-              <kbd className="mw-kbd-hint">Esc</kbd>
-            </div>
-            <div className="mw-quick-list">
-              {quickHits.map((hit, idx) => (
-                <button
-                  key={hit.path}
-                  type="button"
-                  className={`mw-result-item ${idx === quickIndex ? "is-active" : ""}`}
-                  onClick={() => {
-                    closeQuickOpen("opened");
-                    trackEvent("note_action", { action: "quick_open_used" });
-                    void openNote(hit.path);
-                  }}
-                >
-                  <div className="mw-result-title">{hit.title}</div>
-                  <div className="mw-result-path">{hit.path}</div>
-                </button>
-              ))}
-              {quickHits.length === 0 && <p className="mw-muted mw-pad">没有找到匹配结果</p>}
-            </div>
-            <div className="mw-quick-footer" aria-hidden="true">
-              <span>
-                <kbd className="mw-kbd-hint">↑↓</kbd> 选择
-              </span>
-              <span>
-                <kbd className="mw-kbd-hint">↵</kbd> 打开
-              </span>
-              <span>
-                <kbd className="mw-kbd-hint">Esc</kbd> 关闭
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
+      <QuickOpenModal
+        open={quickOpenVisible}
+        backend={backend}
+        vaultStats={vaultStats}
+        onDismiss={dismissQuickOpen}
+        onSelectPath={handleSelectQuickOpenPath}
+      />
 
       {/* Desktop Vault Path Modal */}
       {showVaultInput && (

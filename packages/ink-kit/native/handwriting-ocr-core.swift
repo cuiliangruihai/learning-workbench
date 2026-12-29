@@ -50,13 +50,44 @@ func recognizeHandwriting(
   let handler = VNImageRequestHandler(cgImage: image, options: [:])
   try handler.perform([request])
 
-  let observations = (request.results ?? []).sorted { lhs, rhs in
-    let yDiff = abs(lhs.boundingBox.midY - rhs.boundingBox.midY)
-    let lineThreshold = max(lhs.boundingBox.height, rhs.boundingBox.height) * 0.55
-    if yDiff > lineThreshold {
+  // Group observations into horizontal lines using strict-weak-ordering sorts only,
+  // avoiding non-transitive custom comparators.
+  let byTopToBottom = (request.results ?? []).sorted { lhs, rhs in
+    if lhs.boundingBox.midY != rhs.boundingBox.midY {
       return lhs.boundingBox.midY > rhs.boundingBox.midY
     }
     return lhs.boundingBox.minX < rhs.boundingBox.minX
+  }
+
+  var lines: [[VNRecognizedTextObservation]] = []
+  var lineAnchorY: CGFloat = 0
+  var lineMaxHeight: CGFloat = 0
+  for obs in byTopToBottom {
+    let box = obs.boundingBox
+    if lines.isEmpty {
+      lines.append([obs])
+      lineAnchorY = box.midY
+      lineMaxHeight = box.height
+      continue
+    }
+    let threshold = max(lineMaxHeight, box.height) * 0.55
+    if abs(box.midY - lineAnchorY) <= threshold {
+      lines[lines.count - 1].append(obs)
+      lineMaxHeight = max(lineMaxHeight, box.height)
+    } else {
+      lines.append([obs])
+      lineAnchorY = box.midY
+      lineMaxHeight = box.height
+    }
+  }
+
+  let observations = lines.flatMap { line in
+    line.sorted { lhs, rhs in
+      if lhs.boundingBox.minX != rhs.boundingBox.minX {
+        return lhs.boundingBox.minX < rhs.boundingBox.minX
+      }
+      return lhs.boundingBox.midY > rhs.boundingBox.midY
+    }
   }
 
   if observations.isEmpty {

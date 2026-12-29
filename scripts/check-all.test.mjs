@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import {
   copyFileSync,
   mkdirSync,
@@ -48,6 +49,12 @@ test('并行检查保留每项诊断，在结束时汇总全部失败和复现�
   assert.equal(result.status, 1);
   assert.match(result.stderr, /\[lint\] bad-lint/);
   assert.match(result.stderr, /\[typecheck\] bad-types/);
+  assert.match(
+    result.stdout,
+    new RegExp(
+      `最多同时运行 ${Math.max(2, Math.min(9, availableParallelism()))} 项`,
+    ),
+  );
   assert.match(result.stdout, /7\/9/);
   const summary = result.stderr.split('以下检查失败')[1];
   assert.match(summary, /^ +npm run lint$/m);

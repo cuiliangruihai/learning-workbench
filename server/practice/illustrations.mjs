@@ -1,5 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { target, tools } from './agent-tools.mjs';
+
+let agentToolsPromise;
+function loadAgentTools() {
+  agentToolsPromise ??= import('./agent-tools.mjs');
+  return agentToolsPromise;
+}
+
+function parseSubscribeTarget(params) {
+  if (!params.size) return 'home';
+  if (params.size !== 2) return null;
+  const source = params.get('source');
+  const questionId = params.get('questionId');
+  if (
+    (source !== 'mock' && source !== 'vault') ||
+    typeof questionId !== 'string' ||
+    questionId.length < 1 ||
+    questionId.length > 256
+  ) {
+    return null;
+  }
+  return { source, questionId };
+}
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -42,7 +63,7 @@ function list(
       !viewers.has(keyOf({ source, questionId: q.id }))
     )
       continue;
-    const record = progress[q.id];
+    const record = Object.hasOwn(progress, q.id) ? progress[q.id] : undefined;
     if (scope === 'mistakes' && !record?.mistakeActive) continue;
     if (scope === 'unattempted' && record?.attempts?.length) continue;
     if (
@@ -74,33 +95,62 @@ export function createIllustrations(readBank) {
   const event = (key) => 'data: ' + JSON.stringify(read(key)) + '\n\n';
 
   function subscribe(params, res) {
-    const parsed = target.safeParse(
-      params.size ? Object.fromEntries(params) : 'home',
-    );
-    if (!parsed.success) {
+    const parsed = parseSubscribeTarget(params);
+    if (!parsed) {
       res.writeHead(204).end();
       return;
     }
-    const key = keyOf(parsed.data);
+    const server = res.socket?.server;
+    if (!server || res.writableEnded || res.destroyed) {
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
+    const key = keyOf(parsed);
     const group = viewers.get(key) ?? new Set();
-    group.add(res);
+    let timer;
+    const cleanup = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      group.delete(viewer);
+      if (!group.size) viewers.delete(key);
+    };
+    const writeSafe = (chunk) => {
+      if (res.writableEnded || res.destroyed || res.writableNeedDrain) {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+        return false;
+      }
+      try {
+        res.write(chunk);
+        return true;
+      } catch {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.destroy();
+        return false;
+      }
+    };
+    const viewer = { res, cleanup, writeSafe };
+    group.add(viewer);
     viewers.set(key, group);
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-store',
     });
-    res.write(event(key));
+    if (!writeSafe(event(key))) return;
     // Do not let an idle stream prevent the local HTTP server from shutting down.
-    const server = res.socket.server;
-    const timer = setInterval(() => {
-      if (!server.listening) res.end();
-      else res.write(': keepalive\n\n');
+    timer = setInterval(() => {
+      if (!server.listening) {
+        cleanup();
+        if (!res.writableEnded && !res.destroyed) res.end();
+      } else {
+        writeSafe(': keepalive\n\n');
+      }
     }, 5000);
-    res.once('close', () => {
-      clearInterval(timer);
-      group.delete(res);
-      if (!group.size) viewers.delete(key);
-    });
+    timer.unref?.();
+    res.once?.('close', cleanup);
+    res.once?.('error', cleanup);
   }
 
   function update(key, diagram) {
@@ -114,9 +164,8 @@ export function createIllustrations(readBank) {
       diagrams.delete(key);
     }
     const data = event(key);
-    for (const res of viewers.get(key) ?? []) {
-      if (res.writableNeedDrain) res.end();
-      else res.write(data);
+    for (const viewer of [...(viewers.get(key) ?? [])]) {
+      viewer.writeSafe(data);
     }
     return { revision: read(key).revision };
   }
@@ -125,7 +174,8 @@ export function createIllustrations(readBank) {
       if (key.startsWith(source + ':')) update(key, null);
   }
 
-  function call(name, body) {
+  async function call(name, body) {
+    const { tools } = await loadAgentTools();
     if (!Object.hasOwn(tools, name)) fail(404, '没有此工具。');
     const input = tools[name].inputSchema.safeParse(body);
     if (!input.success) fail(400, '请检查工具参数和题库来源。');
@@ -151,13 +201,14 @@ export function createIllustrations(readBank) {
       ? questionsById.get(args.questionId)
       : questions.find((item) => item.id === args.questionId);
     if (!q) fail(404, '当前题库中没有该题，请重新选题。');
+    const record = Object.hasOwn(progress, q.id) ? progress[q.id] : undefined;
     return {
-      ...summarize(q, progress[q.id]),
+      ...summarize(q, record),
       stem: q.stem,
       payload: q.payload,
       correctAnswer: q.correctAnswer,
       explanation: q.explanation,
-      attempts: (progress[q.id]?.attempts ?? []).slice(-5).map(evidence),
+      attempts: (record?.attempts ?? []).slice(-5).map(evidence),
     };
   }
 

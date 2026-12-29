@@ -195,13 +195,18 @@ test('CI 按提交范围合并检查，保留重命名前的路径和 npm 补丁
   assert.deepEqual(checks(), ['code=true', 'native=true']);
   commit('server/config.model.test.mjs');
   assert.deepEqual(checks(), ['code=true', 'contracts=true']);
-  commit('server/english/handwriting-ocr.mjs');
-  assert.deepEqual(checks(), [
-    'code=true',
-    'browser=true',
-    'contracts=true',
-    'native=true',
-  ]);
+  for (const file of [
+    'server/english/handwriting-ocr.mjs',
+    'server/swift-service.mjs',
+  ]) {
+    commit(file);
+    assert.deepEqual(checks(), [
+      'code=true',
+      'browser=true',
+      'contracts=true',
+      'native=true',
+    ]);
+  }
   commit('server/index.mjs');
   assert.deepEqual(checks(), ['code=true', 'browser=true', 'contracts=true']);
   git('mv', 'server/index.mjs', 'docs/moved.md');

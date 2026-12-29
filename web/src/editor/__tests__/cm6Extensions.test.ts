@@ -271,4 +271,31 @@ describe("CodeMirror 6 Live Preview extensions", () => {
       cleanup();
     }
   });
+
+  it("clicks a reused horizontal rule widget safely after shrinking the document above it", () => {
+    const prefix = "Long introductory paragraph that will be deleted before clicking the rule.\n\n";
+    const doc = `${prefix}---\n\nTail`;
+    const { view, parent, cleanup } = mountEditor(doc);
+    try {
+      const hr = parent.querySelector<HTMLElement>(".mw-cm-hr");
+      expect(hr).not.toBeNull();
+
+      // Shrink the document while keeping the cursor on `Tail` so `---` stays rendered as a widget.
+      view.dispatch({
+        changes: { from: 0, to: prefix.length, insert: "" },
+        selection: { anchor: doc.length - prefix.length },
+      });
+      expect(view.state.doc.length).toBeLessThan(prefix.length);
+
+      const reusedHr = parent.querySelector<HTMLElement>(".mw-cm-hr");
+      expect(reusedHr).not.toBeNull();
+      expect(() =>
+        reusedHr!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })),
+      ).not.toThrow();
+      expect(view.state.selection.main.anchor).toBeGreaterThanOrEqual(0);
+      expect(view.state.selection.main.anchor).toBeLessThanOrEqual(view.state.doc.length);
+    } finally {
+      cleanup();
+    }
+  });
 });

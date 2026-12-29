@@ -232,5 +232,3 @@ export function useTimelinePlan(persist: boolean) {
     clearAll,
   };
 }
-
-export type TimelinePlan = ReturnType<typeof useTimelinePlan>;

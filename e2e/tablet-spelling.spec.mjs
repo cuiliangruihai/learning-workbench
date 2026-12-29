@@ -1,13 +1,15 @@
 import { expect } from '@playwright/test';
 import { Buffer } from 'node:buffer';
 import { writeFile } from 'node:fs/promises';
-import { test, drawPenStroke } from './tablet-fixture.mjs';
+import { test, drawPenStroke, tapSecondaryBarrel } from './tablet-fixture.mjs';
 
 test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并切回键盘解锁', async ({
   page,
   connectEnglish,
   tablet,
+  browserErrors,
 }, info) => {
+  browserErrors.allowConsoleError(/status of 502/);
   await connectEnglish();
   // Keep browser checks deterministic on Linux. Native Vision has a separate test.
   const images = [];
@@ -36,6 +38,11 @@ test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并�
   await page.route('**/api/english/items/*', (route) =>
     route.fulfill({ json: item }),
   );
+  await page.route('**/api/english/pronunciation*', (route) =>
+    route.fulfill({
+      json: { provider: 'mock', word: item.text, phonetics: [] },
+    }),
+  );
   await page.route('**/api/english/tasks/*/submit', async (route) => {
     submissions.push(route.request().postDataJSON());
     await route.fulfill({
@@ -62,16 +69,26 @@ test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并�
   await expect(pad.getByRole('button', { name: '提交' })).toHaveCount(0);
   await expect(pad.getByRole('button', { name: '不会' })).toHaveCount(0);
   await expect(frame).toHaveAttribute('data-otd-locked', 'true');
-  const { x, y, width, height } = await sheet.boundingBox();
-  const expected = [width, height, x + width / 2, y + height / 2];
-  tablet.trace.checks.push({ expected, display: tablet.state.display });
-  for (const [index, value] of expected.entries()) {
-    expect(Math.abs(tablet.state.display[index] - value)).toBeLessThan(2);
-  }
+  await expect
+    .poll(async () => {
+      const box = await sheet.boundingBox();
+      if (!box) return 'missing sheet';
+      const expected = [
+        box.width,
+        box.height,
+        box.x + box.width / 2,
+        box.y + box.height / 2,
+      ];
+      tablet.trace.checks.push({ expected, display: tablet.state.display });
+      const delta = expected.map((value, index) =>
+        Math.abs(tablet.state.display[index] - value),
+      );
+      return delta.every((diff) => diff < 2) ? 'aligned' : { expected, delta };
+    })
+    .toEqual('aligned');
   tablet.failures.push('setdisplayarea');
   const failure = page.waitForResponse(
     (r) => r.url().endsWith('/otd/lock') && r.status() === 502,
-    { timeout: 5000 },
   );
   await page.setViewportSize({ width: 995, height: 800 });
   await failure;
@@ -157,16 +174,7 @@ test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并�
     [170, 150, 0.5],
   ]);
   await expect(result).toHaveText('aproach');
-  for (const type of ['pointerdown', 'pointerup']) {
-    await surface.dispatchEvent(type, {
-      pointerType: 'pen',
-      pointerId: 52,
-      clientX: cx,
-      clientY: cy,
-      button: 1,
-      buttons: type === 'pointerdown' ? 4 : 0,
-    });
-  }
+  await tapSecondaryBarrel(surface, { pointerId: 52 });
   await expect(pad.getByTestId('eng-radial-menu')).toHaveAttribute(
     'data-radial-mode',
     'pinned',

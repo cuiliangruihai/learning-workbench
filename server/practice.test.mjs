@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createHandler, createWorkbench } from './index.mjs';
 import {
   createInitialFsrsState,
@@ -36,6 +37,7 @@ import {
 } from './practice/otd.mjs';
 import { createMacTabletMapper } from './practice/mac-tablet-mapper.mjs';
 import { isMathSubject } from './practice/adapters/index.mjs';
+import { createPracticeLibrary } from './practice/library.mjs';
 import { PracticeStore, buildSubjectSummaries } from './practice/store.mjs';
 
 function makeTempDir(t, prefix) {
@@ -2351,6 +2353,42 @@ Area clipping: True
   );
 });
 
+test('并发锁板共用一次启动，等到就绪后按发送顺序接收分段回复', async (t) => {
+  const writes = [];
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdout = new EventEmitter();
+  child.stdin = {
+    write: (line) => writes.push(JSON.parse(line).left),
+    end() {},
+  };
+  child.kill = () => {};
+  let starts = 0;
+  const mapper = createMacTabletMapper({
+    platform: 'darwin',
+    existsSync: () => true,
+    statSync: () => ({ mtimeMs: 1 }),
+    spawnProcess: () => {
+      starts++;
+      return child;
+    },
+  });
+  t.after(mapper.close);
+
+  const locks = [50, 100].map((left) =>
+    mapper.lock({ left, top: 0, width: 500, height: 400 }),
+  );
+  await nextTurn();
+  assert.equal(starts, 1);
+  assert.deepEqual(writes, []);
+  child.stdout.emit('data', '\nlog\n{"type":"ready"}\n');
+  await nextTurn();
+  assert.deepEqual(writes, [50, 100]);
+  child.stdout.emit('data', '{"left":5');
+  child.stdout.emit('data', '0}\n{"left":100}\n');
+  assert.deepEqual(await Promise.all(locks), [{ left: 50 }, { left: 100 }]);
+});
+
 test('createMacTabletMapper compiles on demand, speaks NDJSON protocol, handles errors, and cleans up', async () => {
   const unsupported = createMacTabletMapper({
     platform: 'linux',
@@ -2639,4 +2677,83 @@ test('computeAspectMatchedTabletArea preserves 1:1 X/Y ratio and restartDaemon r
   } finally {
     ctrl.close();
   }
+});
+
+test('vault asset stream errors, fs.watch errors, and prototype question IDs do not crash server', async (t) => {
+  const vault = makeTempDir(t, 'pw-crash-guards-');
+  const checkDir = path.join(vault, 'check');
+  fs.mkdirSync(checkDir, { recursive: true });
+  fs.writeFileSync(path.join(checkDir, 'a.md'), '1 + 1::2\n', 'utf8');
+
+  // 1. PracticeStore rejects prototype-polluting IDs and isolates Object.prototype property names.
+  const store = new PracticeStore(vault, path.join(vault, 'state.json'));
+  for (const badId of ['__proto__', 'constructor', 'prototype', '']) {
+    assert.throws(() => store.ensureProgress(badId), { status: 400 });
+  }
+  const toStringProg = store.recordAttempt({
+    questionId: 'toString',
+    mode: 'drill',
+    outcome: 'correct',
+  });
+  assert.equal(toStringProg.attempts.length, 1);
+  assert.equal(Object.hasOwn(store.getState().progress, 'toString'), true);
+
+  // 2. fs.watch emitting an error must not crash the process and must invalidate cache.
+  const fakeWatcher = new EventEmitter();
+  let closed = false;
+  fakeWatcher.close = () => {
+    closed = true;
+  };
+  fakeWatcher.unref = () => {};
+  const watchMock = t.mock.method(fs, 'watch', () => fakeWatcher);
+  const lib = createPracticeLibrary(vault, {
+    statePath: path.join(vault, 'vault-state.json'),
+    mockStatePath: path.join(vault, 'mock-state.json'),
+    watchVault: true,
+  });
+  t.after(() => lib.close());
+  const first = lib.forSource('vault').bootstrap();
+  assert.equal(first.questions.length, 1);
+  assert.equal(watchMock.mock.callCount(), 1);
+  assert.doesNotThrow(() =>
+    fakeWatcher.emit(
+      'error',
+      Object.assign(new Error('EPERM'), { code: 'EPERM' }),
+    ),
+  );
+  assert.equal(closed, true);
+  fs.writeFileSync(path.join(checkDir, 'b.md'), '2 + 2::4\n', 'utf8');
+  const second = lib.forSource('vault').bootstrap();
+  assert.equal(second.questions.length, 2);
+  watchMock.mock.restore();
+
+  // 3. Unreadable vault asset returns 500 instead of crashing on unhandled ReadStream error.
+  const secretAsset = path.join(vault, 'locked.txt');
+  fs.writeFileSync(secretAsset, 'hello', 'utf8');
+  fs.chmodSync(secretAsset, 0o000);
+  t.after(() => {
+    try {
+      fs.chmodSync(secretAsset, 0o644);
+    } catch {
+      // ignore
+    }
+  });
+  const server = await createWorkbench({
+    vaultDir: vault,
+    configFile: path.join(vault, 'connections.json'),
+    practiceStatePath: path.join(vault, 'http-vault-state.json'),
+    mockStatePath: path.join(vault, 'http-mock-state.json'),
+    watchVault: false,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const res = await sendRawHttp({ port, reqPath: '/vault-assets/locked.txt' });
+  // Root user can read 0o000 files; on non-root macOS/Linux this returns 500 cleanly without crashing.
+  if (process.getuid?.() !== 0) {
+    assert.equal(res.status, 500);
+  }
+  // Server remains healthy after stream error.
+  const health = await sendRawHttp({ port, reqPath: '/api/config' });
+  assert.equal(health.status, 200);
 });

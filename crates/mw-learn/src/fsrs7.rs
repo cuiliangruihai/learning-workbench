@@ -1198,12 +1198,18 @@ fn elapsed_days_between(from_ms: i64, to_ms: i64, fractional_days: bool) -> f64 
 }
 
 fn parse_step_unit_to_minutes(step: &str) -> MwResult<f64> {
-    if step.len() < 2 {
+    let mut chars = step.chars();
+    let Some(unit) = chars.next_back() else {
+        return Err(MwError::InvalidArgument(format!(
+            "invalid learning step unit: {step}"
+        )));
+    };
+    let num_part = chars.as_str();
+    if num_part.is_empty() {
         return Err(MwError::InvalidArgument(format!(
             "invalid learning step unit: {step}"
         )));
     }
-    let (num_part, unit) = step.split_at(step.len() - 1);
     let value: f64 = num_part
         .parse()
         .map_err(|_| MwError::InvalidArgument(format!("invalid learning step value: {step}")))?;
@@ -1213,9 +1219,9 @@ fn parse_step_unit_to_minutes(step: &str) -> MwResult<f64> {
         )));
     }
     let minutes = match unit {
-        "m" => value,
-        "h" => value * 60.0,
-        "d" => value * MINUTES_PER_DAY,
+        'm' => value,
+        'h' => value * 60.0,
+        'd' => value * MINUTES_PER_DAY,
         _ => {
             return Err(MwError::InvalidArgument(format!(
                 "invalid learning step unit: {step}, expected m/h/d"
@@ -1695,5 +1701,18 @@ mod tests {
             .unwrap();
         assert_eq!(outcome6.next_card.reps, 4);
         assert_eq!(outcome6.next_card.lapses, 1);
+    }
+
+    #[test]
+    fn parse_step_unit_rejects_multibyte_utf8_without_panicking() {
+        for invalid in ["", "m", "分", "10分", "1天", "10😀", "-5m"] {
+            assert!(
+                parse_step_unit_to_minutes(invalid).is_err(),
+                "expected invalid learning step error for {invalid:?}"
+            );
+        }
+        assert_eq!(parse_step_unit_to_minutes("10m").unwrap(), 10.0);
+        assert_eq!(parse_step_unit_to_minutes("2h").unwrap(), 120.0);
+        assert_eq!(parse_step_unit_to_minutes("1d").unwrap(), MINUTES_PER_DAY);
     }
 }

@@ -177,6 +177,23 @@ describe('QuickInk config & customizable radial ring', () => {
     expect(normalized.copyBackground).toBe('paper');
     expect(normalized.tabletRotation).toBe(90);
     expect(normalized.hotkey.label).toBe(DEFAULT_CONFIG.hotkey.label);
+
+    // Null, primitive, and corrupt fields all fall back safely to defaults.
+    expect(normalizeQuickInkConfig(null)).toEqual(DEFAULT_CONFIG);
+    const sanitized = normalizeQuickInkConfig({
+      theme: 'neon' as never,
+      paper: 'hex' as never,
+      stabilizer: 'extreme' as never,
+      copyBackground: 'gradient' as never,
+      radialSlotCount: 99 as never,
+      radialSlots: 'not-an-array' as never,
+      tabletRotation: 180 as never,
+      hotkey: { keyCode: 1, modifiers: 2, label: '   ' },
+      tabletAutoLock: 'yes' as never,
+      tabletAspectLock: 1 as never,
+      launchAtLogin: null as never,
+    });
+    expect(sanitized).toEqual(DEFAULT_CONFIG);
   });
 
   it('lets the user customize radial slots and triggers clipboard copy via radial menu', async () => {
@@ -216,5 +233,138 @@ describe('QuickInk config & customizable radial ring', () => {
     fireEvent.click(customSlotBtn!);
     await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(1));
     expect(copySpy).toHaveBeenCalledWith('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB');
+  });
+
+  it('refuses to copy an empty canvas, runs OCR copy after drawing, and closes radial menu on Escape', async () => {
+    const copySpy = vi
+      .spyOn(nativeBridge, 'copyPng')
+      .mockResolvedValue(undefined);
+    const ocrSpy = vi.spyOn(nativeBridge, 'runOcr').mockResolvedValue({
+      text: '  极限定义  ',
+      candidates: ['极限定义'],
+      confidence: 0.98,
+      latencyMs: 25,
+    });
+    const copyTextSpy = vi
+      .spyOn(nativeBridge, 'copyText')
+      .mockResolvedValue(undefined);
+
+    render(<App />);
+
+    // Cmd+C on empty canvas warns without invoking clipboard write
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    expect(await screen.findByText('画布为空')).toBeTruthy();
+    expect(copySpy).not.toHaveBeenCalled();
+
+    // Draw a stroke and trigger OCR via radial menu
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+    dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
+    dispatchPen(surface, 'pointermove', 160, 110, 0.7);
+    dispatchPen(surface, 'pointerup', 160, 110, 0);
+
+    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyUp(window, { key: 'Tab' });
+    const radial = await screen.findByTestId('quick-ink-radial-menu');
+    const ocrBtn = radial.querySelector('[data-radial-action="ocr-copy-hide"]');
+    expect(ocrBtn).toBeTruthy();
+    fireEvent.click(ocrBtn!);
+
+    await waitFor(() => expect(ocrSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(copyTextSpy).toHaveBeenCalledWith('极限定义'));
+    expect(await screen.findByText('已复制：极限定义')).toBeTruthy();
+
+    // Reopen radial menu and dismiss with Escape (must not hide window)
+    const hideSpy = vi
+      .spyOn(nativeBridge, 'hideWindow')
+      .mockResolvedValue(undefined);
+    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyUp(window, { key: 'Tab' });
+    expect(await screen.findByTestId('quick-ink-radial-menu')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByTestId('quick-ink-radial-menu')).toBeNull(),
+    );
+    expect(hideSpy).not.toHaveBeenCalled();
+
+    // Pressing Escape when radial menu is closed hides the window
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(hideSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports keyboard tool shortcuts, undo/redo, paper switching, clear, and save PNG', async () => {
+    const saveSpy = vi
+      .spyOn(nativeBridge, 'savePng')
+      .mockResolvedValue({ path: 'QuickInk-test.png' });
+    const pinSpy = vi
+      .spyOn(nativeBridge, 'setPinned')
+      .mockResolvedValue(undefined);
+
+    render(<App />);
+    await act(async () => {});
+
+    // Switch tools via keyboard shortcuts (1-4, e) and top-bar buttons
+    for (const key of ['2', '3', '4', 'e', '1']) {
+      fireEvent.keyDown(window, { key });
+    }
+    fireEvent.click(screen.getByRole('button', { name: '推演蓝' }));
+    fireEvent.click(screen.getByRole('button', { name: '橡皮' }));
+    fireEvent.click(screen.getByRole('button', { name: '墨黑' }));
+
+    // Native tabletStatus & openSettings events update UI cleanly
+    act(() => {
+      window.__quickInkEmit?.('tabletStatus', {
+        available: true,
+        locked: true,
+        backend: 'mac-hid',
+        deviceName: 'Huion L310',
+        error: null,
+      });
+    });
+    expect(await screen.findByText('已锁区')).toBeTruthy();
+
+    // Cycle paper template via top-bar button
+    fireEvent.click(screen.getByRole('button', { name: '纸面：点阵' }));
+    expect(await screen.findByText('纸面：网格')).toBeTruthy();
+
+    // Pin window button calls nativeBridge.setPinned
+    fireEvent.click(screen.getByRole('button', { name: '保持窗口显示' }));
+    expect(pinSpy).toHaveBeenCalledWith(true);
+
+    // Draw, undo, redo, save via settings/custom slot or clear via toolbar
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+    dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
+    dispatchPen(surface, 'pointermove', 160, 110, 0.7);
+    dispatchPen(surface, 'pointerup', 160, 110, 0);
+
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    fireEvent.keyDown(window, { key: 'z', metaKey: true, shiftKey: true });
+
+    // Trigger save-png by assigning slot 1 and clicking it in radial menu
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByTestId('radial-editor-slot-1'));
+    fireEvent.click(screen.getByTestId('action-chip-save-png'));
+    fireEvent.click(screen.getByRole('button', { name: '关闭设置' }));
+
+    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyUp(window, { key: 'Tab' });
+    const radial = await screen.findByTestId('quick-ink-radial-menu');
+    fireEvent.click(radial.querySelector('[data-radial-action="save-png"]')!);
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('已保存 PNG 到桌面')).toBeTruthy();
+
+    // Clear canvas via toolbar button
+    fireEvent.click(screen.getByRole('button', { name: /清空画布/ }));
+    const copySpy = vi
+      .spyOn(nativeBridge, 'copyPng')
+      .mockResolvedValue(undefined);
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    expect(await screen.findByText('画布为空')).toBeTruthy();
+    expect(copySpy).not.toHaveBeenCalled();
   });
 });

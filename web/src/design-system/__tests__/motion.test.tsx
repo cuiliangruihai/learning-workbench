@@ -111,12 +111,12 @@ describe("design-system motion primitives", () => {
     const pill = getByTestId("pill");
     expect(pill.dataset.visible).toBe("true");
     expect(pill.dataset.animated).toBe("false");
-    expect(pill.style.transform).toBe("translate3d(90px, 2px, 0)");
+    expect(pill.style.transform).toBe("translate3d(90px, 2px, 0px)");
     expect(pill.style.width).toBe("90px");
 
     rerender(<Harness active={0} />);
     expect(pill.dataset.animated).toBe("true");
-    expect(pill.style.transform).toBe("translate3d(4px, 2px, 0)");
+    expect(pill.style.transform).toBe("translate3d(4px, 2px, 0px)");
     expect(pill.style.width).toBe("80px");
   });
 
@@ -160,5 +160,103 @@ describe("design-system motion primitives", () => {
     rerender(<FlipHarness order={["b", "a"]} />);
 
     expect(animateSpy).toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight FLIP animation before starting a new retargeted glide", () => {
+    let midFlightOffset = 0;
+    const cancelSpy = vi.fn(() => {
+      midFlightOffset = 0;
+    });
+    const animateSpy = vi.fn().mockImplementation(() => {
+      midFlightOffset = 50;
+      return {
+        playState: "running",
+        cancel: cancelSpy,
+        onfinish: null,
+      };
+    });
+
+    function FlipHarness({ order }: { order: string[] }) {
+      const ref = useRef<HTMLDivElement | null>(null);
+      useFlipGroup(ref, order.join(","));
+      return (
+        <div ref={ref}>
+          {order.map((id) => (
+            <div key={id} data-flip-id={id} data-testid={`item-${id}`}>
+              {id}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    const { getByTestId, rerender } = render(<FlipHarness order={["a", "b"]} />);
+    const a = getByTestId("item-a");
+    const b = getByTestId("item-b");
+    a.animate = animateSpy;
+    b.animate = animateSpy;
+    let posA = 0;
+    vi.spyOn(a, "getBoundingClientRect").mockImplementation(() => {
+      const left = posA + midFlightOffset;
+      return {
+        left,
+        top: 0,
+        width: 100,
+        height: 40,
+        right: left + 100,
+        bottom: 40,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+
+    rerender(<FlipHarness order={["a", "b"]} />);
+    posA = 120;
+    rerender(<FlipHarness order={["b", "a"]} />);
+    posA = 40;
+    rerender(<FlipHarness order={["a", "b"]} />);
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(animateSpy).toHaveBeenCalledTimes(2);
+    expect(animateSpy.mock.calls[1][0][0]).toEqual({
+      transform: "translate3d(50.0px, 0.0px, 0)",
+    });
+  });
+
+  it("pauses drag-tilt rAF loop once settled and wakes cleanly on next pointer move", () => {
+    const callbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCaf = window.cancelAnimationFrame;
+    let nextId = 1;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      callbacks.push(cb);
+      return nextId++;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      const el = document.createElement("div");
+      const ctrl = createDragTiltController(() => el);
+      ctrl.start(100, 100);
+      expect(window.requestAnimationFrame).toHaveBeenCalledTimes(1);
+
+      let now = performance.now();
+      for (let i = 0; i < 140 && callbacks.length > 0; i++) {
+        const cb = callbacks.shift()!;
+        now += 16.67;
+        cb(now);
+      }
+      // Loop stopped on its own once tilt and pickup scale settled
+      expect(callbacks).toHaveLength(0);
+
+      const callsAtRest = vi.mocked(window.requestAnimationFrame).mock.calls.length;
+      ctrl.move(220, 100);
+      expect(vi.mocked(window.requestAnimationFrame).mock.calls.length).toBe(callsAtRest + 1);
+      ctrl.stop();
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCaf;
+    }
   });
 });

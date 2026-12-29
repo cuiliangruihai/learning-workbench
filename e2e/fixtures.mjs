@@ -4,9 +4,57 @@ import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { createWorkbench } from '../server/index.mjs';
 
+function matchesError(patterns, text) {
+  return patterns.some((pattern) =>
+    pattern instanceof RegExp ? pattern.test(text) : text.includes(pattern),
+  );
+}
+
 export const test = base.extend({
   tablet: null,
-  connectEnglish: async ({ page, tablet }, use, info) => {
+  browserErrors: [
+    async ({ page }, use) => {
+      const consoleErrors = [];
+      const pageErrors = [];
+      const allowedConsole = [];
+      const allowedPage = [];
+      let frozen = false;
+      const onConsole = (msg) => {
+        if (!frozen && msg.type() === 'error') consoleErrors.push(msg.text());
+      };
+      const onPageError = (error) => {
+        if (!frozen)
+          pageErrors.push(error.stack ?? error.message ?? String(error));
+      };
+      page.on('console', onConsole);
+      page.on('pageerror', onPageError);
+      await use({
+        allowConsoleError(pattern) {
+          allowedConsole.push(pattern);
+        },
+        allowPageError(pattern) {
+          allowedPage.push(pattern);
+        },
+        // Stop recording right before fixture teardown shuts down test servers so
+        // expected shutdown aborts (e.g. closing an active SSE stream) never flake.
+        freeze() {
+          frozen = true;
+        },
+      });
+      page.off('console', onConsole);
+      page.off('pageerror', onPageError);
+      const unexpectedPage = pageErrors.filter(
+        (text) => !matchesError(allowedPage, text),
+      );
+      const unexpectedConsole = consoleErrors.filter(
+        (text) => !matchesError(allowedConsole, text),
+      );
+      expect(unexpectedPage, 'Unexpected pageerror').toEqual([]);
+      expect(unexpectedConsole, 'Unexpected console.error').toEqual([]);
+    },
+    { auto: true },
+  ],
+  connectEnglish: async ({ page, tablet, browserErrors }, use, info) => {
     const configFile = info.outputPath('connections.json');
     await writeFile(
       configFile,
@@ -61,6 +109,8 @@ export const test = base.extend({
         };
       });
     } finally {
+      // Freeze error capture before killing local servers while SSE/poll sockets are open.
+      browserErrors.freeze();
       // Chromium can keep speculative sockets open after the last assertion.
       await Promise.all(
         [app, english].map((server) => {

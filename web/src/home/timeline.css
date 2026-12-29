@@ -26,6 +26,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: layout style;
   user-select: none;
   background: radial-gradient(
     ellipse 62% 76% at 50% 48%,
@@ -203,8 +204,6 @@
   stroke-width: 0.7;
   stroke-dasharray: 2 12;
   opacity: 0.48;
-  transform-origin: 600px 320px;
-  animation: wb-orbit-drift 180s linear infinite;
 }
 
 .mw-atlas-viewport {
@@ -298,9 +297,6 @@
 
 .mw-atlas-now polygon {
   fill: var(--text-accent);
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: wb-pulse-beacon 2.8s var(--wb-ease-in-out) infinite;
 }
 
 .mw-atlas-connector {
@@ -431,6 +427,7 @@
 .mw-atlas-node {
   z-index: 2;
   cursor: grab;
+  contain: layout style;
   transition:
     border-color var(--wb-dur-fast) var(--wb-ease-out-expo),
     box-shadow var(--wb-dur-fast) var(--wb-ease-out-expo),

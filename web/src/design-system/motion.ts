@@ -187,13 +187,14 @@ export function useFlipGroup(
   options: FlipGroupOptions = {},
 ): void {
   const {
-    duration = 380,
+    duration = 260,
     easing = SPRING_CURVES.fluid,
     enterAnimation = true,
-    enterDuration = 420,
+    enterDuration = 300,
     scale = 1,
   } = options;
   const prevRectsRef = useRef<Map<string, { left: number; top: number }>>(new Map());
+  const activeAnimsRef = useRef<WeakMap<HTMLElement, Animation>>(new WeakMap());
   const initializedRef = useRef(false);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -205,39 +206,61 @@ export function useFlipGroup(
     const nodes = container.querySelectorAll<HTMLElement>("[data-flip-id]");
     const nextRects = new Map<string, { left: number; top: number }>();
     const prevRects = prevRectsRef.current;
+    const activeAnims = activeAnimsRef.current;
     const reduced = prefersReducedMotion();
     const invScale = scaleRef.current > 0 ? 1 / scaleRef.current : 1;
 
     nodes.forEach((el) => {
       const id = el.dataset.flipId;
       if (!id) return;
+
+      const runningAnim = activeAnims.get(el);
+      let fromRect = prevRects.get(id);
+      if (runningAnim && runningAnim.playState === "running") {
+        const midBox = el.getBoundingClientRect();
+        fromRect = { left: midBox.left, top: midBox.top };
+        runningAnim.cancel();
+        activeAnims.delete(el);
+      }
+
       const box = el.getBoundingClientRect();
       nextRects.set(id, { left: box.left, top: box.top });
 
       if (!initializedRef.current || reduced || typeof el.animate !== "function") return;
       if (el.dataset.flipSkip === "true") return;
 
-      const prev = prevRects.get(id);
-      if (prev) {
-        const dx = (prev.left - box.left) * invScale;
-        const dy = (prev.top - box.top) * invScale;
+      if (fromRect) {
+        const dx = (fromRect.left - box.left) * invScale;
+        const dy = (fromRect.top - box.top) * invScale;
         if (Math.hypot(dx, dy) > 0.75) {
-          el.animate(
+          const anim = el.animate(
             [
               { transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)` },
               { transform: "translate3d(0, 0, 0)" },
             ],
             { duration, easing, composite: "add" },
           );
+          if (anim && typeof anim.cancel === "function") {
+            activeAnims.set(el, anim);
+            anim.onfinish = () => {
+              if (activeAnims.get(el) === anim) activeAnims.delete(el);
+            };
+          }
         }
       } else if (enterAnimation) {
-        el.animate(
+        const anim = el.animate(
           [
-            { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.88)" },
+            { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.92)" },
             { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
           ],
           { duration: enterDuration, easing: SPRING_CURVES.bouncy },
         );
+        if (anim && typeof anim.cancel === "function") {
+          activeAnims.set(el, anim);
+          anim.onfinish = () => {
+            if (activeAnims.get(el) === anim) activeAnims.delete(el);
+          };
+        }
       }
     });
 
@@ -329,11 +352,37 @@ export function createDragTiltController(
     return { tiltDeg: tilt, scale, x: curX, y: curY };
   };
 
+  const isSettled = () =>
+    Math.abs(smoothedVx) < 0.5 &&
+    Math.abs(tilt) < 0.04 &&
+    Math.abs(tiltVel) < 0.04 &&
+    Math.abs(pickupScale - scale) < 0.0005 &&
+    Math.abs(scaleVel) < 0.005;
+
   const loop = (now: number) => {
-    if (!running) return;
+    if (!running) {
+      rafId = 0;
+      return;
+    }
     const dt = lastTime > 0 ? (now - lastTime) / 1000 : 1 / 60;
     lastTime = now;
     step(dt);
+    if (isSettled()) {
+      smoothedVx = 0;
+      tilt = 0;
+      tiltVel = 0;
+      scale = pickupScale;
+      scaleVel = 0;
+      applyTransform();
+      rafId = 0;
+      return;
+    }
+    rafId = window.requestAnimationFrame(loop);
+  };
+
+  const ensureLoop = () => {
+    if (!running || rafId || typeof window === "undefined" || prefersReducedMotion()) return;
+    lastTime = performance.now();
     rafId = window.requestAnimationFrame(loop);
   };
 
@@ -351,10 +400,11 @@ export function createDragTiltController(
       lastPointerTime = lastTime;
       running = true;
       applyTransform();
-      if (typeof window !== "undefined" && !prefersReducedMotion()) {
-        if (rafId) window.cancelAnimationFrame(rafId);
-        rafId = window.requestAnimationFrame(loop);
+      if (rafId && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
       }
+      ensureLoop();
     },
     move(x: number, y: number) {
       const now = performance.now();
@@ -367,6 +417,7 @@ export function createDragTiltController(
       curY = y;
       lastPointerTime = now;
       applyTransform();
+      ensureLoop();
     },
     stop() {
       running = false;

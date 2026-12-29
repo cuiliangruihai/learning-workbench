@@ -199,23 +199,18 @@
     1
   );
 
-  --wb-dur-press: 90ms;
-  --wb-dur-fast: 150ms;
-  --wb-dur-snap: 360ms;
-  --wb-dur-move: 400ms;
-  --wb-dur-open: 460ms;
-  --wb-dur-close: 180ms;
-  --wb-dur-handoff: 340ms;
-  --wb-dur-reveal: 500ms;
-  --wb-stagger-tight: 30ms;
-  --wb-stagger-list: 45ms;
-  --wb-stagger-card: 55ms;
+  --wb-dur-press: 65ms;
+  --wb-dur-fast: 115ms;
+  --wb-dur-snap: 230ms;
+  --wb-dur-move: 260ms;
+  --wb-dur-open: 280ms;
+  --wb-dur-close: 140ms;
+  --wb-dur-handoff: 240ms;
+  --wb-dur-reveal: 300ms;
+  --wb-stagger-tight: 18ms;
+  --wb-stagger-list: 24ms;
+  --wb-stagger-card: 28ms;
   --wb-focus-ring: 2px solid var(--background-modifier-border-focus, var(--interactive-accent));
-
-  /* macOS translucent sidebar shell geometry */
-  --mw-shell-titlebar-height: 38px;
-  --mw-shell-sidebar-blur: blur(22px) saturate(1.35);
-  --mw-shell-radius: 10px;
 }
 
 /* ==========================================================================
@@ -251,12 +246,6 @@
   --background-modifier-border: #dad9d6;
   --background-modifier-border-hover: #bcbbb5;
 
-  /* macOS translucent sidebar shell tokens */
-  --workspace-background-translucent: color-mix(in srgb, #f1f0ef 76%, transparent);
-  --mw-shell-sidebar-bg: var(--workspace-background-translucent);
-  --mw-shell-titlebar-bg: color-mix(in srgb, #f1f0ef 82%, transparent);
-  --mw-shell-surface-elevated: color-mix(in srgb, #fdfdfc 92%, transparent);
-  --mw-shell-border: rgba(33, 32, 28, 0.1);
   --mw-shell-shadow: 0 8px 28px rgba(33, 32, 28, 0.08), 0 1px 3px rgba(33, 32, 28, 0.05);
 
   /* Text & Accent */
@@ -439,12 +428,6 @@
   --background-modifier-border: #31312e;
   --background-modifier-border-hover: #494844;
 
-  /* macOS translucent sidebar shell tokens */
-  --workspace-background-translucent: color-mix(in srgb, #191918 72%, transparent);
-  --mw-shell-sidebar-bg: var(--workspace-background-translucent);
-  --mw-shell-titlebar-bg: color-mix(in srgb, #191918 80%, transparent);
-  --mw-shell-surface-elevated: color-mix(in srgb, #2a2a28 92%, transparent);
-  --mw-shell-border: rgba(238, 238, 236, 0.09);
   --mw-shell-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24);
 
   /* Text & Accent */
@@ -704,7 +687,7 @@
 }
 
 /* ==========================================================================
-   6. Base Document Defaults & macOS Translucent Shell Helper Classes
+   6. Base Document Defaults
    ========================================================================== */
 
 html,
@@ -714,16 +697,4 @@ body {
   font-family: var(--font-interface-theme);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-.mw-shell-sidebar {
-  background: var(--mw-shell-sidebar-bg);
-  -webkit-backdrop-filter: var(--mw-shell-sidebar-blur);
-  backdrop-filter: var(--mw-shell-sidebar-blur);
-  border-inline-end: var(--border-width) solid var(--background-modifier-border);
-}
-
-.mw-shell-pane {
-  background: var(--background-primary);
-  color: var(--text-normal);
 }

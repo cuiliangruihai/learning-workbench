@@ -97,6 +97,79 @@ describe("EnglishWorkspaceView", () => {
     expect(screen.getByTestId("eng-round-complete")).toBeInTheDocument();
   });
 
+  it("keeps listening retries, speaking ratings and usage answers distinct in a mixed round", async () => {
+    const word = { id: "word", text: "focus", meaning_zh: "专注", skills: { speaking: 20 } };
+    const task = {
+      item_id: word.id,
+      word_card_item: word,
+      prompt: "专注",
+      correct_answer: "focus",
+    };
+    const tasks = [
+      {
+        ...task,
+        id: "listen",
+        skill: "listening",
+        task_type: "listening_choice",
+        prompt: "",
+        correct_answer: "专注",
+        options: ["专注", "分散", "接受"],
+        source_audio_url: "/api/english/audio/focus",
+      },
+      { ...task, id: "speak", skill: "speaking", task_type: "speaking_self_check" },
+      { ...task, id: "usage", skill: "usage", task_type: "usage_self_check" },
+    ];
+    const answers: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/today")) return Response.json({ tasks, skill_counts: {} });
+      if (url.includes("/submit")) {
+        answers.push(JSON.parse(String(init?.body)));
+        if (answers.length === 1) return Response.json({ error: "提交失败" }, { status: 503 });
+        return Response.json({
+          is_correct: false,
+          correct_answer: "专注",
+          new_skill_score: 17,
+          score_change: -3,
+          linked_skill: "reading",
+          linked_score_change: -1,
+        });
+      }
+      if (url.includes("/items/")) return Response.json(word);
+      return Response.json({ phonetics: [] });
+    });
+
+    render(
+      <EnglishWorkspaceView initialSkill="mixed" onBackHome={vi.fn()} onRefreshSummary={vi.fn()} />,
+    );
+    const listening = await screen.findByTestId("eng-session-listening");
+    expect(listening.querySelector("audio")?.src).toContain("/api/english/audio/focus");
+    expect(screen.queryByText("focus")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "2" });
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }));
+    expect(await screen.findByTestId("eng-inline-word-card")).toHaveTextContent("阅读 -1");
+    expect(screen.getByRole("button", { name: /分散/ })).toHaveClass("is-wrong");
+    expect(screen.getByRole("button", { name: /专注/ })).toHaveClass("is-correct");
+    expect(screen.getByRole("button", { name: /接受/ })).toHaveClass("is-muted");
+    expect(answers).toEqual([{ user_answer: "分散" }, { user_answer: "分散" }]);
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(screen.queryByTestId("eng-inline-word-card")).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: " " });
+    expect(screen.getByTestId("eng-inline-word-card")).toHaveTextContent("20 → 20");
+    fireEvent.keyDown(window, { key: "2" });
+    fireEvent.click(await screen.findByRole("button", { name: "下一题" }));
+    expect(answers[2]).toEqual({ self_rating: "failed" });
+
+    fireEvent.change(screen.getByLabelText("造句"), { target: { value: "I can focus." } });
+    fireEvent.click(screen.getByRole("button", { name: "核对" }));
+    fireEvent.click(screen.getByRole("button", { name: "基本可用" }));
+    const usage = await screen.findByTestId("eng-inline-word-card");
+    expect(usage).toHaveTextContent("20 → 17");
+    expect(usage).not.toHaveTextContent("阅读 -1");
+    expect(answers[3]).toEqual({ user_answer: "I can focus.", self_rating: "almost" });
+  });
+
   it("handles spelling wrong answer diff and unlocks continue after rewrite", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

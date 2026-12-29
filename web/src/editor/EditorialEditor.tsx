@@ -254,7 +254,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   const articleMainRef = useRef<HTMLDivElement | null>(null);
   const prevNotePathRef = useRef<string | null>(null);
 
-  // Exact Obsidian workbench-docked-tab transition on note switch (keeps CM6 instance mounted)
+  // GPU-composited note switch transition (keeps CM6 instance mounted)
   useEffect(() => {
     const nextPath = noteDoc.meta.path;
     const prevPath = prevNotePathRef.current;
@@ -266,10 +266,10 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     if (!el || typeof el.animate !== "function") return;
     el.animate(
       [
-        { opacity: 0.45, filter: "blur(16px)" },
-        { opacity: 1, filter: "blur(0px)" },
+        { opacity: 0.6, transform: "translate3d(0, 5px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
       ],
-      { duration: 170, easing: "cubic-bezier(0.2, 0.8, 0.24, 1)" },
+      { duration: 130, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
   }, [noteDoc.meta.path]);
 
@@ -602,14 +602,21 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     };
   }, [activeMode, renderedDoc?.html]);
 
-  // Scroll-spy & Reading Progress synchronization (40% viewport threshold)
+  // Scroll-spy & Reading Progress synchronization (40% viewport threshold; skipped when rail is hidden)
   useEffect(() => {
+    if (!showRail) return;
     const scroller =
       activeMode === "reading"
         ? readingScrollerRef.current
         : (cmViewRef.current?.scrollDOM ?? null);
     if (!scroller) return;
 
+    const readingHeadings =
+      activeMode === "reading"
+        ? Array.from(
+            readingBodyRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [],
+          )
+        : [];
     let rafId: number | null = null;
 
     const updateSpy = () => {
@@ -618,11 +625,10 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       const offsets: Array<{ index: number; top: number }> = [];
 
       if (activeMode === "reading") {
-        const body = readingBodyRef.current;
-        if (body) {
-          const els = body.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
-          els.forEach((el, idx) => {
-            offsets.push({ index: idx, top: el.getBoundingClientRect().top - scrollerRect.top });
+        for (let idx = 0; idx < readingHeadings.length; idx++) {
+          offsets.push({
+            index: idx,
+            top: readingHeadings[idx].getBoundingClientRect().top - scrollerRect.top,
           });
         }
       } else {
@@ -663,7 +669,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       scroller.removeEventListener("scroll", scheduleSpy);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [activeMode, headings, renderedDoc?.html]);
+  }, [activeMode, headings, renderedDoc?.html, showRail]);
 
   // ArticleRail navigation actions
   const handleScrollTop = useCallback(() => {

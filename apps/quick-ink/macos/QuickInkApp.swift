@@ -29,32 +29,44 @@ final class LocalBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     }
     let cleanRel = relPath.hasPrefix("/") ? String(relPath.dropFirst()) : relPath
     let target = rootDir.appendingPathComponent(cleanRel).standardizedFileURL
-    guard target.path.hasPrefix(rootDir.path),
+    let isUnderRoot =
+      target.path == rootDir.path || target.path.hasPrefix(rootDir.path + "/")
+    guard isUnderRoot,
       let data = try? Data(contentsOf: target)
     else {
-      let notFound = HTTPURLResponse(
-        url: url,
-        statusCode: 404,
-        httpVersion: "HTTP/1.1",
-        headerFields: ["Content-Type": "text/plain"]
-      )!
+      guard
+        let notFound = HTTPURLResponse(
+          url: url,
+          statusCode: 404,
+          httpVersion: "HTTP/1.1",
+          headerFields: ["Content-Type": "text/plain"]
+        )
+      else {
+        urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+        return
+      }
       urlSchemeTask.didReceive(notFound)
       urlSchemeTask.didFinish()
       return
     }
 
     let mime = mimeType(for: target.pathExtension.lowercased())
-    let response = HTTPURLResponse(
-      url: url,
-      statusCode: 200,
-      httpVersion: "HTTP/1.1",
-      headerFields: [
-        "Content-Type": mime,
-        "Content-Length": String(data.count),
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "no-cache",
-      ]
-    )!
+    guard
+      let response = HTTPURLResponse(
+        url: url,
+        statusCode: 200,
+        httpVersion: "HTTP/1.1",
+        headerFields: [
+          "Content-Type": mime,
+          "Content-Length": String(data.count),
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-cache",
+        ]
+      )
+    else {
+      urlSchemeTask.didFailWithError(URLError(.cannotDecodeRawData))
+      return
+    }
     urlSchemeTask.didReceive(response)
     urlSchemeTask.didReceive(data)
     urlSchemeTask.didFinish()
@@ -104,7 +116,10 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private let topbarHeightPx: Double = 38.0
 
   private var appSupportDir: URL {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    let base =
+      FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support", isDirectory: true)
     let dir = base.appendingPathComponent("QuickInk", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
@@ -247,7 +262,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       config.setURLSchemeHandler(LocalBundleSchemeHandler(rootDir: webDir), forURLScheme: "quickink")
     }
 
-    let wv = WKWebView(frame: p.contentView!.bounds, configuration: config)
+    let wv = WKWebView(frame: p.contentView?.bounds ?? defaultFrame, configuration: config)
     wv.autoresizingMask = [.width, .height]
     wv.navigationDelegate = self
     wv.setValue(false, forKey: "drawsBackground")
@@ -315,16 +330,16 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
   }
 
-  private func activeScreenForCursor() -> NSScreen {
+  private func activeScreenForCursor() -> NSScreen? {
     let mouse = NSEvent.mouseLocation
     if let match = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
       return match
     }
-    return NSScreen.main ?? NSScreen.screens.first!
+    return NSScreen.main ?? NSScreen.screens.first
   }
 
   private func centerPanelOnActiveScreen() {
-    let screen = activeScreenForCursor().visibleFrame
+    guard let screen = activeScreenForCursor()?.visibleFrame else { return }
     let size = panel.frame.size
     let x = (screen.origin.x + (screen.size.width - size.width) / 2.0).rounded()
     let y = (screen.origin.y + (screen.size.height - size.height) / 2.0).rounded()
@@ -362,11 +377,10 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     if !hasPositionedPanel {
       centerPanelOnActiveScreen()
       hasPositionedPanel = true
-    } else {
-      let currentScreen = activeScreenForCursor().visibleFrame
-      if !currentScreen.intersects(panel.frame) {
-        centerPanelOnActiveScreen()
-      }
+    } else if let currentScreen = activeScreenForCursor()?.visibleFrame,
+      !currentScreen.intersects(panel.frame)
+    {
+      centerPanelOnActiveScreen()
     }
 
     lastShownAt = Date()
@@ -558,7 +572,10 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         resolveToWeb(reqId: reqId, ok: false, payload: "无效的 PNG 数据")
         return
       }
-      let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first!
+      let desktop =
+        FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+        ?? FileManager.default.homeDirectoryForCurrentUser
+          .appendingPathComponent("Desktop", isDirectory: true)
       let formatter = DateFormatter()
       formatter.dateFormat = "yyyyMMdd-HHmmss"
       let filename = "QuickInk-\(formatter.string(from: Date())).png"
@@ -614,7 +631,9 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let left = (insets["left"] as? NSNumber)?.doubleValue,
         let top = (insets["top"] as? NSNumber)?.doubleValue,
         let width = (insets["width"] as? NSNumber)?.doubleValue,
-        let height = (insets["height"] as? NSNumber)?.doubleValue
+        let height = (insets["height"] as? NSNumber)?.doubleValue,
+        left.isFinite, top.isFinite, width.isFinite, height.isFinite,
+        width > 0, height > 0
       else {
         resolveToWeb(reqId: reqId, ok: true, payload: TabletStatusSnapshot(available: false, locked: false, backend: nil, deviceName: nil, error: nil).toDictionary())
         return
@@ -670,6 +689,16 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     )
   }
 
+  private func jsonStringLiteral(_ value: String) -> String {
+    if let data = try? JSONSerialization.data(withJSONObject: [value]),
+      let arr = String(data: data, encoding: .utf8),
+      arr.count >= 2
+    {
+      return String(arr.dropFirst().dropLast())
+    }
+    return "\"\""
+  }
+
   private func resolveToWeb(reqId: String, ok: Bool, payload: Any) {
     guard webLoaded else { return }
     let serialized: String
@@ -678,15 +707,12 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       let str = String(data: data, encoding: .utf8)
     {
       serialized = str
-    } else if let strVal = payload as? String,
-      let data = try? JSONSerialization.data(withJSONObject: [strVal]),
-      let arr = String(data: data, encoding: .utf8)
-    {
-      serialized = String(arr.dropFirst().dropLast())
+    } else if let strVal = payload as? String {
+      serialized = jsonStringLiteral(strVal)
     } else {
       serialized = "null"
     }
-    let js = "window.__quickInkResolve && window.__quickInkResolve(\"\(reqId)\", \(ok ? "true" : "false"), \(serialized));"
+    let js = "window.__quickInkResolve && window.__quickInkResolve(\(jsonStringLiteral(reqId)), \(ok ? "true" : "false"), \(serialized));"
     webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
@@ -700,7 +726,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     } else {
       serialized = "{}"
     }
-    let js = "window.__quickInkEmit && window.__quickInkEmit(\"\(event)\", \(serialized));"
+    let js = "window.__quickInkEmit && window.__quickInkEmit(\(jsonStringLiteral(event)), \(serialized));"
     webView.evaluateJavaScript(js, completionHandler: nil)
   }
 }

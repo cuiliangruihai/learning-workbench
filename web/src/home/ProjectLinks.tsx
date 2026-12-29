@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpenCheck,
@@ -41,7 +41,12 @@ function countConfiguredProjects(connections: Connections): number {
   return projectIds.filter((id) => connections.projects[id].url.trim()).length;
 }
 
-export function ProjectLinks({ states, checking, refresh, recordManualRefresh }: Projects) {
+export const ProjectLinks = React.memo(function ProjectLinks({
+  states,
+  checking,
+  refresh,
+  recordManualRefresh,
+}: Projects) {
   const failed = projectIds.filter((id) => states[id]?.availability.status === "error");
   const readVersion = useRef(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -317,4 +322,4 @@ export function ProjectLinks({ states, checking, refresh, recordManualRefresh }:
       </dialog>
     </section>
   );
-}
+});

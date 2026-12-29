@@ -5,14 +5,14 @@
   "type": "module",
   "description": "学习工作台 · 项目入口、今日待办、统一练习器与 Markdown 笔记",
   "engines": {
-    "node": "^22.22.1 || >=24"
+    "node": "^22.22.2 || >=24"
   },
   "scripts": {
-    "start": "npm run build && node server/index.mjs",
-    "start:lan": "npm run build && WORKBENCH_HOST=0.0.0.0 node server/index.mjs",
+    "start": "node scripts/start-workbench.mjs",
+    "start:lan": "WORKBENCH_HOST=0.0.0.0 node scripts/start-workbench.mjs",
     "dev": "npm run dev -w web -- --port 5188",
     "dev:quick-ink": "npm run dev -w @workbench/quick-ink",
-    "build": "npm run build -w web",
+    "build": "npm run build -w web && node scripts/start-workbench.mjs --write-stamp",
     "build:quick-ink": "node scripts/build-quick-ink.mjs",
     "install:quick-ink": "node scripts/build-quick-ink.mjs --install --open",
     "test:quick-ink": "cd apps/quick-ink && node --run test --",
@@ -49,14 +49,22 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@playwright/test": "1.63.0",
+    "@playwright/test": "1.66.1",
     "@stryker-mutator/core": "10.2.0",
-    "eslint": "10.12.0",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "eslint": "10.17.0",
     "fast-check": "5.0.1",
-    "globals": "17.13.0",
+    "globals": "17.15.1",
     "husky": "9.1.7",
-    "lint-staged": "17.6.0",
-    "prettier": "3.9.10"
+    "jsdom": "31.3.0",
+    "lint-staged": "17.7.1",
+    "prettier": "3.10.3",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
   },
   "workspaces": [
     "web",

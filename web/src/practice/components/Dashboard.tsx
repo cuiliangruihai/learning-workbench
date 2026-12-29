@@ -34,6 +34,7 @@ interface DashboardProps {
   onOpenCreate: (initialKind?: QuestionType, initialSubject?: string) => void;
   onOpenKnowledge?: (title: string) => void;
   onUpdateSettings: (patch: Partial<PracticeSettings>) => void;
+  onPrefetchSession?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -49,6 +50,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenCreate,
   onOpenKnowledge,
   onUpdateSettings,
+  onPrefetchSession,
 }) => {
   const [tab, setTab] = useState<NavTab>("drill");
   const [selectedSubject, setSelectedSubject] = useState<string>(() => initialSubject ?? "");
@@ -197,6 +199,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-sm"
                     disabled={!questionsList.length}
+                    onPointerDown={onPrefetchSession}
                     onClick={() => {
                       const sample = interleaveQuestions(
                         interleaveQuestions(questionsList, "subject"),
@@ -227,6 +230,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 onStartSession("drill", milestone.title, matched, true, { skipAutoFsrs: true })
               }
               onOpenKnowledge={onOpenKnowledge}
+              onPrefetchSession={onPrefetchSession}
             />
           </>
         ) : null}

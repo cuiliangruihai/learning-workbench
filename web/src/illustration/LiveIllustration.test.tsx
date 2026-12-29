@@ -90,3 +90,28 @@ test("滑块与前后按钮同步，内容更新后回到起点", () => {
   streams[0].send("two", { ...diagram, slider: "状态" });
   expect(screen.getByRole("slider")).toHaveValue("0");
 });
+
+test("异常 SSE 载荷、空帧、退化折线与非数字滑块事件不会触发渲染崩溃", () => {
+  const streams = mockStreams();
+  render(<LiveIllustration />);
+  streams[0].send("valid", {
+    ...diagram,
+    slider: "状态",
+    base: [{ kind: "line", points: [{ x: 0, y: 0 }], arrow: true }],
+  });
+  expect(screen.getByText("等待资源")).toBeVisible();
+
+  // Malformed JSON and invalid empty-frames payloads are safely ignored.
+  act(() => {
+    streams[0].onmessage?.({ data: "{bad-json" });
+    streams[0].onmessage?.({
+      data: JSON.stringify({ revision: "empty", diagram: { title: "空", frames: [] } }),
+    });
+  });
+  expect(screen.getByText("等待资源")).toBeVisible();
+
+  // Non-numeric range change does not corrupt frame index to NaN.
+  const slider = screen.getByRole("slider");
+  fireEvent.change(slider, { target: { value: "not-a-number" } });
+  expect(screen.getByText("等待资源")).toBeVisible();
+});

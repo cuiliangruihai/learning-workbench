@@ -2,12 +2,13 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { ArrowUpRight, Check, Minus, Plus, X } from "lucide-react";
-import { useFlipGroup } from "@/design-system";
+import { prefersReducedMotion, useFlipGroup } from "@/design-system";
 import {
   BRANCH_TRUNK_OFFSET_X,
   EMPTY_GHOST_MINUTES,
@@ -45,6 +46,12 @@ export interface ResolvedTimelineItem {
   onOpen?: () => void;
 }
 
+export interface TimelineViewState {
+  scrollLeft: number;
+  scrollTop: number;
+  zoom: number;
+}
+
 export interface TimelineAtlasHandle {
   jumpToPeriod: (periodId: TimelinePeriodId) => void;
   jumpToNow: () => void;
@@ -58,6 +65,7 @@ interface TimelineAtlasProps {
   onZoomChange: (nextZoom: number) => void;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   worldRef: React.RefObject<HTMLDivElement | null>;
+  viewStateRef?: React.RefObject<TimelineViewState | null>;
   dropTarget: TimelineDropTarget | null;
   draggingItem: ResolvedTimelineItem | null;
   draggingNodeId: string | null;
@@ -65,6 +73,142 @@ interface TimelineAtlasProps {
   onStartNodeDrag: (e: React.PointerEvent, item: ResolvedTimelineItem) => void;
   onRemoveNode: (id: string) => void;
 }
+
+interface TimelineNodeCardProps {
+  positioned: TimelineLayout["nodes"][number];
+  item: ResolvedTimelineItem;
+  isBeingDragged: boolean;
+  isBranchTargetParent: boolean;
+  isFocused: boolean;
+  onHoverEnter: (id: string) => void;
+  onHoverLeave: (id: string) => void;
+  onStartNodeDrag: (e: React.PointerEvent, item: ResolvedTimelineItem) => void;
+  onRemoveNode: (id: string) => void;
+}
+
+const TimelineNodeCard = React.memo(function TimelineNodeCard({
+  positioned,
+  item,
+  isBeingDragged,
+  isBranchTargetParent,
+  isFocused,
+  onHoverEnter,
+  onHoverLeave,
+  onStartNodeDrag,
+  onRemoveNode,
+}: TimelineNodeCardProps) {
+  const { node, x, y, isBranch } = positioned;
+  const progressRatio =
+    item.progress && item.progress.total > 0
+      ? Math.min(1, item.progress.completed / item.progress.total)
+      : null;
+
+  return (
+    <article
+      data-atlas-node="true"
+      data-flip-id={node.id}
+      data-flip-skip={isBeingDragged ? "true" : undefined}
+      data-testid={`timeline-node-${node.id}`}
+      className={[
+        "mw-atlas-node",
+        `is-tone-${item.tone}`,
+        isBranch ? "is-branch" : "is-main",
+        item.done ? "is-done" : "",
+        isBeingDragged ? "is-dragging" : "",
+        isBranchTargetParent ? "is-branch-parent-target" : "",
+        isFocused ? "is-focused" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={{
+        left: `${x}px`,
+        top: `${y}px`,
+        width: `${NODE_WIDTH}px`,
+        height: `${NODE_HEIGHT}px`,
+      }}
+      onMouseEnter={() => onHoverEnter(node.id)}
+      onMouseLeave={() => onHoverLeave(node.id)}
+      onPointerDown={(e) => onStartNodeDrag(e, item)}
+      onDoubleClick={() => item.onOpen?.()}
+    >
+      <div className="mw-atlas-node-body">
+        <div className="mw-atlas-node-meta">
+          <span className="mw-atlas-node-time">
+            {isBranch ? "支线" : formatMinute(node.minuteOfDay)}
+          </span>
+          <div className="mw-atlas-node-actions">
+            {item.onOpen && (
+              <button
+                type="button"
+                data-no-drag="true"
+                className="mw-atlas-node-btn"
+                aria-label={`进入「${item.title}」`}
+                title="进入练习"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  item.onOpen?.();
+                }}
+              >
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-no-drag="true"
+              className="mw-atlas-node-btn is-remove"
+              aria-label={`从时间轴移出「${item.title}」`}
+              title="移回待办"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveNode(node.id);
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mw-atlas-node-detail">
+          {item.badge && <span className="mw-atlas-node-badge">{item.badge}</span>}
+          {progressRatio !== null && (
+            <span className="mw-atlas-node-meter" aria-hidden="true">
+              <span style={{ width: `${Math.round(progressRatio * 100)}%` }} />
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="mw-atlas-node-ribbon">
+        {item.onToggleDone ? (
+          <button
+            type="button"
+            data-no-drag="true"
+            className={`mw-atlas-diamond-btn${item.done ? " is-checked" : ""}`}
+            aria-label={`时间轴切换「${item.title}」完成状态`}
+            aria-pressed={item.done}
+            onClick={(e) => {
+              e.stopPropagation();
+              item.onToggleDone?.();
+            }}
+          >
+            {item.done ? (
+              <Check size={10} strokeWidth={3} aria-hidden="true" />
+            ) : (
+              <span className="mw-atlas-diamond" aria-hidden="true" />
+            )}
+          </button>
+        ) : (
+          <span className="mw-atlas-diamond-slot" aria-hidden="true">
+            <span className="mw-atlas-diamond" />
+          </span>
+        )}
+        <span className="mw-atlas-node-title" title={item.title}>
+          {item.title}
+        </span>
+      </div>
+    </article>
+  );
+});
 
 const HOURS = Array.from({ length: 19 }, (_, idx) => 6 + idx); // 06:00 .. 24:00
 
@@ -110,6 +254,7 @@ export const TimelineAtlas = React.memo(
       onZoomChange,
       viewportRef,
       worldRef,
+      viewStateRef,
       dropTarget,
       draggingItem,
       draggingNodeId,
@@ -130,6 +275,22 @@ export const TimelineAtlas = React.memo(
       startY: number;
       scrollLeft: number;
       scrollTop: number;
+      lastX: number;
+      lastY: number;
+      lastTime: number;
+      vx: number;
+      vy: number;
+    } | null>(null);
+    const inertiaRafRef = useRef(0);
+    const scrollSyncRafRef = useRef(0);
+    const lastPeriodRef = useRef<TimelinePeriodId | null>(null);
+    const zoomRef = useRef(zoom);
+    zoomRef.current = zoom;
+    const pendingZoomAnchorRef = useRef<{
+      worldX: number;
+      worldY: number;
+      offsetX: number;
+      offsetY: number;
     } | null>(null);
     const initialCenteredRef = useRef(false);
 
@@ -138,18 +299,52 @@ export const TimelineAtlas = React.memo(
       [layout.nodes],
     );
     useFlipGroup(worldRef, layoutFlipKey, {
-      duration: 400,
-      enterDuration: 460,
+      duration: 260,
+      enterDuration: 300,
       scale: zoom,
     });
 
+    const stopInertia = useCallback(() => {
+      if (inertiaRafRef.current) {
+        window.cancelAnimationFrame(inertiaRafRef.current);
+        inertiaRafRef.current = 0;
+      }
+    }, []);
+
+    const notifyPeriod = useCallback(
+      (periodId: TimelinePeriodId) => {
+        if (lastPeriodRef.current === periodId) return;
+        lastPeriodRef.current = periodId;
+        onActivePeriodChange(periodId);
+      },
+      [onActivePeriodChange],
+    );
+
+    const persistViewState = useCallback(
+      (vp: HTMLDivElement, currentZoom = zoomRef.current) => {
+        if (viewStateRef) {
+          viewStateRef.current = {
+            scrollLeft: vp.scrollLeft,
+            scrollTop: vp.scrollTop,
+            zoom: currentZoom,
+          };
+        }
+      },
+      [viewStateRef],
+    );
+
     useEffect(() => {
       return () => {
+        stopInertia();
+        if (scrollSyncRafRef.current) {
+          window.cancelAnimationFrame(scrollSyncRafRef.current);
+          scrollSyncRafRef.current = 0;
+        }
         if (focusTimerRef.current !== null) {
           window.clearTimeout(focusTimerRef.current);
         }
       };
-    }, []);
+    }, [stopInertia]);
 
     useEffect(() => {
       const timer = window.setInterval(() => {
@@ -158,15 +353,48 @@ export const TimelineAtlas = React.memo(
       return () => window.clearInterval(timer);
     }, []);
 
+    const applyAnchoredZoom = useCallback(
+      (nextZoom: number, offsetX?: number, offsetY?: number) => {
+        const clamped = clampZoom(nextZoom);
+        const curZoom = zoomRef.current;
+        if (clamped === curZoom) return;
+        const vp = viewportRef.current;
+        if (vp) {
+          const ox = offsetX ?? vp.clientWidth * 0.5;
+          const oy = offsetY ?? vp.clientHeight * 0.5;
+          pendingZoomAnchorRef.current = {
+            worldX: (vp.scrollLeft + ox) / curZoom,
+            worldY: (vp.scrollTop + oy) / curZoom,
+            offsetX: ox,
+            offsetY: oy,
+          };
+        }
+        onZoomChange(clamped);
+      },
+      [onZoomChange, viewportRef],
+    );
+
+    useLayoutEffect(() => {
+      const anchor = pendingZoomAnchorRef.current;
+      const vp = viewportRef.current;
+      if (!anchor || !vp) return;
+      pendingZoomAnchorRef.current = null;
+      vp.scrollLeft = Math.max(0, anchor.worldX * zoom - anchor.offsetX);
+      vp.scrollTop = Math.max(0, anchor.worldY * zoom - anchor.offsetY);
+      persistViewState(vp, zoom);
+    }, [persistViewState, viewportRef, zoom]);
+
     const scrollToMinute = useCallback(
       (minute: number, smooth = true) => {
         const vp = viewportRef.current;
         if (!vp) return;
+        stopInertia();
         const targetWorldX = minuteToX(minute);
-        const targetLeft = Math.max(0, targetWorldX * zoom - vp.clientWidth * 0.32);
-        scrollViewport(vp, { left: targetLeft, behavior: smooth ? "smooth" : "auto" });
+        const targetLeft = Math.max(0, targetWorldX * zoomRef.current - vp.clientWidth * 0.32);
+        const useSmooth = smooth && !prefersReducedMotion();
+        scrollViewport(vp, { left: targetLeft, behavior: useSmooth ? "smooth" : "auto" });
       },
-      [viewportRef, zoom],
+      [stopInertia, viewportRef],
     );
 
     useImperativeHandle(
@@ -175,7 +403,7 @@ export const TimelineAtlas = React.memo(
         jumpToPeriod(periodId: TimelinePeriodId) {
           const period = TIMELINE_PERIODS.find((p) => p.id === periodId);
           if (!period) return;
-          onActivePeriodChange(periodId);
+          notifyPeriod(periodId);
           scrollToMinute(period.startMinute + 60, true);
         },
         jumpToNow() {
@@ -184,17 +412,23 @@ export const TimelineAtlas = React.memo(
             TIMELINE_START_MINUTE,
             Math.min(TIMELINE_END_MINUTE - 60, current),
           );
-          onActivePeriodChange(periodForMinute(clamped));
+          notifyPeriod(periodForMinute(clamped));
           scrollToMinute(clamped, true);
         },
         focusNode(nodeId: string) {
           const pos = layout.nodeById.get(nodeId);
           const vp = viewportRef.current;
           if (!pos || !vp) return;
-          const targetLeft = Math.max(0, (pos.x + NODE_WIDTH / 2) * zoom - vp.clientWidth / 2);
-          const targetTop = Math.max(0, (pos.y + NODE_HEIGHT / 2) * zoom - vp.clientHeight / 2);
-          scrollViewport(vp, { left: targetLeft, top: targetTop, behavior: "smooth" });
-          onActivePeriodChange(periodForMinute(pos.node.minuteOfDay));
+          stopInertia();
+          const curZoom = zoomRef.current;
+          const targetLeft = Math.max(0, (pos.x + NODE_WIDTH / 2) * curZoom - vp.clientWidth / 2);
+          const targetTop = Math.max(0, (pos.y + NODE_HEIGHT / 2) * curZoom - vp.clientHeight / 2);
+          scrollViewport(vp, {
+            left: targetLeft,
+            top: targetTop,
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+          });
+          notifyPeriod(periodForMinute(pos.node.minuteOfDay));
           setFocusedNodeId(nodeId);
           if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
           focusTimerRef.current = window.setTimeout(() => {
@@ -203,47 +437,70 @@ export const TimelineAtlas = React.memo(
           }, 950);
         },
       }),
-      [layout.nodeById, onActivePeriodChange, scrollToMinute, viewportRef, zoom],
+      [layout.nodeById, notifyPeriod, scrollToMinute, stopInertia, viewportRef],
     );
 
-    // Center near first scheduled node or current hour on initial mount
+    // Restore persisted scroll position or center near first scheduled node / current hour on initial mount
     useEffect(() => {
       if (initialCenteredRef.current) return;
       const vp = viewportRef.current;
       if (!vp) return;
       initialCenteredRef.current = true;
+      const saved = viewStateRef?.current;
+      if (saved) {
+        scrollViewport(vp, { left: saved.scrollLeft, top: saved.scrollTop, behavior: "auto" });
+        const centerWorldX = (saved.scrollLeft + vp.clientWidth * 0.42) / saved.zoom;
+        notifyPeriod(periodForMinute(xToMinute(centerWorldX)));
+        return;
+      }
       const firstMain = layout.nodes.find((n) => !n.isBranch);
       const minute = firstMain
         ? firstMain.node.minuteOfDay
         : Math.max(8 * 60, Math.min(21 * 60, currentMinuteOfDay()));
       scrollToMinute(minute, false);
-      onActivePeriodChange(periodForMinute(minute));
-    }, [layout.nodes, onActivePeriodChange, scrollToMinute, viewportRef]);
+      notifyPeriod(periodForMinute(minute));
+    }, [layout.nodes, notifyPeriod, scrollToMinute, viewStateRef, viewportRef]);
 
     const syncActivePeriod = useCallback(() => {
-      const vp = viewportRef.current;
-      if (!vp) return;
-      const centerWorldX = (vp.scrollLeft + vp.clientWidth * 0.42) / zoom;
-      onActivePeriodChange(periodForMinute(xToMinute(centerWorldX)));
-    }, [onActivePeriodChange, viewportRef, zoom]);
-
-    const handleViewportWheel = useCallback(
-      (e: React.WheelEvent<HTMLDivElement>) => {
+      if (scrollSyncRafRef.current) return;
+      scrollSyncRafRef.current = window.requestAnimationFrame(() => {
+        scrollSyncRafRef.current = 0;
         const vp = viewportRef.current;
         if (!vp) return;
+        const curZoom = zoomRef.current;
+        persistViewState(vp, curZoom);
+        const centerWorldX = (vp.scrollLeft + vp.clientWidth * 0.42) / curZoom;
+        notifyPeriod(periodForMinute(xToMinute(centerWorldX)));
+      });
+    }, [notifyPeriod, persistViewState, viewportRef]);
+
+    // Non-passive native wheel listener so Ctrl/Cmd+wheel and trackpad pinch zoom smoothly without zooming the page
+    useEffect(() => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const onWheel = (e: WheelEvent) => {
+        stopInertia();
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
-          const factor = e.deltaY < 0 ? 0.08 : -0.08;
-          onZoomChange(clampZoom(zoom + factor));
+          const rect = vp.getBoundingClientRect();
+          const delta =
+            Math.abs(e.deltaY) < 40
+              ? Math.max(-0.12, Math.min(0.12, -e.deltaY * 0.006))
+              : e.deltaY < 0
+                ? 0.08
+                : -0.08;
+          applyAnchoredZoom(zoomRef.current + delta, e.clientX - rect.left, e.clientY - rect.top);
           return;
         }
         const canScrollVertically = vp.scrollHeight > vp.clientHeight + 4;
         if (!canScrollVertically && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          e.preventDefault();
           vp.scrollLeft += e.deltaY;
         }
-      },
-      [onZoomChange, viewportRef, zoom],
-    );
+      };
+      vp.addEventListener("wheel", onWheel, { passive: false });
+      return () => vp.removeEventListener("wheel", onWheel);
+    }, [applyAnchoredZoom, stopInertia, viewportRef]);
 
     const handleBackgroundPointerDown = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
@@ -252,17 +509,28 @@ export const TimelineAtlas = React.memo(
         if (target?.closest("[data-atlas-node='true'], button, input")) return;
         const vp = viewportRef.current;
         if (!vp) return;
+        stopInertia();
+        const now = performance.now();
         panStateRef.current = {
           pointerId: e.pointerId,
           startX: e.clientX,
           startY: e.clientY,
           scrollLeft: vp.scrollLeft,
           scrollTop: vp.scrollTop,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          lastTime: now,
+          vx: 0,
+          vy: 0,
         };
         setIsPanning(true);
-        vp.setPointerCapture?.(e.pointerId);
+        try {
+          vp.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Synthetic or already-ended pointers can reject capture with DOMException.
+        }
       },
-      [viewportRef],
+      [stopInertia, viewportRef],
     );
 
     const handleBackgroundPointerMove = useCallback(
@@ -270,6 +538,16 @@ export const TimelineAtlas = React.memo(
         const pan = panStateRef.current;
         const vp = viewportRef.current;
         if (!pan || !vp || pan.pointerId !== e.pointerId) return;
+        const now = performance.now();
+        const dt = Math.max(4, Math.min(64, now - pan.lastTime));
+        const instVx = (pan.lastX - e.clientX) / dt;
+        const instVy = (pan.lastY - e.clientY) / dt;
+        const alpha = 1 - Math.exp(-dt / 22);
+        pan.vx += (instVx - pan.vx) * alpha;
+        pan.vy += (instVy - pan.vy) * alpha;
+        pan.lastX = e.clientX;
+        pan.lastY = e.clientY;
+        pan.lastTime = now;
         vp.scrollLeft = pan.scrollLeft - (e.clientX - pan.startX);
         vp.scrollTop = pan.scrollTop - (e.clientY - pan.startY);
       },
@@ -282,9 +560,54 @@ export const TimelineAtlas = React.memo(
         if (!pan || pan.pointerId !== e.pointerId) return;
         panStateRef.current = null;
         setIsPanning(false);
-        viewportRef.current?.releasePointerCapture?.(e.pointerId);
+        const vp = viewportRef.current;
+        try {
+          vp?.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // Capture may already have been released by the browser.
+        }
+
+        // Smooth inertial coast when releasing a fast pan gesture
+        const staleMs = performance.now() - pan.lastTime;
+        if (
+          !vp ||
+          e.type === "pointercancel" ||
+          staleMs > 80 ||
+          prefersReducedMotion() ||
+          Math.hypot(pan.vx, pan.vy) < 0.14
+        ) {
+          return;
+        }
+        let vx = Math.max(-2.6, Math.min(2.6, pan.vx));
+        let vy = Math.max(-2.0, Math.min(2.0, pan.vy));
+        let prevTime = performance.now();
+        const stepInertia = (now: number) => {
+          const dtMs = Math.max(1, Math.min(34, now - prevTime));
+          prevTime = now;
+          const prevLeft = vp.scrollLeft;
+          const prevTop = vp.scrollTop;
+          vp.scrollLeft += vx * dtMs;
+          vp.scrollTop += vy * dtMs;
+          if (Math.abs(vp.scrollLeft - prevLeft) < 0.1) vx = 0;
+          if (Math.abs(vp.scrollTop - prevTop) < 0.1) vy = 0;
+          const decay = Math.exp(-0.0062 * dtMs);
+          vx *= decay;
+          vy *= decay;
+          if (Math.hypot(vx, vy) < 0.025) {
+            inertiaRafRef.current = 0;
+            return;
+          }
+          inertiaRafRef.current = window.requestAnimationFrame(stepInertia);
+        };
+        inertiaRafRef.current = window.requestAnimationFrame(stepInertia);
       },
       [viewportRef],
+    );
+
+    const handleHoverEnter = useCallback((id: string) => setHoveredId(id), []);
+    const handleHoverLeave = useCallback(
+      (id: string) => setHoveredId((prev) => (prev === id ? null : prev)),
+      [],
     );
 
     const nowVisible = nowMinute >= TIMELINE_START_MINUTE && nowMinute <= TIMELINE_END_MINUTE;
@@ -320,7 +643,6 @@ export const TimelineAtlas = React.memo(
           ref={viewportRef}
           className={`mw-atlas-viewport${isPanning ? " is-panning" : ""}`}
           onScroll={syncActivePeriod}
-          onWheel={handleViewportWheel}
           onPointerDown={handleBackgroundPointerDown}
           onPointerMove={handleBackgroundPointerMove}
           onPointerUp={endPan}
@@ -492,122 +814,23 @@ export const TimelineAtlas = React.memo(
 
               {/* Placed Event Nodes */}
               {layout.nodes.map((positioned) => {
-                const { node, x, y, isBranch } = positioned;
-                const item = itemsById.get(node.id);
+                const item = itemsById.get(positioned.node.id);
                 if (!item) return null;
-                const isBeingDragged = draggingNodeId === node.id;
-                const isBranchTargetParent =
-                  dropTarget?.mode === "branch" && dropTarget.parentId === node.id;
-                const progressRatio =
-                  item.progress && item.progress.total > 0
-                    ? Math.min(1, item.progress.completed / item.progress.total)
-                    : null;
-
                 return (
-                  <article
-                    key={node.id}
-                    data-atlas-node="true"
-                    data-flip-id={node.id}
-                    data-flip-skip={isBeingDragged ? "true" : undefined}
-                    data-testid={`timeline-node-${node.id}`}
-                    className={[
-                      "mw-atlas-node",
-                      `is-tone-${item.tone}`,
-                      isBranch ? "is-branch" : "is-main",
-                      item.done ? "is-done" : "",
-                      isBeingDragged ? "is-dragging" : "",
-                      isBranchTargetParent ? "is-branch-parent-target" : "",
-                      focusedNodeId === node.id ? "is-focused" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    style={{
-                      left: `${x}px`,
-                      top: `${y}px`,
-                      width: `${NODE_WIDTH}px`,
-                      height: `${NODE_HEIGHT}px`,
-                    }}
-                    onMouseEnter={() => setHoveredId(node.id)}
-                    onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
-                    onPointerDown={(e) => onStartNodeDrag(e, item)}
-                    onDoubleClick={() => item.onOpen?.()}
-                  >
-                    <div className="mw-atlas-node-body">
-                      <div className="mw-atlas-node-meta">
-                        <span className="mw-atlas-node-time">
-                          {isBranch ? "支线" : formatMinute(node.minuteOfDay)}
-                        </span>
-                        <div className="mw-atlas-node-actions">
-                          {item.onOpen && (
-                            <button
-                              type="button"
-                              data-no-drag="true"
-                              className="mw-atlas-node-btn"
-                              aria-label={`进入「${item.title}」`}
-                              title="进入练习"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                item.onOpen?.();
-                              }}
-                            >
-                              <ArrowUpRight size={13} aria-hidden="true" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            data-no-drag="true"
-                            className="mw-atlas-node-btn is-remove"
-                            aria-label={`从时间轴移出「${item.title}」`}
-                            title="移回待办"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRemoveNode(node.id);
-                            }}
-                          >
-                            <X size={13} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mw-atlas-node-detail">
-                        {item.badge && <span className="mw-atlas-node-badge">{item.badge}</span>}
-                        {progressRatio !== null && (
-                          <span className="mw-atlas-node-meter" aria-hidden="true">
-                            <span style={{ width: `${Math.round(progressRatio * 100)}%` }} />
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mw-atlas-node-ribbon">
-                      {item.onToggleDone ? (
-                        <button
-                          type="button"
-                          data-no-drag="true"
-                          className={`mw-atlas-diamond-btn${item.done ? " is-checked" : ""}`}
-                          aria-label={`时间轴切换「${item.title}」完成状态`}
-                          aria-pressed={item.done}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            item.onToggleDone?.();
-                          }}
-                        >
-                          {item.done ? (
-                            <Check size={10} strokeWidth={3} aria-hidden="true" />
-                          ) : (
-                            <span className="mw-atlas-diamond" aria-hidden="true" />
-                          )}
-                        </button>
-                      ) : (
-                        <span className="mw-atlas-diamond-slot" aria-hidden="true">
-                          <span className="mw-atlas-diamond" />
-                        </span>
-                      )}
-                      <span className="mw-atlas-node-title" title={item.title}>
-                        {item.title}
-                      </span>
-                    </div>
-                  </article>
+                  <TimelineNodeCard
+                    key={positioned.node.id}
+                    positioned={positioned}
+                    item={item}
+                    isBeingDragged={draggingNodeId === positioned.node.id}
+                    isBranchTargetParent={
+                      dropTarget?.mode === "branch" && dropTarget.parentId === positioned.node.id
+                    }
+                    isFocused={focusedNodeId === positioned.node.id}
+                    onHoverEnter={handleHoverEnter}
+                    onHoverLeave={handleHoverLeave}
+                    onStartNodeDrag={onStartNodeDrag}
+                    onRemoveNode={onRemoveNode}
+                  />
                 );
               })}
             </div>
@@ -621,7 +844,7 @@ export const TimelineAtlas = React.memo(
             className="mw-atlas-zoom-btn"
             aria-label="缩小时间轴"
             disabled={zoom <= MIN_ZOOM}
-            onClick={() => onZoomChange(clampZoom(zoom - 0.15))}
+            onClick={() => applyAnchoredZoom(zoom - 0.15)}
           >
             <Minus size={12} aria-hidden="true" />
           </button>
@@ -633,14 +856,14 @@ export const TimelineAtlas = React.memo(
             max={MAX_ZOOM}
             step={0.05}
             value={zoom}
-            onChange={(e) => onZoomChange(clampZoom(Number(e.target.value)))}
+            onChange={(e) => applyAnchoredZoom(Number(e.target.value))}
           />
           <button
             type="button"
             className="mw-atlas-zoom-btn"
             aria-label="放大时间轴"
             disabled={zoom >= MAX_ZOOM}
-            onClick={() => onZoomChange(clampZoom(zoom + 0.15))}
+            onClick={() => applyAnchoredZoom(zoom + 0.15)}
           >
             <Plus size={12} aria-hidden="true" />
           </button>

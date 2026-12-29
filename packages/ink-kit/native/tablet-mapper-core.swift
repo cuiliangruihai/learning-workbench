@@ -319,6 +319,9 @@ func unseizeAllDevices() {
 }
 
 func setupHidDevice(_ device: IOHIDDevice) {
+  if state.devices[device] != nil {
+    return
+  }
   let transport = (IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String) ?? ""
   guard transport.range(of: "bluetooth", options: .caseInsensitive) != nil else {
     return
@@ -358,13 +361,12 @@ func setupHidDevice(_ device: IOHIDDevice) {
   }
 
   state.devices[device] = tracked
-  let ctx = Unmanaged.passUnretained(tracked).toOpaque()
   IOHIDDeviceRegisterInputValueCallback(
     device,
-    { context, _, _, value in
-      guard let context = context else { return }
-      let dev = Unmanaged<TrackedHidDevice>.fromOpaque(context).takeUnretainedValue()
+    { _, _, _, value in
       let elem = IOHIDValueGetElement(value)
+      let hidDevice = IOHIDElementGetDevice(elem)
+      guard let dev = state.devices[hidDevice] else { return }
       let usagePage = IOHIDElementGetUsagePage(elem)
       let usage = IOHIDElementGetUsage(elem)
       let intVal = IOHIDValueGetIntegerValue(value)
@@ -400,7 +402,7 @@ func setupHidDevice(_ device: IOHIDDevice) {
         dev.dirty = true
       }
     },
-    ctx
+    nil
   )
 
   if state.locked {
@@ -427,6 +429,7 @@ func startHidManager() {
   IOHIDManagerRegisterDeviceRemovalCallback(
     manager,
     { _, _, _, device in
+      IOHIDDeviceRegisterInputValueCallback(device, nil, nil)
       if let removed = state.devices.removeValue(forKey: device) {
         if removed.seized { releaseButtons(removed) }
         removed.seized = false

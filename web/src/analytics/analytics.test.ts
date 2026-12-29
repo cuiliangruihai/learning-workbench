@@ -549,6 +549,29 @@ describe("trajectory trace_seq & ring buffer", () => {
     );
   });
 
+  it("defers SDK loading until idle while preserving startup events in order", async () => {
+    vi.useFakeTimers();
+    try {
+      const init = vi.spyOn(posthog, "init").mockImplementation(() => posthog);
+      vi.spyOn(posthog, "register").mockImplementation(() => {});
+      const capture = vi.spyOn(posthog, "capture").mockImplementation(() => undefined);
+      const env = { MODE: "production", VITE_PUBLIC_POSTHOG_KEY: "phc_unit_test" };
+
+      const started = initAnalytics(env, { defer: true });
+      trackEvent("app_opened", { is_demo_mode: true, theme: "light" });
+      trackEvent("theme_toggled", { theme: "dark" });
+      expect(init).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+
+      await vi.runAllTimersAsync();
+      expect(await started).toBe(true);
+      expect(init).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls.map(([name]) => name)).toEqual(["app_opened", "theme_toggled"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("initializes posthog with strict privacy flags and forwards enriched events & exceptions", async () => {
     const initSpy = vi.spyOn(posthog, "init").mockImplementation(() => posthog);
     const registerSpy = vi.spyOn(posthog, "register").mockImplementation(() => {});

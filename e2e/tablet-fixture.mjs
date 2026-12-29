@@ -76,3 +76,36 @@ export async function drawPenStroke(stage, relPoints, extra = {}) {
     { pts: relPoints, ...extra },
   );
 }
+
+// Dispatch secondary-barrel tap in a single browser turn so IPC latency under CPU
+// load can never stretch down->up past the 420ms tap-to-pin threshold.
+export async function tapSecondaryBarrel(
+  surface,
+  { relX, relY, pointerId = 47 } = {},
+) {
+  await surface.evaluate(
+    (el, { rx, ry, pid }) => {
+      const rect = el.getBoundingClientRect();
+      const clientX = rect.left + (rx ?? rect.width / 2);
+      const clientY = rect.top + (ry ?? rect.height / 2);
+      for (const [type, buttons] of [
+        ['pointerdown', 4],
+        ['pointerup', 0],
+      ]) {
+        el.dispatchEvent(
+          new globalThis.PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: 'pen',
+            pointerId: pid,
+            clientX,
+            clientY,
+            button: 1,
+            buttons,
+          }),
+        );
+      }
+    },
+    { rx: relX, ry: relY, pid: pointerId },
+  );
+}

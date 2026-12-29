@@ -99,24 +99,29 @@ describe("practice grading & labels & markdown & api", () => {
   });
 
   it("formats durations, relative times, and due intervals", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const now = Date.now();
+
     expect(formatDuration(9000)).toBe("9 秒");
     expect(formatDuration(120000)).toBe("2 分钟");
     expect(formatDuration(125000)).toBe("2 分 5 秒");
 
     expect(formatRelativeTime(undefined)).toBe("尚未复习");
-    expect(formatRelativeTime(new Date(Date.now() - 10_000).toISOString())).toBe("刚刚");
-    expect(formatRelativeTime(new Date(Date.now() - 5 * 60_000).toISOString())).toBe("5 分钟前");
-    expect(formatRelativeTime(new Date(Date.now() - 3 * 3600_000).toISOString())).toBe("3 小时前");
-    expect(formatRelativeTime(new Date(Date.now() - 2 * 86_400_000).toISOString())).toBe("2 天前");
-    expect(formatRelativeTime(new Date(Date.now() - 40 * 86_400_000).toISOString())).not.toContain(
-      "前",
-    );
+    expect(formatRelativeTime(new Date(now - 10_000).toISOString())).toBe("刚刚");
+    expect(formatRelativeTime(new Date(now - 59_000).toISOString())).toBe("刚刚");
+    expect(formatRelativeTime(new Date(now - 60_000).toISOString())).toBe("1 分钟前");
+    expect(formatRelativeTime(new Date(now - 5 * 60_000).toISOString())).toBe("5 分钟前");
+    expect(formatRelativeTime(new Date(now - 3 * 3600_000).toISOString())).toBe("3 小时前");
+    expect(formatRelativeTime(new Date(now - 2 * 86_400_000).toISOString())).toBe("2 天前");
+    expect(formatRelativeTime(new Date(now - 40 * 86_400_000).toISOString())).not.toContain("前");
 
     expect(formatDueTime(undefined)).toBe("待开始");
-    expect(formatDueTime(new Date(Date.now() - 1000).toISOString())).toBe("已到期");
-    expect(formatDueTime(new Date(Date.now() + 15 * 60_000).toISOString())).toMatch(/分钟后/);
-    expect(formatDueTime(new Date(Date.now() + 5 * 3600_000).toISOString())).toMatch(/小时后/);
-    expect(formatDueTime(new Date(Date.now() + 3 * 86_400_000).toISOString())).toMatch(/天后/);
+    expect(formatDueTime(new Date(now - 1000).toISOString())).toBe("已到期");
+    expect(formatDueTime(new Date(now).toISOString())).toBe("已到期");
+    expect(formatDueTime(new Date(now + 15 * 60_000).toISOString())).toBe("15 分钟后");
+    expect(formatDueTime(new Date(now + 5 * 3600_000).toISOString())).toBe("5 小时后");
+    expect(formatDueTime(new Date(now + 3 * 86_400_000).toISOString())).toBe("3 天后");
   });
 
   it("renders markdown with KaTeX, embeds, callouts, wikilinks, and strips scripts", () => {

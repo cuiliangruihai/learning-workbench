@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Minimize2, Trash2 } from "lucide-react";
+import { prefersReducedMotion, SPRING_CURVES } from "@/design-system";
 import {
   countDocumentStrokes,
   filterStrokesInRect,
@@ -201,6 +202,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
   ) => {
     const deskRef = useRef<HTMLDivElement | null>(null);
     const sheetRef = useRef<HTMLDivElement | null>(null);
+    const sheetAnimRef = useRef<Animation | null>(null);
     const stageRef = useRef<HTMLDivElement | null>(null);
     const engineRef = useRef<InkEngine | null>(null);
     const [engineInstance, setEngineInstance] = useState<InkEngine | null>(null);
@@ -392,20 +394,27 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
     }, [sheetMode, sheetSize?.width, sheetSize?.height, targetW, targetH, effectiveOrientation]);
 
     useEffect(() => {
-      if (!sheetTransition || !sheetRef.current) return;
+      if (!sheetTransition || !sheetRef.current || prefersReducedMotion()) return;
       const el = sheetRef.current;
       if (typeof el.animate !== "function") return;
-      const startX = sheetTransition.dir > 0 ? 44 : -44;
-      el.animate(
+      sheetAnimRef.current?.cancel();
+      const startX = sheetTransition.dir > 0 ? 36 : -36;
+      const anim = el.animate(
         [
-          { transform: `translate3d(${startX}px, 0, 0) scale(0.97)`, opacity: 0.72 },
+          { transform: `translate3d(${startX}px, 0, 0) scale(0.978)`, opacity: 0.78 },
           { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
         ],
         {
-          duration: 380,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          duration: 260,
+          easing: SPRING_CURVES.fluid,
         },
       );
+      sheetAnimRef.current = anim ?? null;
+      return () => {
+        if (sheetAnimRef.current === anim) {
+          sheetAnimRef.current = null;
+        }
+      };
     }, [sheetTransition?.key]);
 
     const isFirstPage =

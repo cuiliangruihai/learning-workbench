@@ -1151,12 +1151,13 @@ describe("InkEngine", () => {
     vi.stubGlobal("DOMMatrix", MockDOMMatrix);
 
     const patternCalls = { created: 0, transformed: 0 };
-    const origGetContext = HTMLCanvasElement.prototype.getContext;
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
-      this: HTMLCanvasElement,
-      type: string,
-    ) {
-      const base = origGetContext.call(this, type as "2d") as unknown as Record<string, unknown>;
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+    const prevGetContextImpl = getContextSpy.getMockImplementation();
+    getContextSpy.mockImplementation(function (this: HTMLCanvasElement, type: string) {
+      const base = prevGetContextImpl?.call(this, type as "2d") as unknown as Record<
+        string,
+        unknown
+      >;
       base.createPattern = () => {
         patternCalls.created++;
         return {

@@ -19,7 +19,7 @@ import {
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { languages } from "@codemirror/language-data";
+import { editorialCodeLanguages } from "./codeLanguages";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import {
@@ -206,6 +206,17 @@ interface MathRange {
   displayMode: boolean;
 }
 
+function resolveWidgetPos(view: EditorView, el: HTMLElement, fallback: number, offset = 0): number {
+  let base = fallback;
+  try {
+    const pos = view.posAtDOM(el);
+    if (Number.isFinite(pos) && pos >= 0) base = pos;
+  } catch {
+    // Element may be detached during synthetic events; fall back to clamped offset.
+  }
+  return Math.max(0, Math.min(view.state.doc.length, base + offset));
+}
+
 class MathWidget extends WidgetType {
   constructor(
     readonly tex: string,
@@ -229,7 +240,7 @@ class MathWidget extends WidgetType {
 
     wrapper.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
-      const targetPos = Math.min(view.state.doc.length, this.from + (this.displayMode ? 2 : 1));
+      const targetPos = resolveWidgetPos(view, wrapper, this.from, this.displayMode ? 2 : 1);
       view.dispatch({ selection: { anchor: targetPos } });
       view.focus();
     });
@@ -895,7 +906,7 @@ class FrontmatterPillWidget extends WidgetType {
     btn.title = "点击编辑 YAML frontmatter";
     btn.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
-      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, this.from + 4) } });
+      view.dispatch({ selection: { anchor: resolveWidgetPos(view, btn, this.from, 4) } });
       view.focus();
     });
     return btn;
@@ -932,7 +943,7 @@ class TablePreviewWidget extends WidgetType {
         return;
       }
       ev.preventDefault();
-      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, this.from) } });
+      view.dispatch({ selection: { anchor: resolveWidgetPos(view, wrap, this.from) } });
       view.focus();
     });
     return wrap;
@@ -954,7 +965,7 @@ class HrWidget extends WidgetType {
     hr.className = "mw-cm-hr";
     hr.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
-      view.dispatch({ selection: { anchor: this.from } });
+      view.dispatch({ selection: { anchor: resolveWidgetPos(view, hr, this.from) } });
       view.focus();
     });
     return hr;
@@ -1073,13 +1084,13 @@ class LiveMediaWidget extends WidgetType {
 
     wrap.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
-      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, this.from + 2) } });
+      view.dispatch({ selection: { anchor: resolveWidgetPos(view, wrap, this.from, 2) } });
       view.focus();
     });
     if (!isVideo) {
       wrap.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
-        view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, this.from + 2) } });
+        view.dispatch({ selection: { anchor: resolveWidgetPos(view, wrap, this.from, 2) } });
         view.focus();
       });
     }
@@ -1548,7 +1559,7 @@ export function createEditorialExtensions(options: EditorialCmOptions = {}): Ext
     highlightActiveLine(),
     EditorView.lineWrapping,
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-    markdown({ base: markdownLanguage, codeLanguages: languages }),
+    markdown({ base: markdownLanguage, codeLanguages: editorialCodeLanguages }),
     syntaxHighlighting(claudeEditorialHighlightStyle),
     claudeEditorialTheme,
     editorialStructureExtension,

@@ -63,6 +63,7 @@ export function SelfGradeBar({
           onClick={() => submit(grade)}
         >
           {showKeycaps ? <span className="pw-keycap">{index + 1}</span> : null}
+          {showKeycaps ? " " : null}
           <span>{grade.label}</span>
         </button>
       ))}

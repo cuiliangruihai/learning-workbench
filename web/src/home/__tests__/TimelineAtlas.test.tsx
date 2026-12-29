@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import type React from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HomeView } from "../HomeView";
+import type { TimelineViewState } from "../TimelineAtlas";
 import {
   BRANCH_ROW_PITCH,
   MAIN_TRACK_Y,
@@ -99,9 +101,11 @@ describe("timelineLayout", () => {
 function HomeHarness({
   onStartPractice = vi.fn(),
   onOpenEnglish = vi.fn(),
+  timelineViewRef,
 }: {
   onStartPractice?: (subject?: string) => void;
   onOpenEnglish?: (skillKey?: string) => void;
+  timelineViewRef?: React.RefObject<TimelineViewState | null>;
 }) {
   const projects: Projects = {
     states: {
@@ -169,6 +173,7 @@ function HomeHarness({
       practice={practice}
       todos={todos}
       projects={projects}
+      timelineViewRef={timelineViewRef}
       onStartPractice={onStartPractice}
       onOpenEnglish={onOpenEnglish}
     />
@@ -250,5 +255,71 @@ describe("HomeView TimelineAtlas interaction", () => {
     unmount();
     render(<HomeHarness />);
     expect(screen.getByTestId("timeline-node-subject:mock:数学")).toBeInTheDocument();
+  });
+
+  it("anchors Ctrl+wheel zoom under the pointer and restores scroll/zoom across remounts", () => {
+    const viewStateRef = { current: null as TimelineViewState | null };
+
+    const { unmount } = render(<HomeHarness timelineViewRef={viewStateRef} />);
+    const viewport = screen.getByTestId("timeline-viewport") as HTMLDivElement;
+    viewport.scrollLeft = 200;
+    viewport.scrollTop = 0;
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 50,
+      right: 1000,
+      bottom: 450,
+      width: 900,
+      height: 400,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+
+    // Ctrl+wheel zoom in anchored at offsetX=300 (clientX=400) -> worldX = (200 + 300) / 1 = 500
+    const wheelEvent = new WheelEvent("wheel", {
+      deltaY: -100,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 150,
+      cancelable: true,
+    });
+    act(() => {
+      viewport.dispatchEvent(wheelEvent);
+    });
+    expect(wheelEvent.defaultPrevented).toBe(true);
+    const slider = screen.getByRole("slider", { name: "缩放比例" }) as HTMLInputElement;
+    const nextZoom = Number(slider.value);
+    expect(nextZoom).toBeGreaterThan(1);
+    // Anchored scrollLeft should keep worldX=500 under offsetX=300
+    expect(viewport.scrollLeft).toBeCloseTo(500 * nextZoom - 300, 1);
+    expect(viewStateRef.current?.zoom).toBe(nextZoom);
+
+    // Remount restores saved zoom and scroll offset
+    unmount();
+    render(<HomeHarness timelineViewRef={viewStateRef} />);
+    const restoredSlider = screen.getByRole("slider", { name: "缩放比例" }) as HTMLInputElement;
+    expect(Number(restoredSlider.value)).toBe(nextZoom);
+    const restoredViewport = screen.getByTestId("timeline-viewport") as HTMLDivElement;
+    expect(restoredViewport.scrollLeft).toBeCloseTo(500 * nextZoom - 300, 1);
+  });
+
+  it("ignores DOMException thrown by setPointerCapture or releasePointerCapture during background pan", () => {
+    render(<HomeHarness />);
+    const viewport = screen.getByTestId("timeline-viewport") as HTMLDivElement;
+    viewport.setPointerCapture = vi.fn(() => {
+      throw new DOMException("No active pointer", "NotFoundError");
+    });
+    viewport.releasePointerCapture = vi.fn(() => {
+      throw new DOMException("Pointer not captured", "NotFoundError");
+    });
+
+    expect(() => {
+      fireEvent.pointerDown(viewport, { button: 0, pointerId: 9, clientX: 200, clientY: 120 });
+      fireEvent.pointerMove(viewport, { pointerId: 9, clientX: 140, clientY: 120 });
+      fireEvent.pointerUp(viewport, { pointerId: 9, clientX: 140, clientY: 120 });
+    }).not.toThrow();
+    expect(viewport.setPointerCapture).toHaveBeenCalledWith(9);
+    expect(viewport.releasePointerCapture).toHaveBeenCalledWith(9);
   });
 });

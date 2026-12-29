@@ -59,6 +59,7 @@ const inspect = () =>
   fingerprints(
     globSync([
       'packages/ink-kit/**/*.{ts,tsx,css,swift}',
+      'server/swift-service.mjs',
       'server/practice/**/*.{mjs,swift}',
       'server/testing/*',
       'server/tablet*.test.mjs',

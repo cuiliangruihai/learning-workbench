@@ -1,5 +1,5 @@
 import { serviceOrigin } from "@/contracts/serviceOrigin";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { trackEvent, type ProjectCheckTrigger } from "@/analytics";
 
 export const projectNames = { english: "英语", math: "数学", computer: "计算机" };
@@ -128,7 +128,13 @@ export function useProjects() {
             trigger,
           });
         }
-        setStates((prev) => ({ ...prev, [id]: project }));
+        setStates((prev) => {
+          const existing = prev[id];
+          if (existing && JSON.stringify(existing) === JSON.stringify(project)) {
+            return prev;
+          }
+          return { ...prev, [id]: project };
+        });
       }),
     );
     if (!signal.aborted) setChecking(false);
@@ -146,6 +152,9 @@ export function useProjects() {
       active.current?.abort();
     };
   }, [refresh]);
-  return { states, checking, refresh, recordManualRefresh };
+  return useMemo(
+    () => ({ states, checking, refresh, recordManualRefresh }),
+    [states, checking, refresh, recordManualRefresh],
+  );
 }
 export type Projects = ReturnType<typeof useProjects>;

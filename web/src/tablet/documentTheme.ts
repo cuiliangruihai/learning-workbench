@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-
 export type ResolvedDocumentTheme = "light" | "dark";
 
 export function resolveDocumentTheme(): ResolvedDocumentTheme {
@@ -30,10 +28,4 @@ export function subscribeDocumentTheme(
     attributeFilter: ["class", "data-theme"],
   });
   return () => observer.disconnect();
-}
-
-export function useDocumentTheme(): ResolvedDocumentTheme {
-  const [theme, setTheme] = useState<ResolvedDocumentTheme>(() => resolveDocumentTheme());
-  useEffect(() => subscribeDocumentTheme(setTheme), []);
-  return theme;
 }

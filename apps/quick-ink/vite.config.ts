@@ -11,14 +11,14 @@ export default defineConfig({
     strictPort: true,
     fs: {
       allow: [
-        __dirname,
-        path.resolve(__dirname, '../../node_modules'),
-        path.resolve(__dirname, '../../packages'),
+        import.meta.dirname,
+        path.resolve(import.meta.dirname, '../../node_modules'),
+        path.resolve(import.meta.dirname, '../../packages'),
       ],
     },
   },
   build: {
-    outDir: path.resolve(__dirname, '../../work/quick-ink/web'),
+    outDir: path.resolve(import.meta.dirname, '../../work/quick-ink/web'),
     emptyOutDir: true,
     target: ['safari17', 'es2022'],
     sourcemap: false,

@@ -306,9 +306,6 @@ function defaultRunCommandSync(bin, args) {
   });
 }
 
-const DISPLAY_PHYS_JXA =
-  'ObjC.import("CoreGraphics"); const id = $.CGMainDisplayID(); const s = $.CGDisplayScreenSize(id); const b = $.CGDisplayBounds(id); JSON.stringify({ mmWidth: s.width, mmHeight: s.height, width: b.size.width, height: b.size.height, pxPerMm: s.width > 0 ? b.size.width / s.width : 0 });';
-
 const ALL_DISPLAYS_JXA =
   'ObjC.import("CoreGraphics"); ObjC.import("AppKit"); const screens = $.NSScreen.screens; const mainId = $.CGMainDisplayID(); const out = []; for (let i = 0; i < screens.count; i++) { const sc = screens.objectAtIndex(i); const num = sc.deviceDescription.objectForKey("NSScreenNumber").unsignedIntValue; const b = $.CGDisplayBounds(num); const s = $.CGDisplayScreenSize(num); out.push({ x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height, mmWidth: s.width, mmHeight: s.height, pxPerMm: s.width > 0 ? b.size.width / s.width : 0, isMain: num === mainId }); } JSON.stringify(out);';
 
@@ -433,41 +430,6 @@ export async function measureMacDisplays(runCommand = defaultRunCommand) {
     return parsed.map(sanitizeHostDisplay).filter(Boolean);
   } catch {
     return [];
-  }
-}
-
-export async function measureMacDisplayPhysical(
-  runCommand = defaultRunCommand,
-) {
-  try {
-    const out = await runCommand('osascript', [
-      '-l',
-      'JavaScript',
-      '-e',
-      DISPLAY_PHYS_JXA,
-    ]);
-    const parsed = JSON.parse(String(out || '').trim());
-    const mmWidth = Number(parsed?.mmWidth);
-    const mmHeight = Number(parsed?.mmHeight);
-    const pxPerMm = Number(parsed?.pxPerMm);
-    if (
-      !Number.isFinite(mmWidth) ||
-      !Number.isFinite(mmHeight) ||
-      !Number.isFinite(pxPerMm) ||
-      mmWidth <= 50 ||
-      mmHeight <= 50 ||
-      pxPerMm < 1 ||
-      pxPerMm > 12
-    ) {
-      return null;
-    }
-    return {
-      mmWidth: Math.round(mmWidth * 10) / 10,
-      mmHeight: Math.round(mmHeight * 10) / 10,
-      pxPerMm: Math.round(pxPerMm * 1000) / 1000,
-    };
-  } catch {
-    return null;
   }
 }
 

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { get } from 'node:http';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { createIllustrations } from './practice/illustrations.mjs';
 import { startWorkbench } from './testing/http.mjs';
 
 const os = 'mock_408_os_choice_state';
@@ -162,4 +163,107 @@ test('当前核对的题目只在视图连接期间、在对应题库可见，�
     response.destroy();
   }
   await t.waitFor(async () => assert.equal((await reviewing()).total, 0));
+
+  for (const badQuery of [
+    '?source=other&questionId=q1',
+    '?source=mock&questionId=q1&extra=1',
+    '?source=mock&questionId=',
+  ]) {
+    const bad = await fetch(base + '/api/practice/illustration' + badQuery);
+    assert.equal(bad.status, 204);
+  }
+});
+
+test('图解订阅在断开 socket、背压关闭或写入失败时不会抛出未捕获异常', async () => {
+  const illustrations = createIllustrations(() => ({
+    questions: [],
+    questionsById: new Map(),
+    progress: {},
+  }));
+
+  // 1. Socket already detached before subscribe runs.
+  let detachedEnded = false;
+  const detachedRes = {
+    socket: null,
+    writableEnded: false,
+    destroyed: false,
+    end() {
+      detachedEnded = true;
+      this.writableEnded = true;
+    },
+  };
+  assert.doesNotThrow(() =>
+    illustrations.subscribe(new URLSearchParams(), detachedRes),
+  );
+  assert.equal(detachedEnded, true);
+
+  // 2. Backpressured response is evicted on update so subsequent updates never write after end.
+  const slowRes = new EventEmitter();
+  slowRes.socket = { server: { listening: true } };
+  slowRes.writableEnded = false;
+  slowRes.destroyed = false;
+  slowRes.writableNeedDrain = false;
+  slowRes.writes = 0;
+  slowRes.writeHead = () => slowRes;
+  slowRes.write = () => {
+    if (slowRes.writableEnded) {
+      throw Object.assign(new Error('write after end'), {
+        code: 'ERR_STREAM_WRITE_AFTER_END',
+      });
+    }
+    slowRes.writes += 1;
+    return true;
+  };
+  slowRes.end = () => {
+    slowRes.writableEnded = true;
+  };
+  slowRes.destroy = () => {
+    slowRes.destroyed = true;
+  };
+
+  illustrations.subscribe(new URLSearchParams(), slowRes);
+  assert.equal(slowRes.writes, 1);
+
+  slowRes.writableNeedDrain = true;
+  const first = await illustrations.call('set_illustration', {
+    target: 'home',
+    diagram,
+  });
+  assert.equal(slowRes.writableEnded, true);
+
+  // Second update must not attempt to write to the already-ended response.
+  await illustrations.call('set_illustration', {
+    target: 'home',
+    diagram: { ...diagram, title: '二次更新' },
+    revision: first.revision,
+  });
+  assert.equal(slowRes.writes, 1);
+
+  // 3. Synchronous write error detaches and destroys viewer safely.
+  const failingRes = new EventEmitter();
+  failingRes.socket = { server: { listening: true } };
+  failingRes.writableEnded = false;
+  failingRes.destroyed = false;
+  failingRes.writableNeedDrain = false;
+  let calls = 0;
+  failingRes.writeHead = () => failingRes;
+  failingRes.write = () => {
+    calls += 1;
+    if (calls > 1) throw new Error('broken pipe');
+    return true;
+  };
+  failingRes.end = () => {
+    failingRes.writableEnded = true;
+  };
+  failingRes.destroy = () => {
+    failingRes.destroyed = true;
+  };
+  illustrations.subscribe(new URLSearchParams(), failingRes);
+  await illustrations.call('set_illustration', {
+    target: 'home',
+    diagram: null,
+    revision: (await illustrations.call('get_illustration', { target: 'home' }))
+      .revision,
+  });
+  assert.equal(failingRes.destroyed, true);
 });

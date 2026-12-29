@@ -18,7 +18,7 @@
 | 工作台完整检查          | `npm run check:all`                 | 带覆盖率的常规检查，再依次运行浏览器、Rust 和变异测试。需先配置 [Chromium](#浏览器测试) 和 [Rust](#桌面端测试)                                |
 | QuickInk 或共享手写引擎 | `npm run test:quick-ink`            | QuickInk 的 Vitest 测试，已纳入 `npm test`、`npm run check`、`npm run check:all` 和 CI。原生打包和跨应用回归见[验证 QuickInk](#验证-quickink) |
 
-[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认并行运行全部 9 项，日志每行标明来源。某一项失败后，其余检查仍会完成，最后列出所有失败项的复现命令并返回非零退出码。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
+[提交钩子](../.husky/pre-commit) 先运行 lint-staged，再运行 `npm run check`。[检查脚本](../scripts/check-all.mjs) 默认按可用 CPU 核数（2 至 9 项）并行运行全部 9 项，日志每行标明来源。某一项失败后，其余检查仍会完成，最后列出所有失败项的复现命令并返回非零退出码。格式问题可用 `npm run format` 批量写回，若只需处理某个文件，可用 `npx prettier --write README.md`。
 
 机器负载较高时，用 `npm run check -- --jobs 2` 限制同时运行的检查项数。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
 
@@ -124,7 +124,7 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 
 `npm run test:quick-ink` 与工作区类型检查已纳入 `npm run check`、`npm run check:all` 和 CI。修改共享引擎、圆环或 Swift 模块时，再运行 `npm run test:tablet` 回归工作台的数学手写和英语拼写。
 
-1. 运行 `npm run test:quick-ink`。[测试](../apps/quick-ink/src/__tests__/quickInk.test.tsx)覆盖圆环方向与槽位配置、模拟落笔、图片裁剪和复制调用。Canvas 和剪贴板使用模拟实现。
+1. 运行 `npm run test:quick-ink`。[测试](../apps/quick-ink/src/__tests__/quickInk.test.tsx)与[原生桥测试](../apps/quick-ink/src/__tests__/nativeBridge.test.ts)覆盖圆环方向与槽位配置、模拟落笔、图片裁剪、复制/OCR/保存调用和 WebKit 桥超时及降级。Canvas 和剪贴板使用模拟实现。
 2. 只调前端时，运行 `npm run dev:quick-ink`，在 <http://127.0.0.1:5192/> 画几笔，轻按 `Tab` 打开圆环，检查切换画笔和撤销。浏览器预览使用独立的 `localStorage`，保存 PNG 时触发下载。
 3. 在 macOS 上运行 `npm run build:quick-ink`。[打包脚本](../scripts/build-quick-ink.mjs)每次重新构建前端。Swift 源码、编译参数、工具链和 SDK 未变时复用原生程序。新包通过 `Info.plist` 检查、临时签名和签名验证后才会替换上次的构建产物。遇到失败时修复错误后重跑命令。用 `codesign --verify --deep --strict work/quick-ink/QuickInk.app` 可单独核对现有包的签名。
 4. 按[画板使用步骤](../README.md#quickink-画板)打开构建产物，无需安装。用临时内容验证全局唤出、粘贴图片、识别中英文并粘贴文字。连接数位板后检查唤出时锁区、移动和缩放后映射跟随、收起后恢复原映射。
@@ -175,9 +175,9 @@ FC_SEED=42 FC_PATH='0:0:0:5:1:1:1:2' npm run test:model
 
 ### 检查测试能否发现行为变化
 
-`npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
+`npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/http-json.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
 
-每个变异先跑[项目检测与英语任务](../server/projects.test.mjs)，再跑[连接设置与工作台接口](../server/workbench.test.mjs)，最后跑其余 `server/*.test.mjs`。某组失败后，该变异已被识别，后续组就不再运行。原始代码和所有存活的变异都要通过三组测试。前两组各用一个独立的 Node 进程，省去单文件测试的额外子进程。
+每个变异依次运行[JSON 编解码与限流](../server/http-json.test.mjs)、[项目检测与英语任务](../server/projects.test.mjs)、[连接设置与工作台接口](../server/workbench.test.mjs)，最后运行其余 `server/*.test.mjs`。某组失败后，该变异已被识别，后续组就不再运行。原始代码和所有存活的变异都要通过全部四组测试。前三组各用一个独立的 Node 进程，省去单文件测试的额外子进程。
 
 [Stryker 配置](../stryker.config.json) 要求总分至少 95%。[结果校验脚本](../scripts/verify-mutation.mjs) 还要求每个文件至少 95% 的变异被测试识别。缺少结果、超时或运行出错也会失败。每个变异最多额外预留 20 秒。仅在变异测试中使用 `--test-force-exit`，每组测试结束后退出，避免被变异删除的清理逻辑拖住进程。请求是否按时中止和清理仍由模拟时钟断言。原始结果在 `work/mutation/report.json`。
 
@@ -190,7 +190,7 @@ npx playwright install --only-shell chromium
 npm run test:e2e
 ```
 
-[测试环境](../e2e/fixtures.mjs)为每条用例指定独立的题库目录、临时端口和模拟进度文件，[Playwright 配置](../playwright.config.mjs)默认开启 `fullyParallel: true` 全并行执行。可用 `npm run test:e2e -- e2e/learning.spec.mjs` 单独运行学习用例。
+[测试环境](../e2e/fixtures.mjs)为每条用例指定独立的题库目录、临时端口和模拟进度文件，并自动拦截未声明的 `pageerror` 与 `console.error`，[Playwright 配置](../playwright.config.mjs)默认开启 `fullyParallel: true` 全并行执行。可用 `npm run test:e2e -- e2e/learning.spec.mjs` 单独运行学习用例。
 
 - [首页](../e2e/home.spec.mjs)覆盖连接保存、英语进度、超时恢复、乱序响应、布局、今日时间轴拖拽排程与支线持久化，以及首页按需加载边界。
 - [学习流程](../e2e/learning.spec.mjs)覆盖手动待办、笔记保存与重读、右侧反链面板、真实库录题、「只练一次」答题保留进度、做题页按需加载和练习面板精简校验。笔记测试以 Chromium 的来源私有文件系统代替目录选择弹窗，仍通过真实文件句柄读写。

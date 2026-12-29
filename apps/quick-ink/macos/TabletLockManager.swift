@@ -52,6 +52,13 @@ final class TabletLockManager {
   private var lastLockedRotation: Int? = nil
   private var lastLockedAspect: Bool? = nil
 
+  private func safeRoundedInt(_ value: Double) -> Int? {
+    guard value.isFinite else { return nil }
+    let rounded = value.rounded()
+    guard rounded >= Double(Int.min / 2), rounded <= Double(Int.max / 2) else { return nil }
+    return Int(rounded)
+  }
+
   func startAndWarmup() {
     DispatchQueue.main.async {
       _ = ensureEmbeddedTabletMapperStarted()
@@ -102,7 +109,9 @@ final class TabletLockManager {
       DispatchQueue.main.async {
         _ = ensureEmbeddedTabletMapperStarted()
         if let btName = embeddedBluetoothDeviceName() {
-          self.deviceName = btName
+          self.queue.async {
+            self.deviceName = btName
+          }
           completion(
             TabletStatusSnapshot(
               available: true,
@@ -135,17 +144,23 @@ final class TabletLockManager {
   ) {
     queue.async { [weak self] in
       guard let self else { return }
-      guard rect.width >= 80, rect.height >= 60 else {
+      guard
+        rect.origin.x.isFinite,
+        rect.origin.y.isFinite,
+        rect.size.width.isFinite,
+        rect.size.height.isFinite,
+        rect.width >= 80,
+        rect.height >= 60
+      else {
+        let snap = TabletStatusSnapshot(
+          available: self.deviceName != nil,
+          locked: self.locked,
+          backend: self.activeBackend,
+          deviceName: self.deviceName,
+          error: "画布区域过小"
+        )
         DispatchQueue.main.async {
-          completion(
-            TabletStatusSnapshot(
-              available: self.deviceName != nil,
-              locked: self.locked,
-              backend: self.activeBackend,
-              deviceName: self.deviceName,
-              error: "画布区域过小"
-            )
-          )
+          completion(snap)
         }
         return
       }
@@ -192,14 +207,23 @@ final class TabletLockManager {
         let w = rect.size.width.rounded()
         let h = rect.size.height.rounded()
 
-        let displayOk = self.runOtd([
-          "setdisplayarea",
-          profile.tablet,
-          String(Int(w)),
-          String(Int(h)),
-          String(Int(cx)),
-          String(Int(cy)),
-        ]) != nil
+        let displayOk: Bool
+        if let iw = self.safeRoundedInt(w),
+          let ih = self.safeRoundedInt(h),
+          let icx = self.safeRoundedInt(cx),
+          let icy = self.safeRoundedInt(cy)
+        {
+          displayOk = self.runOtd([
+            "setdisplayarea",
+            profile.tablet,
+            String(iw),
+            String(ih),
+            String(icx),
+            String(icy),
+          ]) != nil
+        } else {
+          displayOk = false
+        }
 
         if displayOk {
           if let baseTab = self.otdBaselineTabletArea {
@@ -210,15 +234,17 @@ final class TabletLockManager {
               displayH: h,
               lockAspect: lockAspectRatio
             )
-            _ = self.runOtd([
-              "settabletarea",
-              profile.tablet,
-              String(format: "%.1f", targetTab.width),
-              String(format: "%.1f", targetTab.height),
-              String(format: "%.1f", targetTab.x),
-              String(format: "%.1f", targetTab.y),
-              String(Int(targetTab.rotation)),
-            ])
+            if let rotInt = self.safeRoundedInt(targetTab.rotation) {
+              _ = self.runOtd([
+                "settabletarea",
+                profile.tablet,
+                String(format: "%.1f", targetTab.width),
+                String(format: "%.1f", targetTab.height),
+                String(format: "%.1f", targetTab.x),
+                String(format: "%.1f", targetTab.y),
+                String(rotInt),
+              ])
+            }
           }
           self.locked = true
           self.activeBackend = "otd"
@@ -294,17 +320,24 @@ final class TabletLockManager {
     queue.async { [weak self] in
       guard let self else { return }
       if self.locked && self.activeBackend == "otd", let tablet = self.otdBaselineTablet {
-        if let baseDisp = self.otdBaselineDisplay {
+        if let baseDisp = self.otdBaselineDisplay,
+          let iw = self.safeRoundedInt(baseDisp.width),
+          let ih = self.safeRoundedInt(baseDisp.height),
+          let ix = self.safeRoundedInt(baseDisp.x),
+          let iy = self.safeRoundedInt(baseDisp.y)
+        {
           _ = self.runOtd([
             "setdisplayarea",
             tablet,
-            String(Int(baseDisp.width.rounded())),
-            String(Int(baseDisp.height.rounded())),
-            String(Int(baseDisp.x.rounded())),
-            String(Int(baseDisp.y.rounded())),
+            String(iw),
+            String(ih),
+            String(ix),
+            String(iy),
           ])
         }
-        if let baseTab = self.otdBaselineTabletArea {
+        if let baseTab = self.otdBaselineTabletArea,
+          let irot = self.safeRoundedInt(baseTab.rotation)
+        {
           _ = self.runOtd([
             "settabletarea",
             tablet,
@@ -312,7 +345,7 @@ final class TabletLockManager {
             String(format: "%.1f", baseTab.height),
             String(format: "%.1f", baseTab.x),
             String(format: "%.1f", baseTab.y),
-            String(Int(baseTab.rotation.rounded())),
+            String(irot),
           ])
         }
       }
@@ -339,31 +372,43 @@ final class TabletLockManager {
 
   func unlockSyncForTermination() {
     unlockEmbeddedBluetoothTablet()
-    if locked && activeBackend == "otd", let tablet = otdBaselineTablet {
-      if let baseDisp = otdBaselineDisplay {
-        _ = runOtd([
-          "setdisplayarea",
-          tablet,
-          String(Int(baseDisp.width.rounded())),
-          String(Int(baseDisp.height.rounded())),
-          String(Int(baseDisp.x.rounded())),
-          String(Int(baseDisp.y.rounded())),
-        ])
+    queue.sync {
+      if locked && activeBackend == "otd", let tablet = otdBaselineTablet {
+        if let baseDisp = otdBaselineDisplay,
+          let iw = safeRoundedInt(baseDisp.width),
+          let ih = safeRoundedInt(baseDisp.height),
+          let ix = safeRoundedInt(baseDisp.x),
+          let iy = safeRoundedInt(baseDisp.y)
+        {
+          _ = runOtd([
+            "setdisplayarea",
+            tablet,
+            String(iw),
+            String(ih),
+            String(ix),
+            String(iy),
+          ])
+        }
+        if let baseTab = otdBaselineTabletArea,
+          let irot = safeRoundedInt(baseTab.rotation)
+        {
+          _ = runOtd([
+            "settabletarea",
+            tablet,
+            String(format: "%.1f", baseTab.width),
+            String(format: "%.1f", baseTab.height),
+            String(format: "%.1f", baseTab.x),
+            String(format: "%.1f", baseTab.y),
+            String(irot),
+          ])
+        }
       }
-      if let baseTab = otdBaselineTabletArea {
-        _ = runOtd([
-          "settabletarea",
-          tablet,
-          String(format: "%.1f", baseTab.width),
-          String(format: "%.1f", baseTab.height),
-          String(format: "%.1f", baseTab.x),
-          String(format: "%.1f", baseTab.y),
-          String(Int(baseTab.rotation.rounded())),
-        ])
-      }
+      locked = false
+      activeBackend = nil
+      lastLockedRect = nil
+      lastLockedRotation = nil
+      lastLockedAspect = nil
     }
-    locked = false
-    activeBackend = nil
   }
 
   private func resolveOtdProfile(forceRefresh: Bool) -> OtdProfile? {
@@ -392,10 +437,14 @@ final class TabletLockManager {
       return nil
     }
 
+    let dataLock = NSLock()
     var outputData = Data()
     let readDone = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInitiated).async {
-      outputData = outPipe.fileHandleForReading.readDataToEndOfFile()
+      let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+      dataLock.lock()
+      outputData = data
+      dataLock.unlock()
       readDone.signal()
     }
 
@@ -407,9 +456,12 @@ final class TabletLockManager {
       _ = readDone.wait(timeout: .now() + 0.3)
       return nil
     }
-    _ = readDone.wait(timeout: .now() + 1.0)
+    guard readDone.wait(timeout: .now() + 1.0) == .success else { return nil }
     guard proc.terminationStatus == 0 else { return nil }
-    return String(data: outputData, encoding: .utf8)
+    dataLock.lock()
+    let finalData = outputData
+    dataLock.unlock()
+    return String(data: finalData, encoding: .utf8)
   }
 
   private func probeOtdProfile(checkLog: Bool) -> OtdProfile? {
@@ -464,6 +516,7 @@ final class TabletLockManager {
       return Double(line[range])
     }
     guard let w = num(1), let h = num(2), let x = num(3), let y = num(4), let r = num(5),
+      w.isFinite, h.isFinite, x.isFinite, y.isFinite, r.isFinite,
       w > 0, h > 0
     else { return nil }
     return OtdArea(width: w, height: h, x: x, y: y, rotation: r)
@@ -493,7 +546,8 @@ final class TabletLockManager {
     displayH: Double,
     lockAspect: Bool
   ) -> OtdArea {
-    let baseRotated = abs(Int(base.rotation.rounded()) % 180) == 90
+    let baseRotInt = safeRoundedInt(base.rotation) ?? 0
+    let baseRotated = abs(baseRotInt % 180) == 90
     let hwW = baseRotated ? base.height : base.width
     let hwH = baseRotated ? base.width : base.height
     let normRot = ((rotation % 360) + 360) % 360
@@ -501,7 +555,7 @@ final class TabletLockManager {
     var width = wantRotated ? hwH : hwW
     var height = wantRotated ? hwW : hwH
 
-    if lockAspect, displayW > 0, displayH > 0 {
+    if lockAspect, displayW.isFinite, displayH.isFinite, displayW > 0, displayH > 0, width > 0, height > 0 {
       let targetRatio = displayW / displayH
       let tabletRatio = width / height
       if abs(targetRatio - tabletRatio) / tabletRatio >= 0.015 {
