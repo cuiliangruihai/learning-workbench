@@ -175,6 +175,7 @@ describe("useTabletAreaLock", () => {
     });
     expect(fake.calls.filter((c) => c.op === "restore")).toHaveLength(1);
     expect(result.current.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
 
     // Focus re-locks, and unmount cleanly restores
     await act(async () => {
@@ -182,9 +183,19 @@ describe("useTabletAreaLock", () => {
       await vi.advanceTimersByTimeAsync(150);
     });
     expect(result.current.locked).toBe(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await advance(0);
+    expect(result.current.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await advance(150);
+    expect(result.current.locked).toBe(true);
 
     unmount();
-    expect(fake.calls.filter((c) => c.op === "restore")).toHaveLength(2);
+    expect(fake.calls.filter((c) => c.op === "restore")).toHaveLength(3);
   });
 
   it("reports lockError without conflating initial disconnected status.error, and notifies onLockError", async () => {
@@ -229,6 +240,53 @@ describe("useTabletAreaLock", () => {
     await advance(150);
     expect(result.current.locked).toBe(true);
     expect(result.current.lockError).toBeNull();
+  });
+
+  it("backs off disconnected probes and wakes on focus or pen input", async () => {
+    const fake = createFakeDriver({ available: false });
+    const targetRef = { current: targetEl };
+    const { result, unmount } = renderHook(() =>
+      useTabletAreaLock({ targetRef, enabled: true, driver: fake.driver }),
+    );
+    await advance(0);
+    await advance(300_000);
+    // Initial check, then 4s, 8s, 16s and at most one check every 30s.
+    expect(fake.calls.filter((c) => c.op === "status")).toHaveLength(13);
+    window.dispatchEvent(new Event("blur"));
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(60_000);
+    window.dispatchEvent(new Event("focus"));
+    await advance(0);
+    expect(fake.calls).toHaveLength(14);
+    fake.setState({ available: true });
+    await advance(2_000);
+    window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "pen" }));
+    await advance(0);
+    await advance(150);
+    expect(result.current.locked).toBe(true);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not queue another disconnected probe while waiting for a slow driver", async () => {
+    const fake = createFakeDriver({ available: false });
+    const targetRef = { current: targetEl };
+    const { unmount } = renderHook(() =>
+      useTabletAreaLock({ targetRef, enabled: true, driver: fake.driver }),
+    );
+    await advance(0);
+    let resolve!: (status: OtdStatus) => void;
+    const pending = new Promise<OtdStatus>((done) => {
+      resolve = done;
+    });
+    const probe = vi.spyOn(fake.driver, "getStatus").mockReturnValue(pending);
+    await advance(60_000);
+    window.dispatchEvent(new Event("focus"));
+    expect(probe).toHaveBeenCalledTimes(1);
+    unmount();
+    resolve(await createFakeDriver().driver.getStatus());
+    await advance(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rolls back a stale in-flight lock response if disabled or unmounted before resolution", async () => {

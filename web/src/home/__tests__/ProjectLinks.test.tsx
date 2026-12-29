@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { clearTrajectoryForTest, getRecentTrajectory } from "@/analytics";
 import { ProjectLinks } from "../ProjectLinks";
-import type { Project, ProjectId } from "../projects";
+import { useProjects, type Project, type ProjectId } from "../projects";
 
 function makeStates(
   overrides: Partial<Record<ProjectId, Project>> = {},
@@ -58,6 +58,53 @@ describe("ProjectLinks", () => {
 
   afterEach(() => {
     clearTrajectoryForTest();
+  });
+
+  it("checks only visible projects, pauses in the background and ignores timestamp-only updates", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const requests: string[] = [];
+    const states = makeStates();
+    vi.stubGlobal("fetch", async (url: string) => {
+      const id = url.split("/").pop() as ProjectId;
+      requests.push(id);
+      return Response.json({ ...states[id], checkedAt: new Date().toISOString() });
+    });
+    const { result, rerender, unmount } = renderHook(
+      ({ view }: { view: "home" | "english" | null }) => useProjects(view),
+      { initialProps: { view: "home" } },
+    );
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(0);
+    const initial = result.current.states;
+    expect(requests.splice(0)).toEqual(["english", "math", "computer"]);
+    await advance(60_000);
+    expect(requests.splice(0)).toEqual(["english", "math", "computer"]);
+    expect(result.current.states).toBe(initial);
+    rerender({ view: null });
+    await advance(300_000);
+    expect(requests).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    rerender({ view: "english" });
+    await advance(60_000);
+    expect(requests.splice(0)).toEqual(["english", "english"]);
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    await advance(120_000);
+    expect(requests).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await advance(0);
+    expect(requests.splice(0)).toEqual(["english"]);
+    rerender({ view: "home" });
+    await advance(0);
+    expect(requests).toEqual(["english", "math", "computer"]);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("renders project statuses, records link clicks and manual refresh, and shows offline/error notices", () => {

@@ -1,6 +1,7 @@
 import { serviceOrigin } from "@/contracts/serviceOrigin";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { trackEvent, type ProjectCheckTrigger } from "@/analytics";
+import { watchVisibleMinute } from "./visibleMinute";
 
 export const projectNames = { english: "英语", math: "数学", computer: "计算机" };
 export type ProjectId = keyof typeof projectNames;
@@ -56,10 +57,13 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 const SLOW_CHECK_MS = 1500;
 const MANUAL_REFRESH_WINDOW_MS = 30_000;
 
-export function useProjects() {
+export function useProjects(view: "home" | "english" | null) {
   const [states, setStates] = useState<Partial<Record<ProjectId, Project>>>({});
   const [checking, setChecking] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const checkedOnce = useRef(false);
   const lastStatus = useRef<Partial<Record<ProjectId, string>>>({});
   const lastManualRefreshAtRef = useRef<number | null>(null);
   const consecutiveRefreshCountRef = useRef(0);
@@ -79,6 +83,9 @@ export function useProjects() {
     return consecutive;
   }, []);
   const refresh = useCallback(async (reset = false, trigger: ProjectCheckTrigger = "auto") => {
+    const current = viewRef.current;
+    if (!current || document.hidden || (active.current && trigger === "auto")) return;
+    const ids: ProjectId[] = current === "home" ? projectIds : ["english"];
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
@@ -87,13 +94,17 @@ export function useProjects() {
       setStates({});
       lastStatus.current = {};
     }
-    setChecking(true);
+    if (current === "home" && trigger !== "auto") setChecking(true);
     await Promise.all(
-      projectIds.map(async (id) => {
+      ids.map(async (id) => {
         const startedAt = performance.now();
         let project: Project;
         try {
-          project = await request<Project>("/api/projects/" + id, { signal });
+          // checkedAt changes on every probe, even when the UI data is identical.
+          const { url, availability, today } = await request<Project>("/api/projects/" + id, {
+            signal,
+          });
+          project = { id, url, availability, today };
         } catch {
           if (signal.aborted) return;
           project = {
@@ -137,21 +148,27 @@ export function useProjects() {
         });
       }),
     );
-    if (!signal.aborted) setChecking(false);
+    if (!signal.aborted) {
+      active.current = null;
+      setChecking(false);
+    }
   }, []);
   useEffect(() => {
-    void refresh(false, "initial");
-    const check = () => {
-      if (!document.hidden) void refresh(false, "auto");
-    };
-    const timer = window.setInterval(check, 60000);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", check);
-      active.current?.abort();
-    };
-  }, [refresh]);
+    if (!view) return;
+    let trigger: ProjectCheckTrigger = checkedOnce.current ? "view_switch" : "initial";
+    return watchVisibleMinute(
+      () => {
+        void refresh(false, trigger);
+        checkedOnce.current = true;
+        trigger = "auto";
+      },
+      () => {
+        active.current?.abort();
+        active.current = null;
+        setChecking(false);
+      },
+    );
+  }, [refresh, view]);
   return useMemo(
     () => ({ states, checking, refresh, recordManualRefresh }),
     [states, checking, refresh, recordManualRefresh],

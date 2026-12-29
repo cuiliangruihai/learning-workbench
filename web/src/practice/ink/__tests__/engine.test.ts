@@ -226,10 +226,11 @@ describe("InkEngine", () => {
     const engine = new InkEngine(container, { theme: "light" });
     const layers = container.querySelectorAll("canvas");
     expect(layers).toHaveLength(4);
-    for (const c of layers) {
+    for (const c of [...layers].slice(0, 3)) {
       expect(c.width).toBe(1600);
       expect(c.height).toBe(1200);
     }
+    expect(layers[3].width * layers[3].height).toBe(0);
     const surface = container.querySelector('[data-testid="ink-surface"]') as HTMLElement;
     expect(surface.style.touchAction).toBe("none");
     expect(surface.style.cursor).toBe("none");
@@ -244,6 +245,46 @@ describe("InkEngine", () => {
     const worldTx = stats.transforms.find((m) => m[0] === 2 && m[3] === 2);
     expect(worldTx).toBeDefined();
     engine.destroy();
+    for (const c of layers) expect(c.width * c.height).toBe(0);
+  });
+
+  it("moves a small cached nib and only allocates a full overlay for previews", () => {
+    const renderer = new InkRenderer(container, () => {});
+    const overlay = renderer.overlayCanvas;
+    const view = renderer.viewport(2, 10, 20);
+    const nib = {
+      mode: "pen" as const,
+      radius: 1,
+      x: 50,
+      y: 80,
+      color: "#123456",
+      targets: [],
+      ruler: null,
+    };
+    const stats = canvasStats.get(overlay)!;
+    renderer.renderOverlay(view, nib, "light");
+    expect(overlay.width).toBeGreaterThan(0);
+    expect(overlay.width).toBeLessThanOrEqual(32);
+    expect(overlay.height).toBe(overlay.width);
+    const offset = overlay.width / (2 * view.dpr);
+    expect(overlay.style.transform).toContain(`${80 - offset}px, ${120 - offset}px`);
+    renderer.renderOverlay(view, { ...nib, x: 55 }, "light");
+    expect(overlay.style.transform).toContain(`${90 - offset}px, ${120 - offset}px`);
+    expect(stats.fillCount).toBe(1);
+    renderer.renderOverlay(view, nib, "dark");
+    renderer.renderOverlay(view, { ...nib, color: "#abcdef" }, "dark");
+    expect(stats.fillCount).toBe(3);
+
+    const ruler = { x0: 20, y0: 20, x1: nib.x, y1: nib.y };
+    renderer.renderOverlay(view, { ...nib, ruler }, "dark");
+    expect([overlay.width, overlay.height]).toEqual([1600, 1200]);
+    expect(overlay.style.transform).toBe("");
+    renderer.renderOverlay(view, { ...nib, mode: "eraser", radius: 20 }, "dark");
+    expect(overlay.width).toBeGreaterThanOrEqual(2 * 20 * view.zoom * view.dpr);
+    expect(overlay.width).toBeLessThan(1600);
+    renderer.renderOverlay(view, null, "light");
+    expect(overlay.width * overlay.height).toBe(0);
+    renderer.destroy();
   });
 
   it("avoids callback spam during pointermove and commits strokes with coalesced samples", () => {

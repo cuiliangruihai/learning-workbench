@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SessionRunner, type ActiveSession } from "@/practice/components/SessionRunner";
-import { clearInkSnapshotCache } from "@/practice/components/InkSnapshotPreview";
+import {
+  clearInkSnapshotCache,
+  InkSnapshotPreview,
+} from "@/practice/components/InkSnapshotPreview";
 import {
   createEmptyInkDocument,
   resetInkStorageForTests,
@@ -385,6 +388,22 @@ describe("MathPracticeWorkbench integration", () => {
         view.rerender(runner({ ...DEFAULT_SETTINGS, ...patch })),
     };
   }
+
+  it("复用近期六份笔迹快照，淘汰后按需重新读取", async () => {
+    const preview = async (id: string) => {
+      const { unmount } = render(<InkSnapshotPreview source="mock" snapshotId={id} />);
+      await screen.findByLabelText("手写演草快照");
+      unmount();
+    };
+    for (let i = 0; i < 6; i++) await preview(String(i));
+    await preview("0");
+    expect(fetch).toHaveBeenCalledTimes(6);
+    await preview("6");
+    await preview("0");
+    expect(fetch).toHaveBeenCalledTimes(7);
+    await preview("1");
+    expect(fetch).toHaveBeenCalledTimes(8);
+  });
 
   it("按住工具键可切换临时工具，失焦和切题会释放临时工具", () => {
     const [choice, fill] = makeSampleQuestions();

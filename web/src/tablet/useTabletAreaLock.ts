@@ -13,6 +13,11 @@ const WINDOW_MOVE_POLL_MS = 400;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const RECONNECT_THROTTLE_MS = 1_500;
 const RECONNECT_POLL_MS = 4_000;
+const RECONNECT_MAX_MS = 30_000;
+
+function inForeground() {
+  return document.visibilityState === "visible" && document.hasFocus();
+}
 
 function createTabletClientId(prefix: string): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -162,34 +167,48 @@ export function useTabletAreaLock({
   // Auto-detect when a tablet connects or the driver starts after mount.
   useEffect(() => {
     if (!status?.enabled || available) return;
-    let lastCheckAt = 0;
-    const triggerCheck = () => {
-      if (document.visibilityState !== "visible") return;
-      const nowMs = Date.now();
-      if (nowMs - lastCheckAt < RECONNECT_THROTTLE_MS) return;
-      lastCheckAt = nowMs;
-      void refresh(false);
-    };
-    const onFocus = () => triggerCheck();
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") triggerCheck();
-    };
+    let lastCheckAt = -Infinity;
+    let delay = RECONNECT_POLL_MS;
+    let timer: number | undefined;
+    let checking = false;
+    let cancelled = false;
+    const pause = () => window.clearTimeout(timer);
+    function schedule() {
+      pause();
+      if (autoLockDesired && !cancelled && inForeground()) {
+        timer = window.setTimeout(() => void check(true), delay);
+      }
+    }
+    // A disconnected probe can launch several native commands. Wait for it
+    // to finish before starting the countdown for the next one.
+    async function check(periodic = false) {
+      if (checking || !inForeground()) return;
+      pause();
+      const now = Date.now();
+      if (now - lastCheckAt >= RECONNECT_THROTTLE_MS) {
+        lastCheckAt = now;
+        checking = true;
+        delay = periodic ? Math.min(delay * 2, RECONNECT_MAX_MS) : RECONNECT_POLL_MS;
+        await refresh();
+        checking = false;
+      }
+      schedule();
+    }
+    const resume = () => void check();
+    const onVisibility = () => (document.hidden ? pause() : resume());
     const onPenActivity = (e: PointerEvent) => {
-      if (e.pointerType === "pen") triggerCheck();
+      if (e.pointerType === "pen") resume();
     };
-    const pollTimer = autoLockDesired
-      ? window.setInterval(() => {
-          if (document.visibilityState === "visible" && document.hasFocus()) {
-            triggerCheck();
-          }
-        }, RECONNECT_POLL_MS)
-      : null;
-    window.addEventListener("focus", onFocus);
+    schedule();
+    window.addEventListener("focus", resume);
+    window.addEventListener("blur", pause);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pointerdown", onPenActivity, { passive: true, capture: true });
     return () => {
-      if (pollTimer !== null) window.clearInterval(pollTimer);
-      window.removeEventListener("focus", onFocus);
+      cancelled = true;
+      pause();
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("blur", pause);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pointerdown", onPenActivity, { capture: true });
     };
@@ -266,7 +285,7 @@ export function useTabletAreaLock({
     };
 
     const runSyncNow = () => {
-      if (cancelled || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (cancelled || !inForeground()) return;
       const measured = measureRectRef.current();
       if (!measured) return;
       const rot = rotationRef.current;
@@ -350,11 +369,13 @@ export function useTabletAreaLock({
 
     const onFocus = () => {
       clearBlurTimer();
+      startPolling();
       lastSentRectRef.current = null;
       scheduleSync(SYNC_DEBOUNCE_MS);
     };
 
     const onBlur = () => {
+      stopPolling();
       clearSyncTimer();
       clearBlurTimer();
       blurTimer = window.setTimeout(() => {
@@ -365,36 +386,30 @@ export function useTabletAreaLock({
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
+        stopPolling();
         clearBlurTimer();
         restoreNow(false);
       } else if (document.hasFocus()) {
-        clearBlurTimer();
-        lastSentRectRef.current = null;
-        scheduleSync(SYNC_DEBOUNCE_MS);
+        onFocus();
       }
     };
 
     const onPageHide = () => {
+      stopPolling();
       clearBlurTimer();
       restoreNow(true);
     };
 
-    const movePoll = window.setInterval(() => {
+    const checkWindowPosition = () => {
       if (window.screenX !== lastWindowPos.x || window.screenY !== lastWindowPos.y) {
         lastWindowPos = { x: window.screenX, y: window.screenY };
         lastSentRectRef.current = null;
         scheduleSync(SYNC_DEBOUNCE_MS);
       }
-    }, WINDOW_MOVE_POLL_MS);
+    };
 
-    const heartbeatTimer = window.setInterval(() => {
-      if (
-        !isCurrentlyLockedRef.current ||
-        document.visibilityState !== "visible" ||
-        !document.hasFocus()
-      ) {
-        return;
-      }
+    const heartbeat = () => {
+      if (!isCurrentlyLockedRef.current || !inForeground()) return;
       void driverRef.current
         .heartbeat(clientId)
         .then((next) => {
@@ -403,8 +418,23 @@ export function useTabletAreaLock({
           isCurrentlyLockedRef.current = Boolean(next.locked);
         })
         .catch(() => {});
-    }, HEARTBEAT_INTERVAL_MS);
+    };
 
+    let movePoll: number | undefined;
+    let heartbeatTimer: number | undefined;
+    function startPolling() {
+      if (movePoll !== undefined || !inForeground()) return;
+      lastWindowPos = { x: window.screenX, y: window.screenY };
+      movePoll = window.setInterval(checkWindowPosition, WINDOW_MOVE_POLL_MS);
+      heartbeatTimer = window.setInterval(heartbeat, HEARTBEAT_INTERVAL_MS);
+    }
+    function stopPolling() {
+      window.clearInterval(movePoll);
+      window.clearInterval(heartbeatTimer);
+      movePoll = heartbeatTimer = undefined;
+    }
+
+    startPolling();
     window.addEventListener("resize", onResize);
     if (trackScroll) window.addEventListener("scroll", onScroll, true);
     window.addEventListener("focus", onFocus);
@@ -418,8 +448,7 @@ export function useTabletAreaLock({
       scheduleSyncRef.current = null;
       clearSyncTimer();
       clearBlurTimer();
-      window.clearInterval(movePoll);
-      window.clearInterval(heartbeatTimer);
+      stopPolling();
       ro?.disconnect();
       window.removeEventListener("resize", onResize);
       if (trackScroll) window.removeEventListener("scroll", onScroll, true);

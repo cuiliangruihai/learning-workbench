@@ -173,7 +173,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const [practiceInitialStrategy, setPracticeInitialStrategy] =
     useState<InitialStrategyRequest | null>(null);
   const strategyTokenRef = useRef(0);
-  const projects = useProjects();
+  const projects = useProjects(mainView === "home" || mainView === "english" ? mainView : null);
   const [vaultGeneration, setVaultGeneration] = useState(0);
   const todos = useTodayTodos(practice, projects.states.english, !injectedBackend);
 
@@ -940,9 +940,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       trackEnglishOpened(skillKey ? "home_skill" : "home_card");
       setEnglishInitialSkill(skillKey ?? null);
       setMainView("english");
-      void projects.refresh(false, "view_switch");
     },
-    [projects, trackEnglishOpened],
+    [trackEnglishOpened],
   );
 
   const handleSelectQuickOpenPath = useCallback(
@@ -1033,10 +1032,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           <button
             type="button"
             className={`mw-rail-btn ${mainView === "home" ? "is-active" : ""}`}
-            onClick={() => {
-              if (mainView !== "home") void projects.refresh(false, "view_switch");
-              setMainView("home");
-            }}
+            onClick={() => setMainView("home")}
             title="首页 · 今日待办"
             aria-label="首页"
             aria-current={mainView === "home" ? "page" : undefined}
@@ -1069,10 +1065,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             onPointerDown={prefetchEnglish}
             onClick={() => {
               setEnglishInitialSkill(null);
-              if (mainView !== "english") {
-                trackEnglishOpened("rail");
-                void projects.refresh(false, "view_switch");
-              }
+              if (mainView !== "english") trackEnglishOpened("rail");
               setMainView("english");
             }}
             title="英语单词 · 词汇内化"
@@ -1591,7 +1584,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       onBackHome={() => {
                         setEnglishInitialSkill(null);
                         setMainView("home");
-                        void projects.refresh(false, "view_switch");
                       }}
                       onRefreshSummary={() => void projects.refresh(false, "manual")}
                       onTrackRefresh={() => void projects.recordManualRefresh("english")}
@@ -1624,7 +1616,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       onOpenEnglish={() => {
                         trackEnglishOpened("insights");
                         setMainView("english");
-                        void projects.refresh(false, "view_switch");
                       }}
                     />
                   ) : mainView === "practice" ? (

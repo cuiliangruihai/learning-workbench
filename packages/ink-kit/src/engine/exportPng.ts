@@ -1,10 +1,5 @@
 import { getInkPalette } from './palette';
-import {
-  drawPaper,
-  drawStroke,
-  getStrokeOutline,
-  fillOutline,
-} from './renderer';
+import { drawPaper, drawStroke, fillStrokeShape } from './renderer';
 import type {
   InkDocumentV1,
   InkPage,
@@ -189,7 +184,7 @@ export function exportStrokesToOcrPng(
   ctx.setTransform(scale, 0, 0, scale, -worldLeft * scale, -worldTop * scale);
   ctx.fillStyle = '#111111';
   for (const stroke of target) {
-    fillOutline(ctx, getStrokeOutline(stroke));
+    fillStrokeShape(ctx, stroke);
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 

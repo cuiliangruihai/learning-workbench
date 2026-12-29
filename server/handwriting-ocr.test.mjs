@@ -124,6 +124,45 @@ test('识别失败不阻塞下一张图片，进程退出后重新启动并去�
   assert.equal(starts, 2);
 });
 
+test('识别进程在最后一张图片处理完一分钟后退出，下次识别按需启动', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const children = [];
+  const ocr = createHandwritingOcr({
+    platform: 'darwin',
+    existsSync: () => true,
+    statSync: () => ({ mtimeMs: 1 }),
+    spawnProcess() {
+      const child = new EventEmitter();
+      children.push(child);
+      child.exitCode = null;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.kill = t.mock.fn();
+      queueMicrotask(() => child.stdout.write('{"type":"ready"}\n'));
+      child.stdin.on('data', () => {
+        // A request spanning the previous idle deadline must finish normally.
+        t.mock.timers.tick(200);
+        child.stdout.write('{"rawText":"test"}\n');
+      });
+      return child;
+    },
+  });
+  t.after(() => ocr.close());
+  await ocr.recognizePngBase64('first');
+  t.mock.timers.tick(59_900);
+  await ocr.recognizePngBase64('second');
+  t.mock.timers.tick(59_999);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].kill.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(children[0].kill.mock.callCount(), 1);
+  assert.equal((await ocr.recognizePngBase64('third')).text, 'test');
+  assert.equal(children.length, 2);
+  ocr.close();
+  t.mock.timers.tick(60_000);
+  assert.equal(children[1].kill.mock.callCount(), 1);
+});
+
 test('手写识别拒绝空白输入、检测源码更新重编译并处理异常启动与超时', async (t) => {
   const ocrBlank = createHandwritingOcr({
     platform: 'darwin',

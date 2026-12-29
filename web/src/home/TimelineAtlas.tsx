@@ -30,6 +30,7 @@ import {
   type TimelineLayout,
   type TimelinePeriodId,
 } from "./timelineLayout";
+import { watchVisibleMinute } from "./visibleMinute";
 import "./timeline.css";
 
 export type TimelineTone = "manual" | "subject" | "english" | "skill";
@@ -346,12 +347,7 @@ export const TimelineAtlas = React.memo(
       };
     }, [stopInertia]);
 
-    useEffect(() => {
-      const timer = window.setInterval(() => {
-        setNowMinute(currentMinuteOfDay());
-      }, 60_000);
-      return () => window.clearInterval(timer);
-    }, []);
+    useEffect(() => watchVisibleMinute(() => setNowMinute(currentMinuteOfDay())), []);
 
     const applyAnchoredZoom = useCallback(
       (nextZoom: number, offsetX?: number, offsetY?: number) => {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createSwiftService, swiftServicePaths } from '../swift-service.mjs';
 
 const paths = swiftServicePaths('handwriting-ocr');
+const OCR_IDLE_MS = 60_000;
 export const {
   corePath: DEFAULT_OCR_CORE,
   sourcePath: DEFAULT_OCR_SOURCE,
@@ -40,13 +41,23 @@ export function createHandwritingOcr(options = {}) {
     },
   });
   let queueTail = Promise.resolve();
+  let idleTimer;
+
+  function close() {
+    clearTimeout(idleTimer);
+    service.close();
+  }
 
   async function recognizePngBase64(pngBase64) {
     if (typeof pngBase64 !== 'string' || !pngBase64.trim()) {
       throw Object.assign(new Error('缺少手写图片数据。'), { status: 400 });
     }
     const run = queueTail.then(async () => {
+      // Keep Vision warm between words, but never time out an active recognition.
+      clearTimeout(idleTimer);
       const response = await service.send({ id: randomUUID(), pngBase64 });
+      idleTimer = setTimeout(close, OCR_IDLE_MS);
+      idleTimer.unref();
       if (response?.type === 'error') {
         throw Object.assign(
           new Error(response.message || '手写识别失败，请重试。'),
@@ -86,6 +97,6 @@ export function createHandwritingOcr(options = {}) {
   return {
     isSupported: service.isSupported,
     recognizePngBase64,
-    close: service.close,
+    close,
   };
 }

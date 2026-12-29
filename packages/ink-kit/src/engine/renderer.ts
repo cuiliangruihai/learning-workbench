@@ -43,7 +43,7 @@ export interface InkOverlayCursor {
   erasing?: boolean;
 }
 
-/** Stroke outlines and Path2D objects are immutable per stroke object, cached by identity. */
+/** Cache native paths when available, otherwise keep the polygon for replay. */
 const outlineCache = new WeakMap<InkStroke, InkOutline>();
 const pathCache = new WeakMap<InkStroke, Path2D | null>();
 
@@ -75,6 +75,7 @@ export function getStrokePath2D(stroke: InkStroke): Path2D | null {
   let cached = pathCache.get(stroke);
   if (cached === undefined) {
     cached = outlineToPath2D(getStrokeOutline(stroke));
+    if (cached) outlineCache.delete(stroke);
     pathCache.set(stroke, cached);
   }
   return cached;
@@ -97,6 +98,15 @@ export function fillOutline(
   ctx.fill();
 }
 
+export function fillStrokeShape(
+  ctx: CanvasRenderingContext2D,
+  stroke: InkStroke,
+): void {
+  const path = getStrokePath2D(stroke);
+  if (path) ctx.fill(path);
+  else fillOutline(ctx, getStrokeOutline(stroke));
+}
+
 export function strokeFillStyle(
   tool: InkStroke['tool'],
   color: InkStroke['color'],
@@ -117,15 +127,8 @@ export function drawStroke(
   const { fill, alpha } = strokeFillStyle(stroke.tool, stroke.color, theme);
   ctx.fillStyle = fill;
   ctx.globalAlpha = alpha;
-  if (!outline) {
-    const path = getStrokePath2D(stroke);
-    if (path) {
-      ctx.fill(path);
-      ctx.globalAlpha = 1;
-      return;
-    }
-  }
-  fillOutline(ctx, outline ?? getStrokeOutline(stroke));
+  if (outline) fillOutline(ctx, outline);
+  else fillStrokeShape(ctx, stroke);
   ctx.globalAlpha = 1;
 }
 
@@ -433,7 +436,7 @@ export interface InkActiveStroke {
 }
 
 /**
- * Four stacked DPR-aware canvases sharing one 1:1 world transform:
+ * Four stacked DPR-aware canvases:
  * L0 paper, L1 committed strokes, L2 in-progress stroke, L3 hover cursor / previews.
  */
 export class InkRenderer {
@@ -450,6 +453,8 @@ export class InkRenderer {
   private cssWidth = 0;
   private cssHeight = 0;
   private dpr = 1;
+  private cursorKey: string | null = null;
+  private activeVisible = false;
 
   constructor(container: HTMLElement, onResize: () => void) {
     this.root = document.createElement('div');
@@ -539,11 +544,12 @@ export class InkRenderer {
     this.cssWidth = width;
     this.cssHeight = height;
     this.dpr = dpr;
+    this.activeVisible = false;
+    this.resetOverlay();
     for (const canvas of [
       this.bgCanvas,
       this.committedCanvas,
       this.activeCanvas,
-      this.overlayCanvas,
     ]) {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
@@ -598,7 +604,7 @@ export class InkRenderer {
     predicted: number[] = [],
   ): void {
     if (!this.active) return;
-    clearCanvas(this.active, this.activeCanvas);
+    this.clearActive();
     if (!stroke || stroke.points.length < 3) return;
     const outline = buildStrokeOutline(
       stroke.points,
@@ -612,10 +618,18 @@ export class InkRenderer {
     this.active.globalAlpha = alpha;
     fillOutline(this.active, outline);
     this.active.globalAlpha = 1;
+    this.activeVisible = true;
   }
 
   clearActive(): void {
-    if (this.active) clearCanvas(this.active, this.activeCanvas);
+    if (!this.active || !this.activeVisible) return;
+    clearCanvas(this.active, this.activeCanvas);
+    this.activeVisible = false;
+  }
+
+  private resetOverlay(): void {
+    this.cursorKey = null;
+    if (this.overlayCanvas.width) this.overlayCanvas.width = 0;
   }
 
   renderOverlay(
@@ -625,23 +639,45 @@ export class InkRenderer {
   ): void {
     const ctx = this.overlay;
     if (!ctx) return;
-    clearCanvas(ctx, this.overlayCanvas);
-    if (!cursor) return;
+    if (!cursor) return this.resetOverlay();
+    const canvas = this.overlayCanvas;
+    let sx = (cursor.x - view.panX) * view.zoom;
+    let sy = (cursor.y - view.panY) * view.zoom;
+    const radiusPx = Math.max(1, cursor.radius * view.zoom);
+    if (cursor.ruler || cursor.targets.length) {
+      // Ruler lines and stroke previews share the full paper transform.
+      this.cursorKey = null;
+      canvas.style.transform = '';
+      canvas.style.width = canvas.style.height = '100%';
+      if (canvas.width !== this.bgCanvas.width)
+        canvas.width = this.bgCanvas.width;
+      if (canvas.height !== this.bgCanvas.height)
+        canvas.height = this.bgCanvas.height;
+    } else {
+      // Moving a nib only changes its position. Leave room for the ring and
+      // antialiasing on both sides, even at fractional device pixel ratios.
+      const radius = cursor.mode === 'eraser' ? radiusPx : 4.5;
+      const half = Math.ceil((radius + 2) * view.dpr);
+      const center = half / view.dpr;
+      canvas.style.transform = `translate3d(${sx - center}px, ${sy - center}px, 0)`;
+      const key = `${theme}:${cursor.mode}:${cursor.color}:${radiusPx}:${cursor.eraserKind}:${cursor.erasing}`;
+      if (this.cursorKey === key) return;
+      this.cursorKey = key;
+      canvas.style.width = canvas.style.height = `${2 * center}px`;
+      if (canvas.width !== 2 * half) canvas.width = 2 * half;
+      if (canvas.height !== 2 * half) canvas.height = 2 * half;
+      sx = sy = center;
+    }
+    clearCanvas(ctx, canvas);
     const palette = getInkPalette(theme);
 
     if (cursor.targets.length > 0) {
       applyWorldTransform(ctx, view);
       ctx.fillStyle = palette.eraserPreview;
-      for (const stroke of cursor.targets) {
-        const path = getStrokePath2D(stroke);
-        if (path) ctx.fill(path);
-        else fillOutline(ctx, getStrokeOutline(stroke));
-      }
+      for (const stroke of cursor.targets) fillStrokeShape(ctx, stroke);
     }
 
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-    const sx = (cursor.x - view.panX) * view.zoom;
-    const sy = (cursor.y - view.panY) * view.zoom;
 
     if (cursor.ruler) {
       const r = cursor.ruler;
@@ -663,7 +699,6 @@ export class InkRenderer {
       ctx.globalAlpha = 1;
     }
 
-    const radiusPx = Math.max(1, cursor.radius * view.zoom);
     if (cursor.mode === 'eraser') {
       const isWholeStroke = cursor.eraserKind !== 'eraser-split';
       if (cursor.erasing) {
@@ -715,6 +750,7 @@ export class InkRenderer {
     this.observer?.disconnect();
     this.observer = null;
     this.root.remove();
+    for (const canvas of this.root.querySelectorAll('canvas')) canvas.width = 0;
   }
 }
 

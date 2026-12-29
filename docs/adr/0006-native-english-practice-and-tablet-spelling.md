@@ -17,7 +17,7 @@
 
 1. **移除英语 `iframe`，提供极简原生前端**。工作台直接渲染[英语练习界面](../../web/src/english/EnglishWorkspaceView.tsx)，仅保留阅读、听力、拼写、口语与混合五项入口及优先补弱，不纳入课程模块。若完整版网页正在运行，顶栏保留低调的「完整版」外链供按需调整学习计划或词书。
 2. **工作台服务端代理 `vocab-server` 接口**。[英语代理](../../server/english/proxy.mjs)仅按白名单转发今日任务读取、答题提交、词条详情与同源发音音频流至已登记的本机英语 API 根地址（默认 `127.0.0.1:5174`），所有学习数据与进度仍继续保存在 `learn-english` 自己的 SQLite 数据库中，不迁移或复制存储。
-3. **数位板手写拼写 + 本机离线 Apple Vision 识别**。[手写拼写板](../../web/src/english/TabletSpellingPad.tsx)复用工作台 `InkEngine` 并默认开启数位板区域锁定，界面仅保留单线书写面，键盘切换放在顶栏右侧，`提交`、`不会`、`清空`、`撤销`（及核对后的 `下一题`、`发音`）收纳在笔二键圆环 [SpellingRadialMenu.tsx](../../web/src/english/SpellingRadialMenu.tsx) 中；停笔后由本机常驻 Swift 工具 [mac-handwriting-ocr.swift](../../packages/ink-kit/native/mac-handwriting-ocr.swift) 通过 Apple Vision（锁定 CPU 推理并关闭自动纠错，以保留真实拼写错误）离线识别英文。识别结果与目标词一致时自动提交，各题型答对或错词重写完成后短暂提示并自动进入下一题，保留改字、自评与键盘切换兜底。
+3. **数位板手写拼写 + 本机离线 Apple Vision 识别**。[手写拼写板](../../web/src/english/TabletSpellingPad.tsx)复用工作台 `InkEngine` 并默认开启数位板区域锁定，界面仅保留单线书写面，键盘切换放在顶栏右侧，`提交`、`不会`、`清空`、`撤销`（及核对后的 `下一题`、`发音`）收纳在笔二键圆环 [SpellingRadialMenu.tsx](../../web/src/english/SpellingRadialMenu.tsx) 中。停笔后由本机 Swift 工具 [mac-handwriting-ocr.swift](../../packages/ink-kit/native/mac-handwriting-ocr.swift) 通过 Apple Vision（锁定 CPU 推理并关闭自动纠错，以保留真实拼写错误）离线识别英文。[识别服务](../../server/english/handwriting-ocr.mjs)在连续拼写时复用进程，空闲一分钟后释放。识别结果与目标词一致时自动提交，各题型答对或错词重写完成后短暂提示并自动进入下一题，保留改字、自评与键盘切换兜底。
 
 ## 影响与取舍
 

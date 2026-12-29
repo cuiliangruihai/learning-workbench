@@ -10,6 +10,8 @@ import type { DataSourceMode } from "../types";
 
 export { resolveDocumentTheme, subscribeDocumentTheme, type ResolvedDocumentTheme };
 
+// Keep one history panel's worth of documents and their rendered stroke paths.
+const MAX_CACHED_SNAPSHOTS = 6;
 const snapshotCache = new Map<string, InkDocumentV1 | null>();
 const inflightRequests = new Map<string, Promise<InkDocumentV1 | null>>();
 
@@ -22,14 +24,20 @@ export function clearInkSnapshotCache(): void {
   inflightRequests.clear();
 }
 
-async function fetchSnapshotCached(
+function rememberSnapshot(key: string, doc: InkDocumentV1 | null) {
+  snapshotCache.delete(key);
+  snapshotCache.set(key, doc);
+  if (snapshotCache.size > MAX_CACHED_SNAPSHOTS) {
+    const oldest = snapshotCache.keys().next().value;
+    if (oldest !== undefined) snapshotCache.delete(oldest);
+  }
+}
+
+function fetchSnapshotCached(
   source: DataSourceMode,
   snapshotId: string,
 ): Promise<InkDocumentV1 | null> {
   const key = snapshotKey(source, snapshotId);
-  if (snapshotCache.has(key)) {
-    return snapshotCache.get(key) ?? null;
-  }
   const existing = inflightRequests.get(key);
   if (existing) return existing;
 
@@ -37,12 +45,12 @@ async function fetchSnapshotCached(
     .getInkSnapshot(snapshotId)
     .then((res) => {
       const doc = res?.document ?? null;
-      snapshotCache.set(key, doc);
+      if (inflightRequests.get(key) === pending) rememberSnapshot(key, doc);
       return doc;
     })
     .catch(() => null)
     .finally(() => {
-      inflightRequests.delete(key);
+      if (inflightRequests.get(key) === pending) inflightRequests.delete(key);
     });
 
   inflightRequests.set(key, pending);
@@ -73,8 +81,10 @@ export const InkSnapshotPreview: React.FC<InkSnapshotPreviewProps> = ({
   useEffect(() => subscribeDocumentTheme(setTheme), []);
 
   useEffect(() => {
-    if (snapshotCache.has(key)) {
-      setDoc(snapshotCache.get(key) ?? null);
+    const cached = snapshotCache.get(key);
+    if (cached !== undefined) {
+      rememberSnapshot(key, cached);
+      setDoc(cached);
       setLoading(false);
       return;
     }
