@@ -49,12 +49,22 @@ test('工作台的未保存源码和选区可在两个窗口间往返', async ({
   await moved.fill('# 我的草稿\n\n新的一行');
   await moved.press('Home');
   await moved.press('Shift+ArrowRight');
-  await child.getByRole('button', { name: '插回工作台' }).click();
+  const dock = child.getByRole('button', { name: '插回工作台' });
+  await expect(dock).toBeEnabled();
+  // The click closes its own target. Chromium can report the close before
+  // the protocol acknowledges the click. Always verify the receiving page.
+  const closed = child.waitForEvent('close');
+  try {
+    await dock.click({ noWaitAfter: true });
+  } catch (error) {
+    if (!child.isClosed() || !error.message.includes('has been closed'))
+      throw error;
+  }
+  await closed;
   await expect(source).toHaveValue('# 我的草稿\n\n新的一行');
   expect(
     await source.evaluate((el) => [el.selectionStart, el.selectionEnd]),
   ).toEqual([8, 9]);
-  await expect.poll(() => child.isClosed()).toBe(true);
 });
 
 test('关闭来源工作台后，独立窗口还能继续编辑并另存', async ({
