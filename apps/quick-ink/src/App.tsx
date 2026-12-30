@@ -183,9 +183,20 @@ export function App() {
 
   const [engineState, setEngineState] =
     useState<InkEngineState>(INITIAL_ENGINE_STATE);
-  const [radialMenu, setRadialMenu] = useState<RadialState | null>(null);
+  const [radialMenu, setRadialMenuState] = useState<RadialState | null>(null);
   const radialMenuRef = useRef(radialMenu);
-  radialMenuRef.current = radialMenu;
+  const setRadialMenu = useCallback(
+    (
+      next:
+        RadialState | null | ((prev: RadialState | null) => RadialState | null),
+    ) => {
+      const resolved =
+        typeof next === 'function' ? next(radialMenuRef.current) : next;
+      radialMenuRef.current = resolved;
+      setRadialMenuState(resolved);
+    },
+    [],
+  );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
@@ -725,8 +736,8 @@ export function App() {
       const pickIdx = finalIdx ?? active.hoveredIndex;
       if (pickIdx !== null) {
         const actionId = configRef.current.radialSlots[pickIdx];
+        setRadialMenu(null);
         if (actionId) executeAction(actionId);
-        else setRadialMenu(null);
       } else if (Date.now() - active.openedAt < 420) {
         setRadialMenu((prev) =>
           prev ? { ...prev, mode: 'pinned', hoveredIndex: null } : null,
@@ -1153,10 +1164,6 @@ export function App() {
         className="qi-canvas-wrap"
         onContextMenu={(e) => {
           e.preventDefault();
-          if (settingsOpen) return;
-          const rect = stageRef.current?.getBoundingClientRect();
-          if (!rect) return;
-          openRadialAt(e.clientX - rect.left, e.clientY - rect.top, 'pinned');
         }}
       >
         <div

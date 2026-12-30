@@ -562,3 +562,149 @@ describe('QuickInk screen annotation & underlay fading', () => {
     expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
   });
 });
+
+function dispatchPenButton(
+  target: HTMLElement,
+  type: 'pointerdown' | 'pointermove' | 'pointerup',
+  clientX: number,
+  clientY: number,
+  button: number,
+  buttons: number,
+  pressure = 0,
+) {
+  const ev = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX,
+    clientY,
+    button,
+    buttons,
+  });
+  Object.defineProperties(ev, {
+    pointerId: { value: 1 },
+    pointerType: { value: 'pen' },
+    pressure: { value: pressure },
+    isPrimary: { value: true },
+  });
+  act(() => {
+    target.dispatchEvent(ev);
+  });
+}
+
+describe('QuickInk stylus barrel buttons & flick radial selection', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    installCanvasMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('uses lower barrel button as eraser without opening pinned radial menu on contextmenu', async () => {
+    render(<App />);
+    await act(async () => {});
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+
+    // Draw a stroke first
+    dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
+    dispatchPen(surface, 'pointermove', 160, 110, 0.7);
+    dispatchPen(surface, 'pointerup', 160, 110, 0);
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    // Lower barrel button (right-click) + contextmenu must never pop up a pinned radial menu
+    dispatchPenButton(surface, 'pointerdown', 100, 75, 2, 2, 0.5);
+    act(() => {
+      surface.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 100,
+          clientY: 75,
+        }),
+      );
+    });
+    expect(screen.queryByTestId('quick-ink-radial-menu')).toBeNull();
+    dispatchPenButton(surface, 'pointerup', 100, 75, 2, 0, 0);
+
+    // Stroke was erased by the lower barrel button
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('uses upper barrel button to flick-select and execute radial actions on release without clicking', async () => {
+    render(<App />);
+    await act(async () => {});
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+
+    // Upper barrel button (middle-click): down -> fast flick left-up (slot 6 = pen-red) -> up
+    // Default 8 slots: index 0 = top (copy-image-hide), index 6 = left (-90 - 90 = left = pen-red)
+    act(() => {
+      const down = new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 240,
+        clientY: 200,
+        button: 1,
+        buttons: 4,
+      });
+      Object.defineProperties(down, {
+        pointerId: { value: 2 },
+        pointerType: { value: 'pen' },
+        pressure: { value: 0 },
+        isPrimary: { value: true },
+      });
+      const move = new MouseEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 170,
+        clientY: 200,
+        button: 0,
+        buttons: 4,
+      });
+      Object.defineProperties(move, {
+        pointerId: { value: 2 },
+        pointerType: { value: 'pen' },
+        pressure: { value: 0 },
+        isPrimary: { value: true },
+      });
+      const up = new MouseEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 170,
+        clientY: 200,
+        button: 1,
+        buttons: 0,
+      });
+      Object.defineProperties(up, {
+        pointerId: { value: 2 },
+        pointerType: { value: 'pen' },
+        pressure: { value: 0 },
+        isPrimary: { value: true },
+      });
+      surface.dispatchEvent(down);
+      surface.dispatchEvent(move);
+      surface.dispatchEvent(up);
+    });
+
+    // Ring closed immediately and pen-red became active without any click
+    expect(screen.queryByTestId('quick-ink-radial-menu')).toBeNull();
+    expect(
+      screen
+        .getByRole('button', { name: '批注红' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+});
