@@ -485,7 +485,8 @@ describe('QuickInk screen annotation & underlay fading', () => {
       'quick-ink-screen-underlay',
     )) as HTMLImageElement;
     expect(underlay.dataset.visible).toBe('true');
-    expect(underlay.style.opacity).toBe('1');
+    expect(underlay.style.opacity).toBe('0.4');
+    expect(screen.getByText('40%')).toBeTruthy();
     expect(
       screen
         .getByTestId('quick-ink-screen-underlay')

@@ -106,6 +106,8 @@ const PEN_SWATCHES: readonly {
   },
 ];
 
+const DEFAULT_SCREEN_OPACITY = 0.4;
+
 const INITIAL_ENGINE_STATE: InkEngineState = {
   tool: 'pen',
   color: 'ink',
@@ -155,7 +157,7 @@ export function App() {
   const engineRef = useRef<InkEngine | null>(null);
   const underlayImgRef = useRef<HTMLImageElement | null>(null);
   const savedFloatDocRef = useRef<InkDocumentV1 | null>(null);
-  const lastNonZeroOpacityRef = useRef(1);
+  const lastNonZeroOpacityRef = useRef(DEFAULT_SCREEN_OPACITY);
   const capturingRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 320, y: 240 });
   const toastTimerRef = useRef<number | null>(null);
@@ -195,7 +197,7 @@ export function App() {
   const [screenCapture, setScreenCapture] =
     useState<ScreenCaptureResult | null>(null);
   const [screenVisible, setScreenVisible] = useState(true);
-  const [screenOpacity, setScreenOpacity] = useState(1);
+  const [screenOpacity, setScreenOpacity] = useState(DEFAULT_SCREEN_OPACITY);
   const [scrubbingOpacity, setScrubbingOpacity] = useState(false);
   const screenCaptureRef = useRef(screenCapture);
   screenCaptureRef.current = screenCapture;
@@ -427,10 +429,10 @@ export function App() {
       if (engine && !screenCaptureRef.current) {
         savedFloatDocRef.current = engine.getDocument();
       }
-      lastNonZeroOpacityRef.current = 1;
+      lastNonZeroOpacityRef.current = DEFAULT_SCREEN_OPACITY;
       setScreenCapture(capture);
       setScreenVisible(true);
-      setScreenOpacity(1);
+      setScreenOpacity(DEFAULT_SCREEN_OPACITY);
       setScrubbingOpacity(false);
       if (engine) {
         engine.loadDocument(
@@ -461,7 +463,9 @@ export function App() {
     }
     if (screenOpacityRef.current <= 0) {
       const restored =
-        lastNonZeroOpacityRef.current > 0 ? lastNonZeroOpacityRef.current : 1;
+        lastNonZeroOpacityRef.current > 0
+          ? lastNonZeroOpacityRef.current
+          : DEFAULT_SCREEN_OPACITY;
       setScreenOpacity(restored);
     }
     setScreenVisible(true);
@@ -484,7 +488,7 @@ export function App() {
     setRadialMenu(null);
     setScreenCapture(null);
     setScreenVisible(true);
-    setScreenOpacity(1);
+    setScreenOpacity(DEFAULT_SCREEN_OPACITY);
     setScrubbingOpacity(false);
     const engine = engineRef.current;
     if (engine) {
