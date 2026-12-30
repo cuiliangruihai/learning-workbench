@@ -4,7 +4,8 @@ import path from "node:path";
 
 import { createHandler } from "../server/index.mjs";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  base: mode === "markdown" ? "./" : "/",
   plugins: [
     react(),
     {
@@ -77,10 +78,14 @@ export default defineConfig({
     target: ["safari17", "es2022"],
     sourcemap: false,
     rolldownOptions: {
+      input: (mode === "markdown" ? ["editor.html"] : ["index.html", "editor.html"]).map((page) =>
+        path.resolve(import.meta.dirname, page),
+      ),
       output: {
         // Keep the runtimes cacheable across changes to UI and Markdown rules.
         codeSplitting: {
           groups: [
+            { name: "katex.min", test: /[\\/]node_modules[\\/]katex[\\/]/ },
             {
               name: "react-core",
               test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
@@ -94,4 +99,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

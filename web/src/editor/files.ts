@@ -1,0 +1,88 @@
+export interface OpenedFile {
+  name: string;
+  content: string;
+}
+type FilePicker = Window & {
+  showOpenFilePicker?: (options: object) => Promise<FileSystemFileHandle[]>;
+  showSaveFilePicker?: (options: object) => Promise<FileSystemFileHandle>;
+};
+
+export interface NativeEditor {
+  postMessage(
+    message:
+      | { action: "open" | "openFile" | "new" | "dock" | "undock" | "ready" }
+      | { action: "dirty"; dirty: boolean }
+      | { action: "save" | "saveAs"; content: string },
+  ): Promise<unknown>;
+}
+
+export function nativeEditor(): NativeEditor | undefined {
+  if (location.protocol !== "markdown:" || location.hostname !== "app") return;
+  return (window as Window & { webkit?: { messageHandlers?: { markdown?: NativeEditor } } }).webkit
+    ?.messageHandlers?.markdown;
+}
+
+const types = [{ description: "Markdown", accept: { "text/markdown": [".md", ".markdown"] } }];
+const picker = window as FilePicker;
+
+async function pickFile() {
+  return new Promise<File | null>((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".md,.markdown";
+    input.onchange = () => resolve(input.files?.[0] ?? null);
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+// A file capability belongs to one tool instance. The native host never accepts
+// paths from the web view. Cancellation leaves the previous handle intact.
+export class EditorFiles {
+  private handle?: FileSystemFileHandle;
+  private lastModified?: number;
+  constructor(readonly native = nativeEditor()) {}
+
+  async open(action: "open" | "openFile" = "open"): Promise<OpenedFile | null> {
+    if (this.native) return (await this.native.postMessage({ action })) as OpenedFile | null;
+    const handle = picker.showOpenFilePicker
+      ? (await picker.showOpenFilePicker({ types }))[0]
+      : undefined;
+    const file = handle ? await handle.getFile() : await pickFile();
+    if (!file) return null;
+    const content = await file.text();
+    this.handle = handle;
+    this.lastModified = file.lastModified;
+    return { name: file.name, content };
+  }
+
+  async clear() {
+    await this.native?.postMessage({ action: "new" });
+    this.handle = undefined;
+    this.lastModified = undefined;
+  }
+
+  async save(name: string, content: string, saveAs: boolean): Promise<string | null> {
+    if (this.native)
+      return (await this.native.postMessage({ action: saveAs ? "saveAs" : "save", content })) as
+        string | null;
+    let handle = saveAs ? undefined : this.handle;
+    if (!handle && !picker.showSaveFilePicker) {
+      const link = document.createElement("a");
+      link.download = name;
+      link.href = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return name;
+    }
+    if (handle && (await handle.getFile()).lastModified !== this.lastModified)
+      throw new Error("文件已在外部修改，请另存为。");
+    handle ??= await picker.showSaveFilePicker!({ types, suggestedName: name });
+    const writer = await handle.createWritable();
+    await writer.write(content);
+    await writer.close();
+    this.lastModified = (await handle.getFile()).lastModified;
+    this.handle = handle;
+    return handle.name;
+  }
+}

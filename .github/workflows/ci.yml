@@ -216,12 +216,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: node_modules/.cache/workbench/swift
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ steps.tools.outputs.apple }}-${{ hashFiles('apps/quick-ink/macos/*.swift', 'packages/ink-kit/native/*.swift', 'server/testing/tablet-replay.swift', 'server/tablet-native.test.mjs', 'server/handwriting-ocr.test.mjs', 'scripts/build-quick-ink.mjs') }}
-      - name: Check macOS tablet mapper and OCR, build and verify QuickInk
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ steps.tools.outputs.apple }}-${{ hashFiles('apps/markdown/macos/*.swift', 'packages/mac-webview/*.swift', 'scripts/build-markdown.mjs', 'scripts/build-webview-app.mjs', 'apps/quick-ink/macos/*.swift', 'packages/ink-kit/native/*.swift', 'server/testing/tablet-replay.swift', 'server/tablet-native.test.mjs', 'server/handwriting-ocr.test.mjs', 'scripts/build-quick-ink.mjs') }}
+      - name: Check macOS tablet mapper and OCR, verify QuickInk and Markdown
         if: needs.scope.outputs.swift == 'true'
         run: |
           node --test server/tablet-native.test.mjs server/handwriting-ocr.test.mjs
           npm run build:quick-ink
+          npm run test:markdown
       - run: npx --no-install playwright install --only-shell chromium
         if: needs.scope.outputs.browser == 'true'
       - run: npm run test:visual

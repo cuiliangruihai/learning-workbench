@@ -20,6 +20,8 @@ function fixture(t) {
   t.mock.method(console, 'log', () => {});
   const { cwd, mkdir, write } = sandbox(t);
   mkdir(native);
+  mkdir('packages/mac-webview');
+  write('packages/mac-webview/LocalBundleSchemeHandler.swift', 'scheme');
   mkdir(shared);
   write(native + '/Info.plist', 'plist');
   write(native + '/main.swift', 'app');

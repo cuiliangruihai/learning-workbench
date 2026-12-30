@@ -15,7 +15,15 @@ import {
   type FrontmatterValue,
 } from "./markdownSyntax";
 
+export interface EditorCursor {
+  path: string;
+  anchor: number;
+  head: number;
+}
+
 export interface EditorialEditorProps {
+  cursor?: EditorCursor;
+  autoFocus?: boolean;
   document: NoteDocument;
   mode: "live" | "reading";
   onChange?: (nextContent: string, path: string) => void;
@@ -63,6 +71,8 @@ function cssClassesFromProps(
 
 export const EditorialEditor: React.FC<EditorialEditorProps> = function EditorialEditor({
   document: noteDoc,
+  cursor,
+  autoFocus,
   mode,
   onChange,
   onSave,
@@ -149,6 +159,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   }, []);
 
   const scheduleSave = useCallback(() => {
+    if (!onSaveRef.current) return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -221,10 +232,12 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         const wasEmpty = currentDoc.length === 0;
         const sel = view.state.selection.main;
         const shouldResetCursor =
-          pathChanged || wasEmpty || (!view.hasFocus && sel.from === 0 && sel.to === 0);
+          (pathChanged && cursor?.path !== noteDoc.path) ||
+          wasEmpty ||
+          (!view.hasFocus && sel.from === 0 && sel.to === 0);
 
         if (docNeedsReplace || shouldResetCursor) {
-          const nextAnchor = getPostFrontmatterOffset(noteDoc.content);
+          const nextAnchor = getPostFrontmatterOffset(noteDoc.content.replace(/\r\n?/g, "\n"));
           applyingExternalRef.current = true;
           view.dispatch({
             ...(docNeedsReplace
@@ -345,6 +358,10 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     });
 
     const updateListener = EditorView.updateListener.of((update) => {
+      if (cursor && (update.selectionSet || update.docChanged)) {
+        const { anchor, head } = update.state.selection.main;
+        Object.assign(cursor, { path: docPathRef.current, anchor, head });
+      }
       if (!update.docChanged || applyingExternalRef.current) return;
       const nextContent = update.state.doc.toString();
       latestContentRef.current = nextContent;
@@ -362,12 +379,18 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       }, 350);
     });
 
-    const initialDoc = latestContentRef.current;
-    const initialAnchor = getPostFrontmatterOffset(initialDoc);
+    const initialDoc = latestContentRef.current.replace(/\r\n?/g, "\n");
+    const saved = cursor?.path === docPathRef.current ? cursor : null;
+    const initialAnchor = saved
+      ? Math.min(saved.anchor, initialDoc.length)
+      : getPostFrontmatterOffset(initialDoc);
 
     const state = EditorState.create({
       doc: initialDoc,
-      selection: { anchor: initialAnchor },
+      selection: {
+        anchor: initialAnchor,
+        head: saved ? Math.min(saved.head, initialDoc.length) : initialAnchor,
+      },
       extensions: [
         shortcutKeymap,
         macHighlightHandler,
@@ -389,6 +412,8 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
 
     const view = new EditorView({ state, parent: host });
     cmViewRef.current = view;
+    if (autoFocus) view.focus();
+    if (saved) view.dispatch({ scrollIntoView: true });
 
     return () => {
       if (metaSyncTimerRef.current !== null) {
@@ -398,7 +423,15 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       view.destroy();
       cmViewRef.current = null;
     };
-  }, [activeMode, flushSave, scheduleSave, syncDerivedMetadataIfChanged, toggleMode]);
+  }, [
+    activeMode,
+    autoFocus,
+    cursor,
+    flushSave,
+    scheduleSave,
+    syncDerivedMetadataIfChanged,
+    toggleMode,
+  ]);
 
   // Dynamically reconfigure external CM6 extensions without remounting EditorView
   useEffect(() => {

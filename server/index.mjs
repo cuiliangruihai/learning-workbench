@@ -28,6 +28,7 @@ const types = new Map([
 
 function assetFile(path) {
   if (path === '/') return 'index.html';
+  if (path === '/editor.html') return 'editor.html';
   if (path === '/favicon.svg') return 'favicon.svg';
   if (/^\/assets\/[\w.-]+$/.test(path) && types.has(extname(path)))
     return path.slice(1);

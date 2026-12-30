@@ -2,7 +2,7 @@
 
 从[仓库根目录](../README.md#启动)运行命令。首次使用或依赖变化后先执行 `npm ci`。脚本定义见 [package.json](../package.json)，持续集成配置见 [ci.yml](../.github/workflows/ci.yml)。
 
-[检查日志与排错](#检查日志与排错) · [按变更选测](#按变更选择测试) · [统一练习与路线图](#验证统一练习) · [英语](#验证英语练习) · [QuickInk](#验证-quickink) · [数位板](#数位板真机前自验) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
+[检查日志与排错](#检查日志与排错) · [按变更选测](#按变更选择测试) · [统一练习与路线图](#验证统一练习) · [英语](#验证英语练习) · [Markdown](#验证-markdown-编辑器) · [QuickInk](#验证-quickink) · [数位板](#数位板真机前自验) · [浏览器](#浏览器测试) · [桌面端](#桌面端测试) · [覆盖率与报告](#覆盖率与报告)
 
 ## 选择检查范围
 
@@ -133,6 +133,13 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 | [首页英语进度、连接恢复与内置练习入口](../e2e/home.spec.mjs)                               | `npm run test:e2e -- e2e/home.spec.mjs`     |
 
 以上测试使用模拟英语接口。手写识别与数位板映射另按[数位板真机前自验](#数位板真机前自验)检查。
+
+### 验证 Markdown 编辑器
+
+1. 运行 `npm run test:web -- src/editor tests/App.integration.test.tsx`，核对共享编辑区、文件选择、未保存保护与[原生消息](../web/src/editor/__tests__/StandaloneEditor.test.tsx)。例如 `{"action":"open"}` 请系统选文件，`{"action":"save","content":"# 笔记"}` 保存当前文件。网页不传本机路径。
+2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`，核对独立网页、工作台按需加载、窗口往返、编辑模式与选区。关闭来源工作台后，在独立窗口另存副本。
+3. 在 macOS 运行 `npm run test:markdown`。它构建、签名并验证 [Markdown.app](../README.md#markdown-编辑器)，再用[独立的 WKWebView 测试程序](../apps/markdown/tests/main.swift)运行同一份 Swift 代码和打包资源。测试仅用临时文件和回环端口的隔离工作台，检查 Finder 打开请求、连接失败后重试、分栏插拔、原生接口隔离、写入和外部冲突。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
+4. 手动检查系统文件对话框时，先用临时笔记确认取消打开和另存为后仍保留草稿。关闭工作台服务，点击「插入工作台」，确认留在原窗口。按默认地址重新启动服务后重试，拔回时确认选区仍在。
 
 ### 验证 QuickInk
 
@@ -281,27 +288,27 @@ npm run coverage:rust
 
 Linux 的 `scope` 先运行[选测脚本](../scripts/ci-scope.mjs)，合并所有变更路径的检查范围，重命名同时计算新旧路径。随后 `check` 与选中的 `contracts`、`desktop` 并行运行。选测作业不安装项目依赖。
 
-| 变更范围                                                            | 运行内容                                                                                                            |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 仅根目录、`docs/` 或项目技能中的 Markdown                           | 格式、测试工具自检（含文档检查）和埋点审计                                                                          |
-| Rust 工作区或 Tauri                                                 | 上述基础检查，加 Rust 测试和覆盖率                                                                                  |
-| 前端测试或 QuickInk 前端源码与配置                                  | 带覆盖率的常规检查（含 `test:quick-ink`）。桌面命令样例还会触发 Rust 测试和覆盖率                                   |
-| `packages/ink-kit/native/` 或 `apps/quick-ink/macos/`               | macOS 原生蓝牙回放、Apple Vision 识别、QuickInk 打包与签名验证。`ink-kit/native` 同时运行常规检查                   |
-| 前端源码、`packages/ink-kit/src/`、静态资源、E2E 或 Playwright 配置 | 带覆盖率的常规检查、Linux 浏览器测试、macOS 原生检查和首页视觉回归                                                  |
-| 服务端                                                              | 带覆盖率的常规检查、连接配置随机测试和变异测试。改实现时加跑两端浏览器测试；改原生包装器或测试时触发 macOS 原生检查 |
-| npm 依赖、工作流、其他未识别路径或基准不可用                        | 全部检查                                                                                                            |
+| 变更范围                                                            | 运行内容                                                                                                                      |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 仅根目录、`docs/` 或项目技能中的 Markdown                           | 格式、测试工具自检（含文档检查）和埋点审计                                                                                    |
+| Rust 工作区或 Tauri                                                 | 上述基础检查，加 Rust 测试和覆盖率                                                                                            |
+| 前端测试或 QuickInk 前端源码与配置                                  | 带覆盖率的常规检查（含 `test:quick-ink`）。桌面命令样例还会触发 Rust 测试和覆盖率                                             |
+| `packages/ink-kit/native/` 或 `apps/quick-ink/macos/`               | macOS 原生蓝牙回放、Apple Vision 识别、QuickInk 和 Markdown 打包与签名验证、WKWebView 测试。`ink-kit/native` 同时运行常规检查 |
+| 前端源码、`packages/ink-kit/src/`、静态资源、E2E 或 Playwright 配置 | 带覆盖率的常规检查、Linux 浏览器测试、macOS 原生检查和首页视觉回归                                                            |
+| 服务端                                                              | 带覆盖率的常规检查、连接配置随机测试和变异测试。改实现时加跑两端浏览器测试；改原生包装器或测试时触发 macOS 原生检查           |
+| npm 依赖、工作流、其他未识别路径或基准不可用                        | 全部检查                                                                                                                      |
 
 ### CI 构建缓存
 
 - Rust 测试和覆盖率各自复用已编译的第三方依赖。保存缓存前用 `cargo clean --workspace` 移除工作区产物。架构、系统、工具链、Cargo 清单或锁文件变化后重新编译依赖。每次仍运行工作区测试并生成新的覆盖率报告。
-- macOS 在 `npm ci` 后恢复 Swift 缓存，包括数位板回放程序、手写识别样例和 QuickInk 原生程序。缓存按架构、系统、SDK、Swift 版本和相关源码区分。命中后仍运行原生测试，重新打包 QuickInk 前端并验证应用签名。
+- macOS 在 `npm ci` 后恢复 Swift 缓存，包括数位板回放程序、手写识别样例和 QuickInk 原生程序。缓存按架构、系统、SDK、Swift 版本和相关源码区分。命中后仍运行原生测试，重新打包 QuickInk 和 Markdown 前端、验证签名并运行 [Markdown 原生测试](#验证-markdown-编辑器)。
 
 ### 在 CI 中找报告
 
 GitHub Actions 将实际运行的检查产物保留 5 天。
 
-| 作业                 | 运行内容                                                                     | 产物                                                   |
-| -------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `check`（Linux）     | 带覆盖率的常规检查和浏览器测试                                               | `web-server-reports`，失败时另有 `playwright-failures` |
-| `contracts`（Linux） | 连接配置随机测试和变异测试                                                   | `mutation-report`                                      |
-| `desktop`（macOS）   | Rust 测试与覆盖率、蓝牙和 Vision 测试、QuickInk 打包与签名验证、首页视觉回归 | `rust-coverage`，失败时可查看 `visual-diffs-macos`     |
+| 作业                 | 运行内容                                                                                                 | 产物                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `check`（Linux）     | 带覆盖率的常规检查和浏览器测试                                                                           | `web-server-reports`，失败时另有 `playwright-failures` |
+| `contracts`（Linux） | 连接配置随机测试和变异测试                                                                               | `mutation-report`                                      |
+| `desktop`（macOS）   | Rust 测试与覆盖率、蓝牙和 Vision 测试、QuickInk 和 Markdown 打包与签名验证、WKWebView 测试、首页视觉回归 | `rust-coverage`，失败时可查看 `visual-diffs-macos`     |

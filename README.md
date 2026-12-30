@@ -2,7 +2,7 @@
 
 在首页安排今日待办，用本地 Markdown 题库练习，或打开笔记抽屉边学边记。英语、数学和计算机项目按需连接，各自启动并保存进度。
 
-[启动](#启动) · [今日时间轴](#今日时间轴) · [统一练习](#统一练习) · [学习路线图](#学习路线图) · [互动图解](#互动图解) · [英语练习](#英语练习) · [QuickInk 画板](#quickink-画板)
+[启动](#启动) · [今日时间轴](#今日时间轴) · [统一练习](#统一练习) · [学习路线图](#学习路线图) · [互动图解](#互动图解) · [英语练习](#英语练习) · [Markdown 编辑器](#markdown-编辑器) · [QuickInk 画板](#quickink-画板)
 
 [连接三个项目](#连接三个项目) · [今日完成数](#今日完成数) · [数据保存位置](#数据保存位置) · [开发与检查](#开发与检查) · [测试指南](docs/testing.md)
 
@@ -117,6 +117,23 @@ node scripts/workbench-mcp.mjs --example process
 - 停笔后，工作台服务在 macOS 上用 Apple Vision 离线识别英文，首次编译识别工具需要 `swiftc`。识别进程空闲一分钟后退出，下次手写时自动启动。识别结果与目标词一致时自动提交。识别有误可点「改字」，识别不可用时可自评或切到键盘。
 - 按住笔的第二侧键唤出圆环，向上移提交、向右移清空、向下移选「不会」、向左移撤销，松开执行。也可按 `Enter` 提交。答错后对照字母差异重写，写对后继续。
 
+## Markdown 编辑器
+
+工作台的笔记抽屉、全屏编辑器、独立网页和 macOS 窗口共用[编辑区](web/src/editor/EditorSurface.tsx)与[模式切换](web/src/editor/EditorModeSwitch.tsx)。都可以在实时预览、阅读和源码之间切换。
+
+- **从工作台拔出**。在浏览器中打开笔记，点击「拔到独立窗口」。允许本站弹出窗口后，原处收起编辑器。点击「插回工作台」或关闭弹窗，草稿、模式和选区会回到笔记抽屉。若先关闭来源工作台，仍可在弹窗里继续写，使用「另存为」保存副本。
+- **单独用网页写笔记**。运行 `npm start`，打开 <http://127.0.0.1:5188/editor.html>。用「打开」选择文件。点击「插入工作台」可在同一页面并排学习和编辑，拔出后回到独立编辑界面。
+- **单独用 macOS 应用**。在装有 Swift 工具链的 Mac 上完成[依赖安装](#启动)后，运行以下命令。应用自带编辑器资源，打开和保存本地文件无需启动工作台。
+
+```sh
+npm run build:markdown
+open work/markdown/Markdown.app
+```
+
+在 Markdown.app 中按 `⌘O` 打开 UTF-8 的 `.md` 或 `.markdown` 文件，按 `⌘S` 保存，按 `⇧⌘S` 另存为。首次保存会选择位置。文件在外部被改动时，请另存副本再核对。独立网页也提供这些文件按钮，浏览器缺少原文件写入能力时会下载副本。
+
+需要边学边写时，在默认地址启动工作台，再点「插入工作台」或按 `⇧⌘D`。应用会从 `127.0.0.1:5188` 加载工作台，把当前编辑器移到右侧。再按一次可拔回独立窗口。工作台连接失败时原稿留在原窗口。网页弹窗和 macOS 窗口各自在本端插拔，不跨进程同步草稿。
+
 ## QuickInk 画板
 
 [QuickInk](apps/quick-ink/) 是独立的 macOS 菜单栏画板。可以在其他应用中随时唤出，写完把图片或识别出的文字粘贴回去。使用它无需启动工作台服务。
@@ -191,7 +208,7 @@ open work/quick-ink/QuickInk.app
 | 学习路线图                     | 真实库在题库根目录的 `roadmaps/` 下每张图保存为一个 `<id>.json` 文件，含关口状态、资料和备注。模拟库使用 `work/practice-mock-roadmaps.json`。             |
 | QuickInk                       | 原生应用设置保存在 `~/Library/Application Support/QuickInk/config.json`。手动导出的图片在桌面，文件名为 `QuickInk-年月日-时分秒.png`。                    |
 | 互动图解                       | 仅在本机服务内存中保存，刷新网页后仍在，重启服务后清空。重置模拟进度也会清除模拟题绑定的图解。                                                            |
-| Markdown 笔记                  | 直接写入编辑器所选目录。Web 版删除的文件可从 `.trash/<批次>/<原相对路径>` 找回。                                                                          |
+| 独立 Markdown 编辑器           | 保存到选择的单个文件或下载副本。插入工作台不会将文件加入笔记目录或题库。                                                                                  | \n  | 工作台 Markdown 笔记 | 直接写入编辑器所选目录。Web 版删除的文件可从 `.trash/<批次>/<原相对路径>` 找回。 |
 | 桌面端笔记卡片                 | Rust 管理的调度文件默认为笔记目录下的 `Spaced Repetition/schedule-data.sr.md`，与统一练习进度分开。macOS 索引缓存位于 `~/Library/Caches/myworld/`。       |
 | 连接设置                       | 默认保存在 `work/connections.json`，可用 `WORKBENCH_CONFIG_FILE` 指定其他文件。Git 忽略 `work/`。                                                         |
 | 外部项目                       | 内置英语练习的进度由英语项目的 SQLite 数据库保存。数学 IndexedDB 草稿、英语本地视频和设置按浏览器来源隔离。保留原启动方式和网址，工作台不会迁移这些数据。 |
@@ -224,7 +241,7 @@ open work/quick-ink/QuickInk.app
 | 预览本次改动需要哪些测试         | `npm run test:changed -- --dry-run`                                                                                   |
 | 查看覆盖率或运行完整检查         | 参见[测试指南](docs/testing.md)                                                                                       |
 
-[web/](web/) 是 Web 和 Tauri 共用的 React、TypeScript 前端。Vite 与生产服务共用 [server/](server/) 的 API 处理器。[QuickInk](apps/quick-ink/) 有独立的前端和 macOS 应用壳，与工作台共用 [ink-kit](packages/ink-kit/) 的笔迹引擎、圆环菜单和原生手写模块。根目录的 `package-lock.json` 锁定整个 npm 工作区。
+[web/](web/) 是 Web 和 Tauri 共用的 React、TypeScript 前端。Vite 与生产服务共用 [server/](server/) 的 API 处理器。[Markdown.app](apps/markdown/macos/) 和 [QuickInk](apps/quick-ink/) 共用 [Swift 本地资源加载器](packages/mac-webview/)和[打包流程](scripts/build-webview-app.mjs)。QuickInk 有独立的前端和 macOS 应用壳，与工作台共用 [ink-kit](packages/ink-kit/) 的笔迹引擎、圆环菜单和原生手写模块。根目录的 `package-lock.json` 锁定整个 npm 工作区。
 
 维护统一练习后端时，按改动内容选择入口。
 

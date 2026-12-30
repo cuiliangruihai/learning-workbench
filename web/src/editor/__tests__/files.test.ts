@@ -1,0 +1,54 @@
+import { it, expect, vi } from "vitest";
+import { EditorFiles } from "../files";
+
+function file(name: string) {
+  const data = { name, lastModified: 2, text: async () => "文件正文" };
+  const writer = { write: vi.fn(), close: vi.fn() };
+  const handle = { name, getFile: async () => data, createWritable: vi.fn(async () => writer) };
+  return { handle, writer, data };
+}
+
+it("原文件在外部被修改时只允许另存，切换文件后不复用旧权限", async () => {
+  const original = file("阅读.md"),
+    copy = file("副本.md");
+  vi.stubGlobal(
+    "showOpenFilePicker",
+    vi.fn(async () => [original.handle]),
+  );
+  const pick = vi.fn(async () => copy.handle);
+  vi.stubGlobal("showSaveFilePicker", pick);
+  const files = new EditorFiles();
+  expect(await files.open()).toEqual({ name: "阅读.md", content: "文件正文" });
+  await files.save("阅读.md", "第一次", false);
+  expect(original.writer.write).toHaveBeenCalledWith("第一次");
+  original.data.lastModified++;
+  await expect(files.save("阅读.md", "第二次", false)).rejects.toThrow("外部修改");
+  expect(original.writer.write).toHaveBeenCalledOnce();
+  expect(await files.save("阅读.md", "第二次", true)).toBe("副本.md");
+  expect(copy.writer.write).toHaveBeenCalledWith("第二次");
+  expect(copy.writer.close).toHaveBeenCalledOnce();
+  await files.clear();
+  await files.save("未命名.md", "第三次", false);
+  expect(pick).toHaveBeenCalledTimes(2);
+});
+
+it("不支持文件句柄时可读取选中文件和下载副本", async () => {
+  vi.stubGlobal("showOpenFilePicker", undefined);
+  vi.stubGlobal("showSaveFilePicker", undefined);
+  const files = new EditorFiles();
+  vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (
+    this: HTMLInputElement,
+  ) {
+    Object.defineProperty(this, "files", { value: [file("文稿.md").data] });
+    this.dispatchEvent(new Event("change"));
+  });
+  expect(await files.open()).toEqual({ name: "文稿.md", content: "文件正文" });
+  vi.useFakeTimers();
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:doc", revokeObjectURL });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  expect(await files.save("文稿.md", "编辑", false)).toBe("文稿.md");
+  expect(click).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(1001);
+  expect(revokeObjectURL).toHaveBeenCalledWith("blob:doc");
+});

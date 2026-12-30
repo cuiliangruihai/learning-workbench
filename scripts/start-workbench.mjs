@@ -19,6 +19,7 @@ const STATIC_INPUT_FILES = [
   'web/tsconfig.json',
   'web/vite.config.ts',
   'web/index.html',
+  'web/editor.html',
   'web/.env',
   'web/.env.local',
   'web/.env.production',
@@ -83,7 +84,14 @@ export function computeWebBuildFingerprint(
 
 export function hasCompleteDist(root = DEFAULT_ROOT) {
   const distDir = path.join(root, 'web/dist');
-  const indexHtml = path.join(distDir, 'index.html');
+  const entries = ['index.html'];
+  if (fs.existsSync(path.join(root, 'web/editor.html')))
+    entries.push('editor.html');
+  return entries.every((name) => hasEntryAssets(distDir, name));
+}
+
+function hasEntryAssets(distDir, name) {
+  const indexHtml = path.join(distDir, name);
   if (!fs.existsSync(indexHtml)) return false;
 
   const html = fs.readFileSync(indexHtml, 'utf8');

@@ -176,3 +176,19 @@ test('writeWebBuildStamp 写入的指纹可被后续启动直接复用，且路�
   );
   assert.equal(hasCompleteDist(root), false);
 });
+
+test('独立编辑器入口及其资源参与构建缓存检查', (t) => {
+  const { root, write } = makeWorkspace(t);
+  writeFakeDist(write);
+  const previous = computeWebBuildFingerprint(root, {});
+  write(
+    'web/editor.html',
+    '<script src="/src/editor/standalone.tsx"></script>',
+  );
+  assert.notEqual(computeWebBuildFingerprint(root, {}), previous);
+  assert.equal(hasCompleteDist(root), false);
+  write('web/dist/editor.html', '<script src="/assets/editor.js"></script>');
+  assert.equal(hasCompleteDist(root), false);
+  write('web/dist/assets/editor.js', 'export {};');
+  assert.equal(hasCompleteDist(root), true);
+});

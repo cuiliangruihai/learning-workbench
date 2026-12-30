@@ -1,3 +1,6 @@
+import EditorSurface, { preloadPreview } from "@/editor/EditorSurface";
+import { openEditorWindow, type WindowSession } from "@/editor/windowSession";
+import { EditorModeSwitch } from "@/editor/EditorModeSwitch";
 import {
   classifyErrorKind,
   countBucket,
@@ -15,12 +18,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
-  BookOpen,
   BookOpenCheck,
   CheckSquare,
-  Code2,
-  Edit3,
   FilePlus,
+  ExternalLink,
   FileText,
   Filter,
   FolderOpen,
@@ -39,6 +40,7 @@ import {
 import {
   getBackend,
   isWebFsSupported,
+  isTauriRuntime,
   MemoryBackendAdapter,
   type WorkbenchBackend,
 } from "@/contracts/ipc";
@@ -62,7 +64,7 @@ import { loadPanel } from "./loadPanel";
 const FolderBrowser = loadPanel(() =>
   import("@/shell/folder-browser").then((module) => module.FolderBrowser),
 );
-const NoteEditor = loadPanel(() => import("./NoteEditor").then((module) => module.default));
+
 const PracticeView = loadPanel(() =>
   import("@/practice/PracticeView").then((module) => module.PracticeView),
 );
@@ -155,7 +157,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const [activePath, setActivePath] = useState<string | null>(null);
   const [activeDoc, setActiveDoc] = useState<NoteDocument | null>(null);
   const [editorMode, setEditorMode] = useState<EditorMode>("live");
-  const [draftContent, setDraftContent] = useState("");
   const [conflict, setConflict] = useState<ConflictBanner | null>(null);
 
   const [leftOpen, setLeftOpen] = useState<boolean>(() => Boolean(injectedBackend));
@@ -167,6 +168,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     initialNotePath || injectedBackend ? "editor" : "home",
   );
   const [englishInitialSkill, setEnglishInitialSkill] = useState<string | null>(null);
+  const detached = useRef<Window | null>(null);
+  const [moving, setMoving] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const practice = usePractice(mainView === "practice" || mainView === "insights");
   const [practiceInitialSubject, setPracticeInitialSubject] = useState<string | null>(null);
@@ -207,8 +210,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const appOpenedRef = useRef(false);
   const timelineViewRef = useRef<TimelineViewState | null>(null);
   const railTopRef = useRef<HTMLDivElement | null>(null);
-  const topbarModeRef = useRef<HTMLDivElement | null>(null);
-  const drawerModeRef = useRef<HTMLDivElement | null>(null);
+  const editorCursor = useRef({ path: "", anchor: 0, head: 0 });
   const leftTabsRef = useRef<HTMLElement | null>(null);
 
   const english = projects.states.english;
@@ -253,9 +255,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     const prev = editorModeRef.current;
     if (prev === next) return;
     editorModeRef.current = next;
-    if (next === "source") {
-      setDraftContent(draftContentRef.current);
-    }
     setEditorMode(next);
     trackEvent("editor_mode_changed", { from: prev, to: next, surface });
   }, []);
@@ -298,7 +297,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   }, []);
 
   const prefetchNoteEditor = useCallback(() => {
-    void NoteEditor.preload();
+    void preloadPreview();
   }, []);
 
   const prefetchFolderBrowser = useCallback(() => {
@@ -463,7 +462,12 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       presentation: "auto" | "drawer" | "fullscreen" = "auto",
     ) => {
       try {
+        if (detached.current) {
+          detached.current.focus();
+          return;
+        }
         const doc = await backend.readNote(path);
+        if (detached.current) return;
         setTabs((prev) => {
           if (prev.some((t) => t.path === doc.path)) return prev;
           return [...prev, { path: doc.path, title: doc.meta.title, dirty: false }];
@@ -471,7 +475,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         setActivePath(doc.path);
         setActiveDoc(doc);
         draftContentRef.current = doc.content;
-        setDraftContent(doc.content);
         setConflict(null);
         dirtyPathsRef.current.delete(doc.path);
         dirtySinceRef.current.delete(doc.path);
@@ -503,7 +506,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const saveContent = useCallback(
     async (content: string, path: string) => {
       try {
+        if (detached.current) return;
         const updated = await backend.writeNote(path, content);
+        if (
+          activePathRef.current === path &&
+          dirtyPathsRef.current.has(path) &&
+          draftContentRef.current !== content
+        )
+          return;
         const dirtySince = dirtySinceRef.current.get(path);
         dirtyPathsRef.current.delete(path);
         dirtySinceRef.current.delete(path);
@@ -538,11 +548,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     if (!dirtySinceRef.current.has(path)) {
       dirtySinceRef.current.set(path, performance.now());
     }
-    dirtyPathsRef.current.add(path);
     draftContentRef.current = nextContent;
-    if (editorModeRef.current === "source") {
-      setDraftContent(nextContent);
-    }
+    if (dirtyPathsRef.current.has(path)) return;
+    dirtyPathsRef.current.add(path);
     setTabs((prev) => {
       const target = prev.find((t) => t.path === path);
       if (!target || target.dirty) return prev;
@@ -564,7 +572,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             setActivePath(null);
             setActiveDoc(null);
             draftContentRef.current = "";
-            setDraftContent("");
             setBacklinks([]);
           }
         }
@@ -578,6 +585,10 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
 
   const handleOpenVault = useCallback(
     async (explicitPath?: string) => {
+      if (detached.current) {
+        detached.current.focus();
+        return;
+      }
       const startedAt = performance.now();
       try {
         const stats = await realBackend.openVault(explicitPath);
@@ -591,7 +602,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         setActivePath(null);
         setActiveDoc(null);
         draftContentRef.current = "";
-        setDraftContent("");
         setFolderPath("");
         dirtyPathsRef.current.clear();
         dirtySinceRef.current.clear();
@@ -627,6 +637,10 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   }
 
   const handleCreateNote = useCallback(async () => {
+    if (detached.current) {
+      detached.current.focus();
+      return;
+    }
     if (!vaultStatsRef.current) {
       notify("请先打开一个本地目录后再新建笔记", "info");
       return;
@@ -775,13 +789,12 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         void (async () => {
           try {
             const diskDoc = await backend.readNote(cur);
-            if (dirtyPathsRef.current.has(cur)) {
+            if (detached.current || dirtyPathsRef.current.has(cur)) {
               setConflict({ path: cur, diskContent: diskDoc.content });
               trackEvent("note_action", { action: "conflict_detected" });
             } else {
               setActiveDoc(diskDoc);
               draftContentRef.current = diskDoc.content;
-              setDraftContent(diskDoc.content);
               setConflict(null);
               void loadBacklinks(cur);
               notify("检测到外部修改，已自动热重载", "info");
@@ -826,6 +839,16 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   // Global keyboard shortcuts (Cmd+N New note, Cmd/Ctrl+P Quick Open, Cmd/Ctrl+S Save)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest(".md-tool")) return;
+      if (
+        detached.current &&
+        (e.metaKey || e.ctrlKey) &&
+        ["p", "k", "n", "s"].includes(e.key.toLowerCase())
+      ) {
+        e.preventDefault();
+        detached.current.focus();
+        return;
+      }
       if (isNewNoteShortcut(e)) {
         e.preventDefault();
         void handleCreateNote();
@@ -913,16 +936,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const railGlider = useSlidingIndicator(railTopRef, mainView, {
     selector: ".mw-rail-btn.is-active",
   });
-  const topbarModeGlider = useSlidingIndicator(
-    topbarModeRef,
-    isEditorView && activeDoc ? editorMode : null,
-    { selector: "button.is-active" },
-  );
-  const drawerModeGlider = useSlidingIndicator(
-    drawerModeRef,
-    !isEditorView && drawerOpen && activeDoc ? editorMode : null,
-    { selector: "button.is-active" },
-  );
   const leftTabsGlider = useSlidingIndicator(
     leftTabsRef,
     isEditorView && leftOpen ? leftTab : null,
@@ -953,6 +966,10 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   );
 
   const handleToggleNoteDrawer = useCallback(() => {
+    if (detached.current) {
+      detached.current.focus();
+      return;
+    }
     if (mainView === "editor") {
       drawerOpenedAtRef.current = performance.now();
       setMainView("home");
@@ -989,19 +1006,94 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     }
   }, [activeDoc, consumeDrawerDwellMs, drawerOpen, mainView, notes, openNote]);
 
+  function popOut(doc: NoteDocument) {
+    setMoving(true);
+    openEditorWindow(
+      (child) => {
+        setMoving(false);
+        const current = activeDocRef.current;
+        if (!current || current.path !== doc.path || detached.current) return null;
+        const path = current.path;
+        const session: WindowSession = {
+          connected: true,
+          doc: current,
+          text: draftContentRef.current,
+          mode: editorModeRef.current,
+          cursor: editorCursor.current,
+          dirty: dirtyPathsRef.current.has(path),
+          save: async (content) => {
+            const disk = await backend.readNote(path);
+            if (disk.content !== session.doc.content && disk.content !== content) {
+              setConflict({ path, diskContent: disk.content });
+              throw new Error("文件已在外部修改，请插回工作台核对。");
+            }
+            const updated = await backend.writeNote(path, content);
+            void refreshMetadata();
+            return updated;
+          },
+          release: () => {
+            if (detached.current !== child) return;
+            disconnect();
+            setActiveDoc(session.doc);
+            setEditorMode(session.mode);
+            draftContentRef.current = session.text;
+            if (session.dirty) dirtyPathsRef.current.add(path);
+            else {
+              dirtyPathsRef.current.delete(path);
+              dirtySinceRef.current.delete(path);
+            }
+            setTabs((list) =>
+              list.map((t) =>
+                t.path === path ? { ...t, dirty: session.dirty, title: session.doc.meta.title } : t,
+              ),
+            );
+            markDrawerOpened();
+            setDrawerOpen(true);
+          },
+        };
+        detached.current = child;
+        function disconnect() {
+          session.connected = false;
+          detached.current = null;
+          window.removeEventListener("pagehide", disconnect);
+          window.clearInterval(watch);
+        }
+        window.addEventListener("pagehide", disconnect);
+        const watch = window.setInterval(() => {
+          if (child.closed) session.release();
+        }, 750);
+        setDrawerOpen(false);
+        if (mainViewRef.current === "editor") setMainView("home");
+        return session;
+      },
+      () => {
+        setMoving(false);
+        notify("无法打开独立窗口，请允许弹出窗口后重试。", "error");
+      },
+    );
+  }
+
+  const popOutButton = activeDoc && !isTauriRuntime() && location.protocol.startsWith("http") && (
+    <button
+      type="button"
+      className="mw-icon-btn"
+      disabled={moving || !!conflict}
+      onClick={() => popOut(activeDoc)}
+      title="拔到独立窗口"
+      aria-label="拔到独立窗口"
+    >
+      <ExternalLink size={14} />
+    </button>
+  );
+
   function renderEditor(doc: NoteDocument, surface: "fullscreen" | "drawer") {
-    return editorMode === "source" ? (
-      <textarea
-        className="mw-source-editor"
-        data-testid="source-editor"
-        spellCheck={false}
-        value={draftContent}
-        onChange={(e) => handleContentChange(e.target.value, doc.path)}
-      />
-    ) : (
-      <NoteEditor
+    return (
+      <EditorSurface
         key={doc.path}
-        document={doc}
+        cursor={editorCursor.current}
+        document={
+          dirtyPathsRef.current.has(doc.path) ? { ...doc, content: draftContentRef.current } : doc
+        }
         mode={editorMode}
         allProperties={allProperties}
         onChange={handleContentChange}
@@ -1206,51 +1298,12 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
 
             <div className="mw-topbar-group">
               {activeDoc && (
-                <div
-                  ref={topbarModeRef}
-                  className={`mw-mode-switch wb-sliding-track ${topbarModeGlider.visible ? "has-glider" : ""}`}
-                  role="group"
-                  aria-label="编辑模式"
-                >
-                  {topbarModeGlider.visible && (
-                    <span
-                      className={`mw-mode-glider wb-sliding-pill ${topbarModeGlider.animated ? "is-animated" : ""}`}
-                      style={topbarModeGlider.style}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className={editorMode === "live" ? "is-active" : ""}
-                    onClick={() => changeEditorMode("live", "fullscreen")}
-                    title="实时预览"
-                    aria-pressed={editorMode === "live"}
-                  >
-                    <Edit3 size={13} />
-                    <span>预览</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={editorMode === "reading" ? "is-active" : ""}
-                    onClick={() => changeEditorMode("reading", "fullscreen")}
-                    title="阅读模式"
-                    aria-pressed={editorMode === "reading"}
-                  >
-                    <BookOpen size={13} />
-                    <span>阅读</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={editorMode === "source" ? "is-active" : ""}
-                    onClick={() => changeEditorMode("source", "fullscreen")}
-                    title="纯源码模式（无损检查）"
-                    aria-pressed={editorMode === "source"}
-                  >
-                    <Code2 size={13} />
-                    <span>源码</span>
-                  </button>
-                </div>
+                <EditorModeSwitch
+                  mode={editorMode}
+                  onChange={(mode) => changeEditorMode(mode, "fullscreen")}
+                />
               )}
+              {popOutButton}
               {activeDoc && <span className="mw-topbar-divider" aria-hidden="true" />}
               <button
                 type="button"
@@ -1542,7 +1595,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                         dirtyPathsRef.current.delete(conflict.path);
                         dirtySinceRef.current.delete(conflict.path);
                         draftContentRef.current = conflict.diskContent;
-                        setDraftContent(conflict.diskContent);
                         setActiveDoc((prev) =>
                           prev ? { ...prev, content: conflict.diskContent } : prev,
                         );
@@ -1730,51 +1782,13 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     <FilePlus size={15} />
                   </button>
                   {activeDoc && (
-                    <div
-                      ref={drawerModeRef}
-                      className={`mw-mode-switch mw-mode-switch-compact wb-sliding-track ${drawerModeGlider.visible ? "has-glider" : ""}`}
-                      role="group"
-                      aria-label="抽屉编辑模式"
-                    >
-                      {drawerModeGlider.visible && (
-                        <span
-                          className={`mw-mode-glider wb-sliding-pill ${drawerModeGlider.animated ? "is-animated" : ""}`}
-                          style={drawerModeGlider.style}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <button
-                        type="button"
-                        className={editorMode === "live" ? "is-active" : ""}
-                        onClick={() => changeEditorMode("live", "drawer")}
-                        title="实时预览"
-                        aria-pressed={editorMode === "live"}
-                      >
-                        <Edit3 size={12} aria-hidden="true" />
-                        <span>预览</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={editorMode === "reading" ? "is-active" : ""}
-                        onClick={() => changeEditorMode("reading", "drawer")}
-                        title="阅读模式"
-                        aria-pressed={editorMode === "reading"}
-                      >
-                        <BookOpen size={12} aria-hidden="true" />
-                        <span>阅读</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={editorMode === "source" ? "is-active" : ""}
-                        onClick={() => changeEditorMode("source", "drawer")}
-                        title="纯源码模式"
-                        aria-pressed={editorMode === "source"}
-                      >
-                        <Code2 size={12} aria-hidden="true" />
-                        <span>源码</span>
-                      </button>
-                    </div>
+                    <EditorModeSwitch
+                      compact
+                      mode={editorMode}
+                      onChange={(mode) => changeEditorMode(mode, "drawer")}
+                    />
                   )}
+                  {popOutButton}
                   <span className="mw-drawer-divider" aria-hidden="true" />
                   <button
                     type="button"
