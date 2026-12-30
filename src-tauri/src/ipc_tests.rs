@@ -35,10 +35,10 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
     assert_eq!(requests["open_vault"]["vaultPath"], "$TEMP_VAULT");
     requests["open_vault"]["vaultPath"] = json!(vault);
     let exercised = RefCell::new(BTreeSet::new());
-    let send = |cmd: &str, args: Value| {
+    let invoke = |target: &tauri::Webview<tauri::test::MockRuntime>, cmd: &str, args: Value| {
         exercised.borrow_mut().insert(cmd.to_string());
         get_ipc_response(
-            &view,
+            &Box::new(target.clone()),
             InvokeRequest {
                 cmd: cmd.into(),
                 callback: CallbackFn(0),
@@ -49,7 +49,9 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
                 invoke_key: INVOKE_KEY.into(),
             },
         )
-        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let send = |cmd: &str, args: Value| {
+        invoke(view.as_ref(), cmd, args).map(|body| body.deserialize::<Value>().unwrap())
     };
     let call = |cmd: &str| {
         let args = requests
@@ -57,6 +59,51 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
             .unwrap_or_else(|| panic!("missing fixture: {cmd}"));
         send(cmd, args.clone()).unwrap_or_else(|err| panic!("{cmd}: {err}"))
     };
+
+    // The main workbench may arrange the panel but must never drive its shell.
+    assert_eq!(call("terminal_panel"), Value::Null);
+    let panel = app.get_webview("terminal").unwrap();
+    let terminal = |cmd: &str| invoke(&panel, cmd, requests[cmd].clone());
+    for cmd in [
+        "terminal_directory",
+        "terminal_start",
+        "terminal_write",
+        "terminal_read",
+        "terminal_resize",
+        "terminal_close",
+    ] {
+        assert_eq!(
+            send(cmd, requests[cmd].clone()).unwrap_err(),
+            "此页面无权访问终端。"
+        );
+    }
+    assert_eq!(
+        terminal("terminal_panel").unwrap_err(),
+        "此页面无权访问终端。"
+    );
+    assert!(
+        terminal("terminal_directory")
+            .unwrap()
+            .deserialize::<String>()
+            .unwrap()
+            .len()
+            > 0
+    );
+    assert_eq!(
+        terminal("terminal_start").unwrap_err(),
+        "工作目录不存在，请填写有效的绝对路径。"
+    );
+    let mut invalid = requests["terminal_start"].clone();
+    invalid["tool"] = json!("custom");
+    assert!(invoke(&panel, "terminal_start", invalid).is_err());
+    for cmd in ["terminal_write", "terminal_read", "terminal_resize"] {
+        assert_eq!(terminal(cmd).unwrap_err(), "终端已关闭，请新建会话。");
+    }
+    terminal("terminal_close").unwrap();
+    assert_eq!(
+        send("terminal_panel", json!({"bounds":null,"focus":false})).unwrap(),
+        Value::Null
+    );
 
     let default_path = call("get_default_vault_path");
     assert!(default_path.is_null() || default_path.is_string());
@@ -127,12 +174,8 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
         fs::read_to_string(vault.join("knowledge/final.md")).unwrap(),
         saved["content"]
     );
-    let expected_commands: BTreeSet<String> = requests
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
+    let expected_commands: BTreeSet<String> =
+        requests.as_object().unwrap().keys().cloned().collect();
     assert_eq!(
         *exercised.borrow(),
         expected_commands,

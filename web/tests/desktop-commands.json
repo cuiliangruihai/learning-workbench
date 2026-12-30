@@ -1,4 +1,17 @@
 {
+  "terminal_panel": { "bounds": { "x": 700, "y": 0, "width": 600, "height": 800 }, "focus": true },
+  "terminal_directory": {},
+  "terminal_start": {
+    "id": 1,
+    "tool": "shell",
+    "directory": "$TEMP_VAULT",
+    "cols": 80,
+    "rows": 24
+  },
+  "terminal_write": { "id": 1, "data": "echo 你好\r" },
+  "terminal_resize": { "id": 1, "cols": 100, "rows": 30 },
+  "terminal_read": { "id": 1 },
+  "terminal_close": { "id": 1 },
   "get_default_vault_path": {},
   "open_vault": { "vaultPath": "$TEMP_VAULT" },
   "get_vault_stats": {},

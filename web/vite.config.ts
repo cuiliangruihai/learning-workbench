@@ -78,9 +78,10 @@ export default defineConfig(({ mode }) => ({
     target: ["safari17", "es2022"],
     sourcemap: false,
     rolldownOptions: {
-      input: (mode === "markdown" ? ["editor.html"] : ["index.html", "editor.html"]).map((page) =>
-        path.resolve(import.meta.dirname, page),
-      ),
+      input: (mode === "markdown"
+        ? ["editor.html"]
+        : ["index.html", "editor.html", "terminal.html"]
+      ).map((page) => path.resolve(import.meta.dirname, page)),
       output: {
         // Keep the runtimes cacheable across changes to UI and Markdown rules.
         codeSplitting: {

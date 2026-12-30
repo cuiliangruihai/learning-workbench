@@ -2,12 +2,20 @@
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TauriAdapter } from "@/contracts/ipc";
+import { positionTerminal, terminal } from "@/terminal/ipc";
 import commands from "./desktop-commands.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const desktop = new TauriAdapter();
 const calls = {
+  terminal_panel: () => positionTerminal({ x: 700, y: 0, width: 600, height: 800 }, true),
+  terminal_directory: () => terminal.directory(),
+  terminal_start: () => terminal.start(1, "shell", "$TEMP_VAULT", 80, 24),
+  terminal_write: () => terminal.write(1, "echo 你好\r"),
+  terminal_read: () => terminal.read(1),
+  terminal_resize: () => terminal.resize(1, 100, 30),
+  terminal_close: () => terminal.close(1),
   get_default_vault_path: () => desktop.getDefaultVaultPath(),
   open_vault: () => desktop.openVault("$TEMP_VAULT"),
   get_vault_stats: () => desktop.getVaultStats(),

@@ -1,5 +1,6 @@
 mod macos;
 mod state;
+mod terminal;
 
 #[cfg(test)]
 mod ipc_tests;
@@ -222,32 +223,59 @@ fn build_macos_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    builder.invoke_handler(tauri::generate_handler![
-        get_default_vault_path,
-        open_vault,
-        get_vault_stats,
-        list_all_notes,
-        list_folder,
-        read_note,
-        write_note,
-        create_note,
-        rename_path,
-        move_path,
-        trash_path,
-        search_notes,
-        get_all_properties,
-        get_backlinks,
-        resolve_asset,
-        list_review_decks,
-        get_review_queue,
-        parse_note_cards,
-        rate_flashcard,
-        undo_last_rating,
-        update_review_settings,
-        read_review_scratch,
-        write_review_scratch,
-        create_learning_attempt,
-    ])
+    builder
+        .manage(terminal::Terminals::default())
+        .on_page_load(|view, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                match view.label() {
+                    "terminal" => view.state::<terminal::Terminals>().clear(),
+                    "main" => {
+                        if let Some(panel) = view.get_webview("terminal") {
+                            let _ = panel.hide();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<terminal::Terminals>().clear();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            terminal::terminal_panel,
+            terminal::terminal_directory,
+            terminal::terminal_start,
+            terminal::terminal_read,
+            terminal::terminal_write,
+            terminal::terminal_resize,
+            terminal::terminal_close,
+            get_default_vault_path,
+            open_vault,
+            get_vault_stats,
+            list_all_notes,
+            list_folder,
+            read_note,
+            write_note,
+            create_note,
+            rename_path,
+            move_path,
+            trash_path,
+            search_notes,
+            get_all_properties,
+            get_backlinks,
+            resolve_asset,
+            list_review_decks,
+            get_review_queue,
+            parse_note_cards,
+            rate_flashcard,
+            undo_last_rating,
+            update_review_settings,
+            read_review_scratch,
+            write_review_scratch,
+            create_learning_attempt,
+        ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

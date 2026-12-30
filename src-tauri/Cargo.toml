@@ -20,10 +20,14 @@ mw-vault = { path = "../crates/mw-vault" }
 mw-index = { path = "../crates/mw-index" }
 mw-learn = { path = "../crates/mw-learn" }
 serde.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["unstable"] }
+portable-pty = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
+
+[target."cfg(unix)".dependencies]
+nix = { version = "0.28", features = ["signal"] }
 
 [dev-dependencies]
 serde_json.workspace = true

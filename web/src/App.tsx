@@ -35,6 +35,7 @@ import {
   PanelRight,
   Search,
   Sun,
+  SquareTerminal,
   X,
 } from "lucide-react";
 import {
@@ -62,6 +63,9 @@ import type { InitialStrategyRequest } from "@/practice/PracticeView";
 import { QuickOpenModal } from "@/shell/QuickOpenModal";
 import { loadPanel } from "./loadPanel";
 
+const TerminalDock = loadPanel(() =>
+  import("@/terminal/TerminalDock").then((module) => module.TerminalDock),
+);
 const FolderBrowser = loadPanel(() =>
   import("@/shell/folder-browser").then((module) => module.FolderBrowser),
 );
@@ -172,6 +176,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const detached = useRef<Window | null>(null);
   const [moving, setMoving] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState<boolean>();
+  const hideTerminal = useCallback(() => setTerminalOpen(false), []);
+  const desktop = realBackend.kind === "tauri" && isTauriRuntime();
   const practice = usePractice(mainView === "practice" || mainView === "insights");
   const [practiceInitialSubject, setPracticeInitialSubject] = useState<string | null>(null);
   const [practiceInitialStrategy, setPracticeInitialStrategy] =
@@ -866,6 +873,11 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   // Global keyboard shortcuts (Cmd+N New note, Cmd/Ctrl+P Quick Open, Cmd/Ctrl+S Save)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (desktop && e.ctrlKey && e.code === "Backquote" && !e.isComposing) {
+        e.preventDefault();
+        if (!e.repeat) setTerminalOpen((open) => !open);
+        return;
+      }
       if (e.target instanceof Element && e.target.closest(".md-tool")) return;
       if (
         detached.current &&
@@ -926,6 +938,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     consumeDrawerDwellMs,
+    desktop,
     dismissQuickOpen,
     drawerOpen,
     handleCreateNote,
@@ -1210,6 +1223,18 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         </div>
 
         <div className="mw-rail-group mw-rail-bottom">
+          {desktop && (
+            <button
+              type="button"
+              className={terminalOpen ? "mw-rail-btn is-active is-drawer-active" : "mw-rail-btn"}
+              title="终端（Ctrl + `）"
+              aria-label="终端"
+              aria-pressed={!!terminalOpen}
+              onClick={() => setTerminalOpen((open) => !open)}
+            >
+              <SquareTerminal size={17} />
+            </button>
+          )}
           <button
             type="button"
             className="mw-rail-btn"
@@ -1918,6 +1943,10 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           )}
         </div>
       </div>
+
+      {desktop && terminalOpen !== undefined && (
+        <TerminalDock open={terminalOpen} onHide={hideTerminal} />
+      )}
 
       {/* Quick Open Modal */}
       <QuickOpenModal

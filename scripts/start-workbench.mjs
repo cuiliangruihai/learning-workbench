@@ -20,6 +20,7 @@ const STATIC_INPUT_FILES = [
   'web/vite.config.ts',
   'web/index.html',
   'web/editor.html',
+  'web/terminal.html',
   'web/.env',
   'web/.env.local',
   'web/.env.production',

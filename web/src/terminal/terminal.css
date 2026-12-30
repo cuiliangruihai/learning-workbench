@@ -1,0 +1,158 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.terminal-workspace {
+  --muted: #b5b3ad;
+  --line: #3b3a37;
+  --accent: #ffaf87;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color-scheme: dark;
+  color: #eeeeec;
+  background: #191918;
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+}
+.terminal-workspace button,
+.terminal-label,
+.terminal-launcher label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--muted);
+  padding: 0 8px;
+  height: 30px;
+}
+.terminal-workspace button {
+  cursor: pointer;
+  border-radius: 5px;
+}
+.terminal-workspace button:hover {
+  color: #eeeeec;
+  background: #31312e;
+}
+.terminal-workspace button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.terminal-workspace header,
+.terminal-tab,
+.terminal-tabs,
+.terminal-actions,
+.terminal-status,
+.terminal-tools {
+  display: flex;
+  align-items: center;
+}
+.terminal-workspace header {
+  padding: 0 8px;
+  flex: 0 0 40px;
+  border-bottom: 0.5px solid var(--line);
+  background: #21211f;
+}
+.terminal-actions {
+  margin-left: auto;
+}
+.terminal-tabs {
+  overflow-x: auto;
+  height: 100%;
+  scrollbar-width: none;
+}
+.terminal-tabs::-webkit-scrollbar {
+  display: none;
+}
+.terminal-tab {
+  height: 100%;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-bottom: 2px solid transparent;
+}
+.terminal-tab button:last-child {
+  height: 22px;
+  padding: 4px;
+}
+.terminal-tab[data-active="true"] {
+  border-color: var(--accent);
+}
+.terminal-tab[data-active="true"] button:first-child {
+  color: #eeeeec;
+}
+.terminal-launcher {
+  width: min(410px, 86%);
+  margin: auto;
+  padding: 16px 0;
+  overflow: auto;
+}
+.terminal-launcher label {
+  padding: 0;
+}
+.terminal-launcher input {
+  box-sizing: border-box;
+  width: 100%;
+  background: transparent;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 0.5px solid #62605b;
+  color: inherit;
+  font:
+    13px Menlo,
+    monospace;
+  outline: none;
+}
+.terminal-launcher input:focus {
+  border-color: var(--accent);
+}
+.terminal-tools {
+  margin-top: 20px;
+  gap: 14px;
+}
+.terminal-tools button {
+  color: #eeeeec;
+  font-size: 14px;
+  padding: 0 4px;
+}
+.terminal-tools svg,
+.terminal-status button {
+  color: var(--accent);
+}
+.terminal-tools button:disabled {
+  color: #7c7b74;
+  cursor: default;
+}
+.terminal-session:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  padding: 10px 4px 8px 12px;
+}
+.terminal-screen {
+  flex: 1;
+  min-height: 0;
+}
+.terminal-screen .xterm {
+  height: 100%;
+}
+.terminal-screen .xterm .xterm-viewport {
+  background-color: #191918;
+}
+.terminal-status {
+  gap: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  max-height: 35%;
+  overflow-y: auto;
+}

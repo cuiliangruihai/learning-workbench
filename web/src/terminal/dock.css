@@ -1,0 +1,41 @@
+.terminal-dock {
+  flex: 0 0 clamp(480px, 46vw, 860px);
+  background: var(--mw-drawer-bg);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+}
+
+.terminal-dock button {
+  color: var(--mw-accent);
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.mw-app:has(.terminal-dock[data-layout="bottom"]) {
+  --terminal-height: clamp(230px, 42vh, 620px);
+}
+
+.mw-app:has(.terminal-dock[data-layout="bottom"]) > .mw-stage {
+  margin-bottom: var(--terminal-height);
+}
+
+.terminal-dock:is([data-layout="full"], [data-layout="bottom"]) {
+  position: absolute;
+  inset: auto 0 0 50px;
+  height: var(--terminal-height, 100%);
+}
+
+@media (max-width: 1080px) {
+  .terminal-dock[data-layout="right"] {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(620px, 78vw);
+  }
+}
+
+/* Native child views sit above the DOM, including modal backdrops. */
+.mw-app:has([aria-modal="true"]) .terminal-dock {
+  display: none;
+}

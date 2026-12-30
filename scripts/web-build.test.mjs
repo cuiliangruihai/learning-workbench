@@ -26,8 +26,18 @@ for (const mode of ['production', 'markdown']) {
       .sort();
     assert.deepEqual(
       entries,
-      mode === 'markdown' ? ['editor.html'] : ['editor.html', 'index.html'],
+      mode === 'markdown'
+        ? ['editor.html']
+        : ['editor.html', 'index.html', 'terminal.html'],
     );
+    // The terminal renderer must stay out of the workbench and editor entry points.
+    for (const page of entries) {
+      const html = output.find((file) => file.fileName === page).source;
+      assert.equal(
+        /assets\/terminal-[\w-]+\.js/.test(html),
+        page === 'terminal.html',
+      );
+    }
     if (mode === 'markdown') {
       assert.ok(
         !output.some((file) =>
