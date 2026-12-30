@@ -128,12 +128,6 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
     category: 'canvas',
   },
   {
-    id: 'toggle-tablet-lock',
-    label: '开关数位板锁区',
-    shortLabel: '锁区',
-    category: 'canvas',
-  },
-  {
     id: 'screen-annotate',
     label: '屏幕批注',
     shortLabel: '屏幕批注',
@@ -177,6 +171,7 @@ export const DEFAULT_SLOTS_BY_COUNT: Readonly<
 
 // Carbon modifier constants: cmdKey=256, shiftKey=512, optionKey=2048, controlKey=4096
 export const HOTKEY_PRESETS: readonly HotkeySpec[] = [
+  { keyCode: 2, modifiers: 2048, label: '⌥ D' },
   { keyCode: 2, modifiers: 2048 | 4096, label: '⌃⌥ D' },
   { keyCode: 49, modifiers: 2048, label: '⌥ Space' },
   { keyCode: 2, modifiers: 256 | 512, label: '⌘⇧ D' },
@@ -286,10 +281,7 @@ export function normalizeQuickInkConfig(raw: unknown): QuickInkConfig {
     radialSlotCount: slotCount,
     radialSlots: resizeRadialSlots(rawSlots, slotCount),
     hotkey,
-    tabletAutoLock:
-      typeof input.tabletAutoLock === 'boolean'
-        ? input.tabletAutoLock
-        : DEFAULT_CONFIG.tabletAutoLock,
+    tabletAutoLock: true,
     tabletRotation,
     tabletAspectLock:
       typeof input.tabletAspectLock === 'boolean'

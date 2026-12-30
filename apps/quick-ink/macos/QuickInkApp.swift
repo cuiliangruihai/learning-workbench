@@ -59,10 +59,9 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private var isCapturingScreen = false
   private var savedPanelFrame: NSRect?
 
-  private var currentHotkeyLabel = "⌃⌥ D"
+  private var currentHotkeyLabel = "⌥ D"
   private var currentHotkeyCode: UInt32 = 2
-  private var currentHotkeyMods: UInt32 = UInt32(optionKey | controlKey)
-  private var tabletAutoLock = true
+  private var currentHotkeyMods: UInt32 = UInt32(optionKey)
   private var tabletRotation = 0
   private var tabletAspectLock = true
   private var hasPositionedPanel = false
@@ -249,9 +248,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     webLoaded = true
     if panel.isVisible {
       emitToWeb(event: "panelShown", payload: [:])
-      if tabletAutoLock {
-        lockTabletForCurrentPanel()
-      }
+      lockTabletForCurrentPanel()
     }
   }
 
@@ -280,9 +277,6 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       if let label = hk["label"] as? String, !label.isEmpty {
         currentHotkeyLabel = label
       }
-    }
-    if let auto = json["tabletAutoLock"] as? Bool {
-      tabletAutoLock = auto
     }
     if let rot = (json["tabletRotation"] as? NSNumber)?.intValue {
       tabletRotation = rot
@@ -354,9 +348,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     panel.orderFrontRegardless()
 
     // Immediately lock the tablet to this panel's screen rect without waiting for JS round-trip
-    if tabletAutoLock {
-      lockTabletForCurrentPanel()
-    }
+    lockTabletForCurrentPanel()
     emitToWeb(event: "panelShown", payload: [:])
   }
 
@@ -407,9 +399,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
     panel.orderFrontRegardless()
-    if tabletAutoLock {
-      lockTabletForCurrentPanel(insets: (0, 0, Double(screen.frame.width), Double(screen.frame.height)))
-    }
+    lockTabletForCurrentPanel(insets: (0, 0, Double(screen.frame.width), Double(screen.frame.height)))
   }
 
   private func exitScreenAnnotationMode() {
@@ -434,7 +424,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       savedPanelFrame = nil
     }
     webView.frame = panel.contentView?.bounds ?? NSRect(origin: .zero, size: panel.frame.size)
-    if panel.isVisible && tabletAutoLock {
+    if panel.isVisible {
       lockTabletForCurrentPanel()
     }
   }
@@ -490,9 +480,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
               self.lastShownAt = Date()
               NSApp.activate(ignoringOtherApps: true)
               self.panel.makeKeyAndOrderFront(nil)
-              if self.tabletAutoLock {
-                self.lockTabletForCurrentPanel()
-              }
+              self.lockTabletForCurrentPanel()
             }
             self.resolveToWeb(reqId: reqId, ok: false, payload: error.message)
           }
@@ -650,7 +638,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   }
 
   private func schedulePanelBoundsRelock() {
-    guard panel.isVisible, tabletAutoLock else { return }
+    guard panel.isVisible else { return }
     pendingMoveSync?.cancel()
     let work = DispatchWorkItem { [weak self] in
       self?.lockTabletForCurrentPanel()

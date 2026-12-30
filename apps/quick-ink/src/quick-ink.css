@@ -257,38 +257,6 @@ body,
   margin-right: 4px;
 }
 
-.qi-lock-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--qi-border);
-  background: transparent;
-  color: var(--qi-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    color 150ms var(--qi-ease-out),
-    border-color 150ms var(--qi-ease-out),
-    background-color 150ms var(--qi-ease-out),
-    transform 320ms var(--qi-spring-snappy);
-}
-
-.qi-lock-pill:active {
-  transform: scale(0.93);
-  transition-duration: 90ms;
-}
-
-.qi-lock-pill.is-locked {
-  color: #1d8a5b;
-  border-color: color-mix(in srgb, #1d8a5b 35%, transparent);
-  background: color-mix(in srgb, #1d8a5b 10%, transparent);
-}
-
 .qi-pen-btn {
   width: 24px;
   height: 24px;

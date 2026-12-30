@@ -9,7 +9,6 @@ import {
   Grid,
   Highlighter,
   Image,
-  Lock,
   Monitor,
   Redo2,
   ScanText,
@@ -46,8 +45,6 @@ export function renderQuickInkActionIcon(id: QuickInkActionId, size = 15) {
       return <Trash2 size={size} aria-hidden="true" />;
     case 'toggle-paper':
       return <Grid size={size} aria-hidden="true" />;
-    case 'toggle-tablet-lock':
-      return <Lock size={size} aria-hidden="true" />;
     case 'screen-annotate':
       return <Monitor size={size} aria-hidden="true" />;
     case 'toggle-screen-underlay':

@@ -13,12 +13,10 @@ import {
   Eye,
   EyeOff,
   Grid,
-  Lock,
   Monitor,
   Pin,
   Settings,
   Trash2,
-  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -45,7 +43,6 @@ import { RadialConfigModal } from './RadialConfigModal';
 import { exportScreenCompositeToPng } from './screenExport';
 import type {
   HotkeySpec,
-  NativeTabletStatus,
   QuickInkActionId,
   QuickInkConfig,
   ScreenCaptureResult,
@@ -205,13 +202,6 @@ export function App() {
   screenVisibleRef.current = screenVisible;
   const screenOpacityRef = useRef(screenOpacity);
   screenOpacityRef.current = screenOpacity;
-  const [tabletStatus, setTabletStatus] = useState<NativeTabletStatus>({
-    available: false,
-    locked: false,
-    backend: null,
-    deviceName: null,
-    error: null,
-  });
 
   const showToast = useCallback((message: string, durationMs = 1800) => {
     setToast(message);
@@ -246,9 +236,6 @@ export function App() {
       setConfig(loaded);
       engineRef.current?.setPaper(loaded.paper);
       engineRef.current?.setStabilizer(loaded.stabilizer);
-    });
-    void nativeBridge.getTabletStatus().then((status) => {
-      if (alive) setTabletStatus(status);
     });
     return () => {
       alive = false;
@@ -289,8 +276,7 @@ export function App() {
     async (wantLock: boolean) => {
       if (!nativeBridge.isNative) return;
       if (!wantLock) {
-        const status = await nativeBridge.unlockTablet().catch(() => null);
-        if (status) setTabletStatus(status);
+        await nativeBridge.unlockTablet().catch(() => null);
         return;
       }
       const el = stageRef.current;
@@ -309,29 +295,23 @@ export function App() {
           lockAspectRatio: configRef.current.tabletAspectLock,
         })
         .catch((err: unknown) => ({
-          available: true,
-          locked: false,
-          backend: null as NativeTabletStatus['backend'],
-          deviceName: null,
           error: err instanceof Error ? err.message : '数位板锁区失败',
         }));
-      setTabletStatus(status);
       if (status.error) showToast(status.error, 2600);
     },
     [showToast],
   );
 
-  // Sync tablet lock when user toggles settings or auto-lock preference
+  // Always lock tablet while canvas is active outside settings modal
   useEffect(() => {
     if (!nativeBridge.isNative) return;
-    if (settingsOpen || !config.tabletAutoLock) {
+    if (settingsOpen) {
       void syncTabletLock(false);
       return;
     }
     const timer = window.setTimeout(() => void syncTabletLock(true), 80);
     return () => window.clearTimeout(timer);
   }, [
-    config.tabletAutoLock,
     config.tabletRotation,
     config.tabletAspectLock,
     settingsOpen,
@@ -341,7 +321,7 @@ export function App() {
   // Listen to native panel lifecycle events
   useEffect(() => {
     const offShown = nativeBridge.on('panelShown', () => {
-      if (configRef.current.tabletAutoLock && !settingsOpen) {
+      if (!settingsOpen) {
         window.setTimeout(() => void syncTabletLock(true), 60);
       }
     });
@@ -352,13 +332,8 @@ export function App() {
       setRadialMenu(null);
       setSettingsOpen(true);
     });
-    const offStatus = nativeBridge.on('tabletStatus', (payload) => {
-      if (payload && typeof payload === 'object') {
-        setTabletStatus(payload as NativeTabletStatus);
-      }
-    });
     const onResize = () => {
-      if (configRef.current.tabletAutoLock && !settingsOpen) {
+      if (!settingsOpen) {
         void syncTabletLock(true);
       }
     };
@@ -367,7 +342,6 @@ export function App() {
       offShown();
       offHidden();
       offOpenSettings();
-      offStatus();
       window.removeEventListener('resize', onResize);
     };
   }, [settingsOpen, syncTabletLock]);
@@ -655,12 +629,6 @@ export function App() {
         case 'toggle-paper':
           cyclePaper();
           break;
-        case 'toggle-tablet-lock': {
-          const next = !configRef.current.tabletAutoLock;
-          persistConfig({ ...configRef.current, tabletAutoLock: next });
-          void syncTabletLock(next);
-          break;
-        }
         case 'screen-annotate':
           void startScreenAnnotation();
           break;
@@ -676,11 +644,9 @@ export function App() {
       clearCanvas,
       copyCanvasPng,
       cyclePaper,
-      persistConfig,
       runOcrCopy,
       saveCanvasPng,
       startScreenAnnotation,
-      syncTabletLock,
       toggleScreenUnderlay,
     ],
   );
@@ -968,7 +934,6 @@ export function App() {
           engineState.tool === 'pen' &&
           engineState.color === 'accent') ||
         (id === 'pen-highlight' && engineState.tool === 'highlighter') ||
-        (id === 'toggle-tablet-lock' && tabletStatus.locked) ||
         (id === 'screen-annotate' && Boolean(screenCapture)) ||
         (id === 'toggle-screen-underlay' &&
           Boolean(screenCapture && !isUnderlayVisible));
@@ -993,7 +958,6 @@ export function App() {
     screenCapture,
     screenOpacity,
     screenVisible,
-    tabletStatus.locked,
   ]);
 
   const isEraserActive =
@@ -1030,19 +994,6 @@ export function App() {
       >
         <div className="qi-topbar-left">
           <span className="qi-brand">QuickInk</span>
-          <button
-            type="button"
-            className={`qi-lock-pill ${tabletStatus.locked ? 'is-locked' : ''}`}
-            title={
-              tabletStatus.deviceName
-                ? `${tabletStatus.deviceName}（点击切换锁区）`
-                : '数位板锁区开关'
-            }
-            onClick={() => executeAction('toggle-tablet-lock')}
-          >
-            {tabletStatus.locked ? <Lock size={11} /> : <Unlock size={11} />}
-            <span>{tabletStatus.locked ? '已锁区' : config.hotkey.label}</span>
-          </button>
         </div>
 
         <div className="qi-topbar-right">

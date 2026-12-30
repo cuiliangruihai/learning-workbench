@@ -198,11 +198,13 @@ describe('QuickInk config & customizable radial ring', () => {
       radialSlots: 'not-an-array' as never,
       tabletRotation: 180 as never,
       hotkey: { keyCode: 1, modifiers: 2, label: '   ' },
-      tabletAutoLock: 'yes' as never,
+      tabletAutoLock: false,
       tabletAspectLock: 1 as never,
       launchAtLogin: null as never,
     });
     expect(sanitized).toEqual(DEFAULT_CONFIG);
+    expect(DEFAULT_CONFIG.hotkey.label).toBe('⌥ D');
+    expect(DEFAULT_CONFIG.tabletAutoLock).toBe(true);
   });
 
   it('lets the user customize radial slots and triggers clipboard copy via radial menu', async () => {
@@ -322,17 +324,9 @@ describe('QuickInk config & customizable radial ring', () => {
     fireEvent.click(screen.getByRole('button', { name: '橡皮' }));
     fireEvent.click(screen.getByRole('button', { name: '墨黑' }));
 
-    // Native tabletStatus & openSettings events update UI cleanly
-    act(() => {
-      window.__quickInkEmit?.('tabletStatus', {
-        available: true,
-        locked: true,
-        backend: 'mac-hid',
-        deviceName: 'Huion L310',
-        error: null,
-      });
-    });
-    expect(await screen.findByText('已锁区')).toBeTruthy();
+    // Lock pill button is removed since tablet auto-lock is always on
+    expect(screen.queryByText('已锁区')).toBeNull();
+    expect(screen.queryByText(DEFAULT_CONFIG.hotkey.label)).toBeNull();
 
     // Cycle paper template via top-bar button
     fireEvent.click(screen.getByRole('button', { name: '纸面：点阵' }));

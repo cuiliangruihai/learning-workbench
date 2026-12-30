@@ -415,24 +415,6 @@ export function RadialConfigModal({
             </div>
 
             <div className="qi-setting-row">
-              <span className="qi-setting-label">唤出自动锁区</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={config.tabletAutoLock}
-                className={`qi-switch ${config.tabletAutoLock ? 'is-on' : ''}`}
-                onClick={() =>
-                  onChange({
-                    ...config,
-                    tabletAutoLock: !config.tabletAutoLock,
-                  })
-                }
-              >
-                <span className="qi-switch-knob" />
-              </button>
-            </div>
-
-            <div className="qi-setting-row">
               <span className="qi-setting-label">数位板方向</span>
               <div className="qi-seg">
                 {(
