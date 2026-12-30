@@ -157,13 +157,12 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     let file = menu("文件")
     for (title, key, action) in [
       ("新建", "n", "new"), ("打开…", "o", "open"), ("保存", "s", "save"),
-      ("另存为…", "S", "saveAs"), ("切换工作台", "d", "dock"),
+      ("另存为…", "S", "saveAs"),
     ] {
       let item = file.addItem(
         withTitle: title, action: #selector(menuAction(_:)), keyEquivalent: key)
       item.target = self
       item.representedObject = action
-      if key == "d" { item.keyEquivalentModifierMask = [.command, .shift] }
     }
     file.addItem(
       withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

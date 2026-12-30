@@ -18,7 +18,9 @@ it("原文件在外部被修改时只允许另存，切换文件后不复用旧�
   const pick = vi.fn(async () => copy.handle);
   vi.stubGlobal("showSaveFilePicker", pick);
   const files = new EditorFiles();
+  expect(files.canAutoSave).toBe(false);
   expect(await files.open()).toEqual({ name: "阅读.md", content: "文件正文" });
+  expect(files.canAutoSave).toBe(true);
   await files.save("阅读.md", "第一次", false);
   expect(original.writer.write).toHaveBeenCalledWith("第一次");
   original.data.lastModified++;
@@ -28,6 +30,7 @@ it("原文件在外部被修改时只允许另存，切换文件后不复用旧�
   expect(copy.writer.write).toHaveBeenCalledWith("第二次");
   expect(copy.writer.close).toHaveBeenCalledOnce();
   await files.clear();
+  expect(files.canAutoSave).toBe(false);
   await files.save("未命名.md", "第三次", false);
   expect(pick).toHaveBeenCalledTimes(2);
 });
@@ -43,6 +46,7 @@ it("不支持文件句柄时可读取选中文件和下载副本", async () => {
     this.dispatchEvent(new Event("change"));
   });
   expect(await files.open()).toEqual({ name: "文稿.md", content: "文件正文" });
+  expect(files.canAutoSave).toBe(false);
   vi.useFakeTimers();
   const revokeObjectURL = vi.fn();
   vi.stubGlobal("URL", { createObjectURL: () => "blob:doc", revokeObjectURL });
@@ -51,4 +55,20 @@ it("不支持文件句柄时可读取选中文件和下载副本", async () => {
   expect(click).toHaveBeenCalledOnce();
   vi.advanceTimersByTime(1001);
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:doc");
+});
+
+it("原生宿主在打开或保存文件后启用自动保存，新建时关闭", async () => {
+  const postMessage = vi.fn(async ({ action }: { action: string }) => {
+    if (action === "openFile") return { name: "笔记.md", content: "内容" };
+    if (action === "saveAs") return "另存.md";
+    return null;
+  });
+  const files = new EditorFiles({ postMessage });
+  expect(files.canAutoSave).toBe(false);
+  await files.open("openFile");
+  expect(files.canAutoSave).toBe(true);
+  await files.clear();
+  expect(files.canAutoSave).toBe(false);
+  await files.save("未命名.md", "新内容", true);
+  expect(files.canAutoSave).toBe(true);
 });

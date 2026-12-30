@@ -29,58 +29,49 @@ func fail(_ message: String) -> Never {
   guard delegate.application(app, openFile: sample.path) else { fail("Finder open rejected") }
   try await wait("bridge") { delegate.ready }
   let editor = delegate.editor!
-  let original = editor.window
   func js(_ script: String) async throws -> Bool {
     try await editor.evaluateJavaScript(script) as? Bool == true
   }
   try await wait("CodeMirror") {
     try await js("document.querySelector('.cm-content')?.textContent.includes('测试')")
   }
-  _ = try await editor.evaluateJavaScript("document.querySelector('[title=纯源码模式]').click()")
-  try await wait("source") { try await js("document.querySelector('textarea')?.value === '# 测试'") }
-  _ = try await editor.evaluateJavaScript(
-    """
-    const input = document.querySelector('textarea');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'# 草稿');
-    input.dispatchEvent(new Event('input',{bubbles:true}));
-    input.setSelectionRange(2,3);
-    document.querySelector('.md-dock').click();
-    """)
-  try await wait("offline") {
-    try await js("document.querySelector('[role=alert]')?.textContent.includes('启动学习工作台')")
-  }
-  guard editor.window === original, delegate.dirty, delegate.workspace == nil else {
-    fail("Lost original editor after a failed docking attempt")
-  }
-  _ = try await editor.evaluateJavaScript("document.querySelector('.md-dock').click()")
-  try await wait("dock") { delegate.dirty && editor.window != nil && editor.window !== original }
-  guard let workspace = delegate.workspace,
-    try await workspace.evaluateJavaScript("!!document.querySelector(\"[data-testid=home-view]\")")
-      as? Bool == true,
-    try await workspace.evaluateJavaScript("!window.webkit?.messageHandlers?.markdown") as? Bool
-      == true
-  else { fail("Workspace must not see the native editor bridge") }
-  try await wait("undock ready") {
-    try await js("document.querySelector('.md-dock').innerText.includes('拔到')")
-  }
-  _ = try await editor.evaluateJavaScript("document.querySelector('.md-dock').click()")
-  try await wait("undock") { editor.window === original && delegate.editor === editor }
-  try await wait("undocked controls") {
-    try await js("document.querySelector('.md-dock:not(:disabled)')?.innerText.includes('插入')")
-  }
   guard
     try await js(
-      "input === document.querySelector('textarea') && input.value === '# 草稿' && input.selectionStart === 2 && input.selectionEnd === 3"
+      "!document.querySelector('[title=实时预览]') && !document.querySelector('[title=阅读模式]') && !document.querySelector('[title=纯源码模式]') && !document.querySelector('.md-dock') && !document.querySelector('[aria-label=保存]')"
     )
-  else { fail("Lost editor selection or draft") }
-  _ = try await editor.evaluateJavaScript("document.querySelector('[aria-label=保存]').click()")
-  try await wait("save") { !delegate.dirty }
-  guard try String(contentsOf: sample, encoding: .utf8) == "# 草稿" else { fail("Save mismatch") }
-  try await wait("save complete") {
-    try await js("!!document.querySelector('[aria-label=保存]:not(:disabled)')")
+  else { fail("Removed toolbar controls are still visible") }
+  _ = try await editor.evaluateJavaScript(
+    """
+    (() => {
+      const content = document.querySelector('.cm-content');
+      content.focus();
+      const range = document.createRange();
+      range.selectNodeContents(content);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('insertText', false, '# 草稿');
+    })()
+    """)
+  try await wait("autosave dirty") { delegate.dirty }
+  try await wait("autosave clean") { !delegate.dirty }
+  guard try String(contentsOf: sample, encoding: .utf8) == "# 草稿" else {
+    fail("Auto-save mismatch: \(try String(contentsOf: sample, encoding: .utf8))")
   }
   try "external".write(to: sample, atomically: true, encoding: .utf8)
-  _ = try await editor.evaluateJavaScript("document.querySelector('[aria-label=保存]').click()")
+  _ = try await editor.evaluateJavaScript(
+    """
+    (() => {
+      const content = document.querySelector('.cm-content');
+      content.focus();
+      const range = document.createRange();
+      range.selectNodeContents(content);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('insertText', false, '# 冲突');
+    })()
+    """)
   try await wait("external modification") {
     try await js("document.querySelector('[role=alert]')?.textContent.includes('外部修改')")
   }
@@ -88,7 +79,7 @@ func fail(_ message: String) -> Never {
     fail("Overwrote external edit")
   }
   print(
-    "Markdown WKWebView passed: Finder, CodeMirror, draft, selection, offline retry, workbench docking, bridge isolation, save, external conflict"
+    "Markdown WKWebView passed: Finder, live-only toolbar, auto-save, external conflict"
   )
 }
 

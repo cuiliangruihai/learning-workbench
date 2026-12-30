@@ -3,7 +3,7 @@ import { URL } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from './fixtures.mjs';
 
-test('独立 Markdown 在插入前不启动工作台，拔出仍保留原稿', async ({
+test('独立 Markdown 默认实时预览，不显示模式切换、插入工作台和保存按钮', async ({
   page,
   connectEnglish,
 }) => {
@@ -16,17 +16,14 @@ test('独立 Markdown 在插入前不启动工作台，拔出仍保留原稿', a
   await expect(page.locator('.cm-content')).toBeEditable();
   expect(api).toEqual([]);
   const editor = page.locator('.md-tool');
-  await editor.getByRole('button', { name: '源码' }).click();
-  const source = editor.getByTestId('source-editor');
-  await source.fill('# 一篇笔记\n\n**正文**');
-  await editor.getByRole('button', { name: '阅读' }).click();
-  await expect(editor.locator('strong', { hasText: '正文' })).toBeVisible();
-  await editor.getByRole('button', { name: '插入工作台' }).click();
-  await expect(page.getByTestId('home-view')).toBeVisible();
-  await editor.getByRole('button', { name: '拔到独立窗口' }).click();
-  await expect(page.getByTestId('home-view')).toBeHidden();
-  await editor.getByRole('button', { name: '源码' }).click();
-  await expect(source).toHaveValue('# 一篇笔记\n\n**正文**');
+  for (const name of ['预览', '阅读', '源码', '插入工作台', '保存']) {
+    await expect(editor.getByRole('button', { name })).toHaveCount(0);
+  }
+  await expect(editor.getByRole('button', { name: '新建' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: '打开' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: '另存为' })).toBeVisible();
+  await page.locator('.cm-content').click();
+  await page.keyboard.insertText('# 一篇笔记');
   await expect(editor.getByLabel('未保存')).toBeVisible();
 });
 

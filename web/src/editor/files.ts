@@ -41,10 +41,19 @@ async function pickFile() {
 export class EditorFiles {
   private handle?: FileSystemFileHandle;
   private lastModified?: number;
+  private hasNativeFile = false;
   constructor(readonly native = nativeEditor()) {}
 
+  get canAutoSave(): boolean {
+    return this.native ? this.hasNativeFile : Boolean(this.handle);
+  }
+
   async open(action: "open" | "openFile" = "open"): Promise<OpenedFile | null> {
-    if (this.native) return (await this.native.postMessage({ action })) as OpenedFile | null;
+    if (this.native) {
+      const opened = (await this.native.postMessage({ action })) as OpenedFile | null;
+      if (opened) this.hasNativeFile = true;
+      return opened;
+    }
     const handle = picker.showOpenFilePicker
       ? (await picker.showOpenFilePicker({ types }))[0]
       : undefined;
@@ -60,12 +69,18 @@ export class EditorFiles {
     await this.native?.postMessage({ action: "new" });
     this.handle = undefined;
     this.lastModified = undefined;
+    this.hasNativeFile = false;
   }
 
   async save(name: string, content: string, saveAs: boolean): Promise<string | null> {
-    if (this.native)
-      return (await this.native.postMessage({ action: saveAs ? "saveAs" : "save", content })) as
-        string | null;
+    if (this.native) {
+      const saved = (await this.native.postMessage({
+        action: saveAs ? "saveAs" : "save",
+        content,
+      })) as string | null;
+      if (saved) this.hasNativeFile = true;
+      return saved;
+    }
     let handle = saveAs ? undefined : this.handle;
     if (!handle && !picker.showSaveFilePicker) {
       const link = document.createElement("a");

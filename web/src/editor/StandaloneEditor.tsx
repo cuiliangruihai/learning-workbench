@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState, type ComponentType } from "react";
-import { ExternalLink, FilePlus, FolderOpen, PanelRightOpen, Save, SaveAll } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ExternalLink, FilePlus, FolderOpen, Save, SaveAll } from "lucide-react";
 import { buildNoteRecord } from "@/contracts/noteRecord";
 import type { NoteDocument } from "@/contracts/types";
 import EditorSurface from "./EditorSurface";
-import { EditorModeSwitch, type EditorMode } from "./EditorModeSwitch";
 import { EditorFiles, type OpenedFile } from "./files";
 import type { WindowSession } from "./windowSession";
 import "./standalone.css";
@@ -14,28 +13,39 @@ function note({ name, content }: OpenedFile): NoteDocument {
 }
 
 const blank = { name: "未命名.md", content: "" };
+const AUTOSAVE_DELAY_MS = 500;
+const lockLiveMode = () => {};
 type Action = "openFile" | "new" | "open" | "save" | "saveAs" | "dock";
 type Props = { session?: WindowSession | null; files?: EditorFiles };
 
 export function StandaloneEditor({ session, files: injected }: Props) {
   const [files] = useState(() => injected ?? new EditorFiles());
   const [doc, setDoc] = useState(() => session?.doc ?? note(blank));
-  const [mode, setMode] = useState<EditorMode>(session?.mode ?? "live");
   const [dirty, setDirty] = useState(session?.dirty ?? false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Action | null>(null);
   const [revision, setRevision] = useState(0);
-  const [docked, setDocked] = useState(false);
-  const [Workspace, setWorkspace] = useState<ComponentType | null>(null);
   const cursor = useRef(session?.cursor ?? { path: "", anchor: 0, head: 0 });
   const draft = useRef(session?.text ?? doc.content);
+  const docPathRef = useRef(doc.path);
+  docPathRef.current = doc.path;
   const dirtyRef = useRef(dirty);
   const pending = useRef(false);
   const returning = useRef(false);
+  const autoSaveTimer = useRef<number | null>(null);
+  const autoSavePaused = useRef(false);
+  const autoSaveQueued = useRef(false);
   const parentAlive = () => Boolean(session?.connected && window.opener && !window.opener.closed);
   const [linked, setLinked] = useState(parentAlive);
   const native = files.native;
+  const mode = session ? session.mode : "live";
 
+  function clearAutoSave() {
+    if (autoSaveTimer.current !== null) {
+      window.clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = null;
+    }
+  }
   function markDirty(value: boolean) {
     if (dirtyRef.current === value) return;
     dirtyRef.current = value;
@@ -43,18 +53,75 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     if (session) session.dirty = value;
     void native?.postMessage({ action: "dirty", dirty: value });
   }
+  function canAutoSaveNow() {
+    return !parentAlive() && files.canAutoSave;
+  }
+  async function persist(asCopy: boolean, silent: boolean) {
+    const content = draft.current;
+    let updated: NoteDocument;
+    if (parentAlive()) {
+      updated = await session!.save(content);
+      session!.doc = updated;
+    } else {
+      const name = await files.save(docPathRef.current.split("/").pop()!, content, asCopy);
+      if (!name) return;
+      updated = note({ name, content });
+    }
+    cursor.current.path = updated.path;
+    if (!silent || updated.path !== docPathRef.current) {
+      docPathRef.current = updated.path;
+      setDoc(updated);
+    }
+    setError("");
+    autoSavePaused.current = false;
+    markDirty(content !== draft.current);
+    if (silent && draft.current !== content) {
+      scheduleAutoSave();
+    }
+  }
+  async function flushAutoSave() {
+    clearAutoSave();
+    if (!dirtyRef.current || autoSavePaused.current || !canAutoSaveNow()) return;
+    if (pending.current) {
+      autoSaveQueued.current = true;
+      return;
+    }
+    pending.current = true;
+    try {
+      await persist(false, true);
+    } catch (e) {
+      autoSavePaused.current = true;
+      if ((e as Error)?.name !== "AbortError") setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      pending.current = false;
+      if (autoSaveQueued.current) {
+        autoSaveQueued.current = false;
+        if (!autoSavePaused.current) void flushAutoSave();
+      }
+    }
+  }
+  function scheduleAutoSave() {
+    if (!canAutoSaveNow() || autoSavePaused.current) return;
+    clearAutoSave();
+    autoSaveTimer.current = window.setTimeout(() => {
+      autoSaveTimer.current = null;
+      void flushAutoSave();
+    }, AUTOSAVE_DELAY_MS);
+  }
   function changed(content: string) {
     draft.current = content;
     if (session) session.text = content;
+    autoSavePaused.current = false;
     markDirty(true);
-  }
-  function changeMode(next: EditorMode) {
-    if (session) session.mode = next;
-    setMode(next);
+    scheduleAutoSave();
   }
   function replace(file: OpenedFile) {
+    clearAutoSave();
+    autoSavePaused.current = false;
+    autoSaveQueued.current = false;
     cursor.current = { path: "", anchor: 0, head: 0 };
     draft.current = file.content;
+    docPathRef.current = file.name;
     setDoc(note(file));
     setRevision((n) => n + 1);
     markDirty(false);
@@ -67,21 +134,15 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   }
   async function run(action: Action) {
     if (pending.current) return;
+    clearAutoSave();
+    autoSaveQueued.current = false;
     pending.current = true;
     setBusy(action);
     setError("");
     try {
       if (action === "dock") {
-        if (parentAlive()) {
-          release();
-          return;
-        }
-        if (native) await native.postMessage({ action: docked ? "undock" : "dock" });
-        else if (!Workspace && import.meta.env.MODE !== "markdown") {
-          const { App } = await import("../App");
-          setWorkspace(() => App);
-        }
-        setDocked(!docked);
+        if (parentAlive()) release();
+        return;
       } else if (action === "open" || action === "openFile" || action === "new") {
         if (parentAlive()) return;
         if (dirtyRef.current && !window.confirm("放弃当前未保存的修改？")) return;
@@ -93,37 +154,30 @@ export function StandaloneEditor({ session, files: injected }: Props) {
           if (file) replace(file);
         }
       } else {
-        const content = draft.current;
-        let updated: NoteDocument;
-        if (parentAlive()) {
-          updated = await session!.save(content);
-          session!.doc = updated;
-        } else {
-          const name = await files.save(doc.path.split("/").pop()!, content, action === "saveAs");
-          if (!name) return;
-          updated = note({ name, content });
-        }
-        cursor.current.path = updated.path;
-        setDoc(updated);
-        markDirty(content !== draft.current);
+        await persist(action === "saveAs", false);
       }
     } catch (e) {
       if ((e as Error)?.name !== "AbortError") setError(e instanceof Error ? e.message : String(e));
     } finally {
       pending.current = false;
       setBusy(null);
+      if (autoSaveQueued.current) {
+        autoSaveQueued.current = false;
+        if (!autoSavePaused.current) void flushAutoSave();
+      }
     }
   }
 
   const commands = useRef(run);
   commands.current = run;
+  const autoFlushRef = useRef(flushAutoSave);
+  autoFlushRef.current = flushAutoSave;
   useEffect(() => {
     document.title = (dirty ? "• " : "") + doc.path + " · Markdown";
   }, [doc.path, dirty]);
   useEffect(() => {
     function command(e: KeyboardEvent) {
       if (!e.metaKey && !e.ctrlKey) return;
-      if ((e.target as Element)?.closest?.(".md-workspace")) return;
       const key = e.key.toLowerCase();
       const action =
         key === "n"
@@ -146,6 +200,12 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         e.returnValue = true;
       }
     }
+    function flushOnLeave() {
+      void autoFlushRef.current();
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === "hidden") void autoFlushRef.current();
+    }
     function returnNote() {
       if (parentAlive()) session!.release();
     }
@@ -154,45 +214,39 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     }
     function nativeAction(event: Event) {
       const action = (event as CustomEvent).detail;
-      if (action === "undocked") setDocked(false);
-      else if (action === "openFile" && native) void commands.current("openFile");
-      else if (["save", "saveAs", "open", "new", "dock"].includes(action))
-        void commands.current(action);
+      if (action === "openFile" && native) void commands.current("openFile");
+      else if (["save", "saveAs", "open", "new"].includes(action)) void commands.current(action);
     }
     window.addEventListener("keydown", command, true);
     window.addEventListener("beforeunload", beforeUnload);
     window.addEventListener("pagehide", returnNote);
+    window.addEventListener("blur", flushOnLeave);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", checkOwner);
     const timer = session ? window.setInterval(checkOwner, 750) : undefined;
     window.addEventListener("markdown-command", nativeAction);
     void native?.postMessage({ action: "ready" });
     return () => {
+      clearAutoSave();
       window.removeEventListener("keydown", command, true);
       window.removeEventListener("beforeunload", beforeUnload);
       window.removeEventListener("pagehide", returnNote);
+      window.removeEventListener("blur", flushOnLeave);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", checkOwner);
       window.clearInterval(timer);
       window.removeEventListener("markdown-command", nativeAction);
     };
   }, [native, session]);
-  const actions = [
-    ...(!linked
-      ? ([
-          ["new", "新建", FilePlus],
-          ["open", "打开", FolderOpen],
-        ] as const)
-      : []),
-    ["save", "保存", Save] as const,
-    ...(!linked ? ([["saveAs", "另存为", SaveAll]] as const) : []),
-  ];
-  const moveLabel = linked ? "插回工作台" : docked ? "拔到独立窗口" : "插入工作台";
+  const actions = linked
+    ? ([["save", "保存", Save]] as const)
+    : ([
+        ["new", "新建", FilePlus],
+        ["open", "打开", FolderOpen],
+        ["saveAs", "另存为", SaveAll],
+      ] as const);
   return (
     <div className="md-layout">
-      {Workspace && (
-        <section className="md-workspace" hidden={!docked}>
-          <Workspace />
-        </section>
-      )}
       <main className="mw-app md-tool">
         <header className="md-header">
           <div className="md-file">
@@ -213,10 +267,11 @@ export function StandaloneEditor({ session, files: injected }: Props) {
             </span>
             {dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
           </div>
-          <EditorModeSwitch mode={mode} onChange={changeMode} />
-          <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
-            {docked ? <ExternalLink size={15} /> : <PanelRightOpen size={15} />} {moveLabel}
-          </button>
+          {linked && (
+            <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
+              <ExternalLink size={15} /> 插回工作台
+            </button>
+          )}
         </header>
         {error && (
           <div role="alert" className="md-error">
@@ -233,7 +288,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
             document={draft.current === doc.content ? doc : { ...doc, content: draft.current }}
             cursor={cursor.current}
             mode={mode}
-            onModeChange={changeMode}
+            onModeChange={session ? undefined : lockLiveMode}
             onChange={changed}
           />
         </div>

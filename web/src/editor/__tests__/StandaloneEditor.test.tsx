@@ -1,91 +1,173 @@
-import { Profiler } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { StandaloneEditor } from "../StandaloneEditor";
 import { EditorFiles, type NativeEditor } from "../files";
 import { openEditorWindow, takeNote } from "../windowSession";
 
 const button = (name: string) => screen.getByRole("button", { name });
-const selectSource = () => {
-  fireEvent.click(button("源码"));
-  return screen.getByTestId("source-editor");
-};
 function command(action: string) {
   fireEvent(window, new CustomEvent("markdown-command", { detail: action }));
 }
 
+vi.mock("../EditorSurface", () => ({
+  default: ({
+    document: doc,
+    mode,
+    onChange,
+    onModeChange,
+  }: {
+    document: { path: string; content: string };
+    mode: string;
+    onChange?: (value: string, path: string) => void;
+    onModeChange?: (next: string) => void;
+  }) => (
+    <textarea
+      data-testid="live-surface"
+      data-mode={mode}
+      data-locked={String(Boolean(onModeChange))}
+      defaultValue={doc.content}
+      onChange={(event) => onChange?.(event.target.value, doc.path)}
+    />
+  ),
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe("独立 Markdown", () => {
-  it("连续输入不逐键渲染工具，切到阅读时展示最新正文", async () => {
-    const renders = vi.fn();
-    render(
-      <Profiler id="editor" onRender={renders}>
-        <StandaloneEditor />
-      </Profiler>,
-    );
-    const source = selectSource();
-    fireEvent.change(source, { target: { value: "初稿" } });
-    renders.mockClear();
-    for (const value of ["正文", "正文 1", "正文 12", "正文 123"]) {
-      fireEvent.change(source, { target: { value } });
+  it("固定实时预览并移除预览、阅读、源码、插入工作台和保存按钮", async () => {
+    render(<StandaloneEditor />);
+    const surface = screen.getByTestId("live-surface");
+    expect(surface).toHaveAttribute("data-mode", "live");
+    expect(surface).toHaveAttribute("data-locked", "true");
+    for (const label of ["预览", "阅读", "源码", "插入工作台", "保存"]) {
+      expect(screen.queryByRole("button", { name: label })).toBeNull();
     }
-    expect(renders).not.toHaveBeenCalled();
-    fireEvent.click(button("阅读"));
-    expect(await screen.findByTestId("reading-view")).toHaveTextContent("正文 123");
-    expect(selectSource()).toHaveValue("正文 123");
+    expect(button("新建")).toBeVisible();
+    expect(button("打开")).toBeVisible();
+    expect(button("另存为")).toBeVisible();
   });
-  it("复用原生文件命令，保存失败时保留草稿，插拔时不重建编辑区", async () => {
+
+  it("已打开的文件自动保存，失败时暂停重试直到下次编辑或另存为", async () => {
+    vi.useFakeTimers();
+    let failSave = true;
     const postMessage = vi.fn<NativeEditor["postMessage"]>(async ({ action }) => {
       if (action === "openFile") return { name: "随记.md", content: "# 旧稿" };
-      if (action === "save") throw new Error("磁盘已满");
+      if (action === "save") {
+        if (failSave) throw new Error("文件已在外部修改，请另存为。");
+        return "随记.md";
+      }
       if (action === "saveAs") return "副本.md";
       return null;
     });
     render(<StandaloneEditor files={new EditorFiles({ postMessage })} />);
     expect(postMessage).toHaveBeenCalledWith({ action: "ready" });
-    command("openFile");
-    await screen.findByText("随记.md");
-    const source = selectSource();
-    expect(source).toHaveValue("# 旧稿");
-    fireEvent.change(source, { target: { value: "新稿" } });
-    expect(postMessage).toHaveBeenCalledWith({ action: "dirty", dirty: true });
-    command("dock");
-    await screen.findByText("拔到独立窗口");
-    fireEvent.click(button("拔到独立窗口"));
-    await screen.findByText("插入工作台");
-    expect(postMessage).toHaveBeenCalledWith({ action: "undock" });
-    expect(screen.getByTestId("source-editor")).toBe(source);
-    fireEvent.keyDown(source, { key: "s", metaKey: true });
-    expect(await screen.findByRole("alert")).toHaveTextContent("磁盘已满");
-    expect(source).toHaveValue("新稿");
+
+    // 未命名文件不会在输入时弹出保存面板
+    fireEvent.change(screen.getByTestId("live-surface"), { target: { value: "暂存草稿" } });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
     expect(screen.getByLabelText("未保存")).toBeVisible();
-    fireEvent.keyDown(source, { key: "S", ctrlKey: true, shiftKey: true });
-    await screen.findByText("副本.md");
-    expect(postMessage).toHaveBeenCalledWith({ action: "saveAs", content: "新稿" });
-    expect(postMessage).toHaveBeenCalledWith({ action: "dirty", dirty: false });
+
+    // 打开文件后切到已绑定状态
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => {
+      command("openFile");
+    });
+    expect(screen.getByText("随记.md")).toBeVisible();
+    const surface = screen.getByTestId("live-surface");
+    expect(surface).toHaveValue("# 旧稿");
+
+    // 连续编辑合并为一次自动保存，失败时提示并保留未保存状态
+    fireEvent.change(surface, { target: { value: "新稿 1" } });
+    fireEvent.change(surface, { target: { value: "新稿 2" } });
+    expect(postMessage).toHaveBeenCalledWith({ action: "dirty", dirty: true });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(postMessage).toHaveBeenCalledWith({ action: "save", content: "新稿 2" });
+    expect(screen.getByRole("alert")).toHaveTextContent("外部修改");
+    expect(surface).toHaveValue("新稿 2");
+    expect(screen.getByLabelText("未保存")).toBeVisible();
+
+    // 失焦不再重复重试失败的自动保存
+    const saveCalls = postMessage.mock.calls.filter(([msg]) => msg.action === "save").length;
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(1000);
+    });
+    expect(postMessage.mock.calls.filter(([msg]) => msg.action === "save")).toHaveLength(saveCalls);
+
+    // 恢复可写后再次编辑自动保存并清除错误与未保存圆点
+    failSave = false;
+    fireEvent.change(surface, { target: { value: "新稿 3" } });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(postMessage).toHaveBeenCalledWith({ action: "save", content: "新稿 3" });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByLabelText("未保存")).toBeNull();
-    command("new");
-    await screen.findByText("未命名.md");
-    expect(screen.getByTestId("source-editor")).toHaveValue("");
+
+    // Cmd+Shift+S 另存为后继续保持可自动保存状态
+    fireEvent.change(surface, { target: { value: "新稿 4" } });
+    await act(async () => {
+      fireEvent.keyDown(surface, { key: "S", ctrlKey: true, shiftKey: true });
+    });
+    expect(screen.getByText("副本.md")).toBeVisible();
+    expect(postMessage).toHaveBeenCalledWith({ action: "saveAs", content: "新稿 4" });
+    expect(postMessage).toHaveBeenCalledWith({ action: "dirty", dirty: false });
+
+    // 新建后清空内容并停止自动保存
+    await act(async () => {
+      command("new");
+    });
+    expect(screen.getByText("未命名.md")).toBeVisible();
+    expect(screen.getByTestId("live-surface")).toHaveValue("");
   });
+
+  it("窗口失焦时立即刷出待自动保存的修改", async () => {
+    vi.useFakeTimers();
+    const postMessage = vi.fn<NativeEditor["postMessage"]>(async ({ action }) => {
+      if (action === "openFile") return { name: "随记.md", content: "旧" };
+      if (action === "save") return "随记.md";
+      return null;
+    });
+    render(<StandaloneEditor files={new EditorFiles({ postMessage })} />);
+    await act(async () => {
+      command("openFile");
+    });
+    fireEvent.change(screen.getByTestId("live-surface"), { target: { value: "失焦前" } });
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(postMessage).toHaveBeenCalledWith({ action: "save", content: "失焦前" });
+    expect(screen.queryByLabelText("未保存")).toBeNull();
+  });
+
   it("取消新建、选文件或另存为时不丢失当前草稿", async () => {
     const postMessage = vi.fn<NativeEditor["postMessage"]>(async () => null);
     render(<StandaloneEditor files={new EditorFiles({ postMessage })} />);
-    const source = selectSource();
-    fireEvent.change(source, { target: { value: "这段还没保存" } });
+    const surface = screen.getByTestId("live-surface");
+    fireEvent.change(surface, { target: { value: "这段还没保存" } });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    fireEvent.keyDown(source, { key: "n", ctrlKey: true });
+    fireEvent.keyDown(surface, { key: "n", ctrlKey: true });
     expect(confirm).toHaveBeenCalledOnce();
     expect(postMessage).not.toHaveBeenCalledWith({ action: "new" });
     confirm.mockReturnValue(true);
-    fireEvent.keyDown(source, { key: "o", metaKey: true });
+    fireEvent.keyDown(surface, { key: "o", metaKey: true });
     await waitFor(() => expect(button("打开")).toBeEnabled());
     expect(postMessage).toHaveBeenCalledWith({ action: "open" });
     fireEvent.click(button("另存为"));
-    await waitFor(() => expect(button("保存")).toBeEnabled());
-    expect(source).toHaveValue("这段还没保存");
+    await waitFor(() => expect(button("另存为")).toBeEnabled());
+    expect(surface).toHaveValue("这段还没保存");
     expect(screen.getByLabelText("未保存")).toBeVisible();
   });
+
   it("在浏览器中放弃未保存草稿前提示，取消文件选择没有错误提示", async () => {
     vi.stubGlobal(
       "showOpenFilePicker",
@@ -95,8 +177,7 @@ describe("独立 Markdown", () => {
     fireEvent.click(button("打开"));
     await waitFor(() => expect(button("打开")).toBeEnabled());
     expect(screen.queryByRole("alert")).toBeNull();
-    const source = selectSource();
-    fireEvent.change(source, { target: { value: "这段还没保存" } });
+    fireEvent.change(screen.getByTestId("live-surface"), { target: { value: "这段还没保存" } });
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
   });
 });
