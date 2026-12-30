@@ -4080,6 +4080,7 @@
 }
 
 .pw-rm-gallery-card {
+  --pw-spot-bg: var(--pw-surface);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4105,6 +4106,7 @@
 }
 
 .pw-rm-gallery-card:hover {
+  --pw-spot-bg: var(--pw-surface-2);
   border-color: var(--pw-accent);
   background: var(--pw-surface-2);
   transform: translate3d(0, -2px, 0);

@@ -305,22 +305,54 @@ describe("RoadmapPanel", () => {
     expect(listSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("renders fallback blocks spot SVG for general subjects", async () => {
-    const ungrouped: LearningRoadmap = {
-      ...SAMPLE_ROADMAP,
-      id: "quick-notes",
-      title: "速览",
-      clusters: undefined,
-      edges: undefined,
-      milestones: [{ ...SAMPLE_ROADMAP.milestones[0], id: "m1", title: "第一节" }],
-    };
+  it("maps calculus, probability, and fallback subjects to distinct spot SVGs", async () => {
+    const baseNode = SAMPLE_ROADMAP.milestones[0];
+    const items: LearningRoadmap[] = [
+      {
+        ...SAMPLE_ROADMAP,
+        id: "calculus",
+        title: "微积分",
+        clusters: undefined,
+        edges: undefined,
+        milestones: [{ ...baseNode, id: "c1", title: "极限" }],
+      },
+      {
+        ...SAMPLE_ROADMAP,
+        id: "prob-stat",
+        title: "概率论与数理统计",
+        clusters: undefined,
+        edges: undefined,
+        milestones: [{ ...baseNode, id: "p1", title: "随机变量" }],
+      },
+      {
+        ...SAMPLE_ROADMAP,
+        id: "quick-notes",
+        title: "速览",
+        clusters: undefined,
+        edges: undefined,
+        milestones: [{ ...baseNode, id: "m1", title: "第一节" }],
+      },
+    ];
     vi.spyOn(practiceApi.mock, "listRoadmaps").mockResolvedValue({
       source: "mock",
-      roadmaps: [ungrouped],
+      roadmaps: items,
     });
 
     render(<RoadmapPanel source="mock" questions={[]} onStartMilestone={vi.fn()} />);
-    const card = await screen.findByTestId("roadmap-card-quick-notes");
+
+    const calcCard = await screen.findByTestId("roadmap-card-calculus");
+    expect(calcCard.querySelector('[data-testid="subject-spot-svg"]')).toHaveAttribute(
+      "data-kind",
+      "calculus",
+    );
+
+    const probCard = screen.getByTestId("roadmap-card-prob-stat");
+    expect(probCard.querySelector('[data-testid="subject-spot-svg"]')).toHaveAttribute(
+      "data-kind",
+      "probability",
+    );
+
+    const card = screen.getByTestId("roadmap-card-quick-notes");
     expect(card).toHaveTextContent("速览");
     expect(card).toHaveTextContent("0/1");
     expect(card.querySelector('[data-testid="subject-spot-svg"]')).toHaveAttribute(
