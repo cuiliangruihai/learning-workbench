@@ -360,4 +360,57 @@ describe("RoadmapPanel", () => {
       "blocks",
     );
   });
+
+  it("renders Day 0 chapter guide, swaps to formal label when passed, and navigates on click", async () => {
+    const guided: LearningRoadmap = {
+      ...SAMPLE_ROADMAP,
+      clusters: [
+        {
+          id: "ch1",
+          title: "矩阵",
+          tone: "amber",
+          guide: {
+            start: "解二元方程组",
+            end: "会判能不能倒推",
+            steps: [
+              {
+                label: "怎么写、怎么算",
+                hint: "系数抄成表再相乘",
+                passedLabel: "1.1 矩阵乘法",
+                milestoneId: "space",
+              },
+              {
+                label: "有没有唯一解",
+                hint: "算一个数判断",
+                passedLabel: "1.2 行列式",
+                milestoneId: "det",
+              },
+            ],
+          },
+        },
+      ],
+      milestones: [
+        { ...SAMPLE_ROADMAP.milestones[0], id: "space", clusterId: "ch1", status: "passed" },
+        { ...SAMPLE_ROADMAP.milestones[1], id: "det", clusterId: "ch1", status: "active" },
+      ],
+      edges: [],
+    };
+    vi.spyOn(practiceApi.mock, "listRoadmaps").mockResolvedValue({
+      source: "mock",
+      roadmaps: [guided],
+    });
+
+    render(<RoadmapPanel source="mock" questions={[]} onStartMilestone={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("roadmap-card-linear-algebra"));
+
+    const guide = await screen.findByTestId("chapter-guide-ch1");
+    expect(guide).toHaveTextContent("解二元方程组");
+    expect(guide).toHaveTextContent("会判能不能倒推");
+    expect(guide).toHaveTextContent("1.1 矩阵乘法");
+    expect(guide).toHaveTextContent("有没有唯一解");
+    expect(guide).not.toHaveTextContent("1.2 行列式");
+
+    fireEvent.click(screen.getByTestId("chapter-guide-step-det"));
+    expect(await screen.findByTestId("roadmap-material")).toBeInTheDocument();
+  });
 });

@@ -19,10 +19,24 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 const stringList = (maxItems, maxLen) =>
   z.array(z.string().trim().min(1).max(maxLen)).max(maxItems).default([]);
 
+const clusterGuideStepSchema = z.object({
+  label: z.string().trim().min(1).max(40),
+  hint: z.string().trim().max(80).default(''),
+  passedLabel: z.string().trim().max(40).optional(),
+  milestoneId: z.string().trim().regex(SAFE_ID_RE).optional(),
+});
+
+const clusterGuideSchema = z.object({
+  start: z.string().trim().min(1).max(80),
+  end: z.string().trim().min(1).max(120),
+  steps: z.array(clusterGuideStepSchema).min(2).max(6),
+});
+
 const clusterInputSchema = z.object({
   id: z.string().trim().regex(SAFE_ID_RE, '板块 ID 无效'),
   title: z.string().trim().min(1, '板块标题不能为空').max(40),
   tone: z.enum(CLUSTER_TONES).default('slate'),
+  guide: clusterGuideSchema.optional(),
 });
 
 const edgeInputSchema = z.object({

@@ -309,10 +309,24 @@ export type RoadmapStatus = "pending" | "active" | "stuck" | "passed" | "skipped
 export type RoadmapClusterTone = "amber" | "green" | "blue" | "coral" | "slate";
 export type RoadmapEdgeType = "prerequisite" | "equivalence";
 
+export interface RoadmapClusterGuideStep {
+  label: string;
+  hint: string;
+  passedLabel?: string;
+  milestoneId?: string;
+}
+
+export interface RoadmapClusterGuide {
+  start: string;
+  end: string;
+  steps: RoadmapClusterGuideStep[];
+}
+
 export interface RoadmapCluster {
   id: string;
   title: string;
   tone: RoadmapClusterTone;
+  guide?: RoadmapClusterGuide;
 }
 
 export interface RoadmapEdge {

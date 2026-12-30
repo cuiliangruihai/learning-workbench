@@ -247,9 +247,25 @@ test('roadmap store validates IDs, dependencies, and missing targets', () => {
     const fourth = store.save('mock', {
       id: 'os-extra',
       title: '操作系统',
-      milestones: [{ id: 'o1', title: '进程' }],
+      clusters: [
+        {
+          id: 'proc',
+          title: '进程',
+          tone: 'amber',
+          guide: {
+            start: '一个程序跑起来',
+            end: '能说明切换保存了什么',
+            steps: [
+              { label: '看清状态', hint: '就绪与运行', milestoneId: 'o1' },
+              { label: '怎么切换', hint: '保存现场' },
+            ],
+          },
+        },
+      ],
+      milestones: [{ id: 'o1', clusterId: 'proc', title: '进程' }],
     });
     assert.equal(fourth.roadmaps.length, 4);
+    assert.equal(fourth.roadmap.clusters[0].guide.steps.length, 2);
     assert.equal(store.remove('mock', 'os-extra').roadmaps.length, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
