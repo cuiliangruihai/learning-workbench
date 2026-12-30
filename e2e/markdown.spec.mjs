@@ -3,6 +3,43 @@ import { URL } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from './fixtures.mjs';
 
+test('快速切换笔记时高亮跟随方向键，取消后能接着输入', async ({
+  page,
+  connectEnglish,
+}) => {
+  await connectEnglish();
+  const draft = page.getByLabel('添加今日待办');
+  await draft.fill('整理');
+  await draft.press('Control+p');
+  const search = page.getByRole('combobox', { name: '搜索笔记' });
+  await expect(search).toBeFocused();
+  await search.press('Tab');
+  await expect(search).toBeFocused();
+  await page.setViewportSize({ width: 1100, height: 320 });
+  const options = page
+    .getByRole('listbox', { name: '笔记' })
+    .getByRole('option');
+  await expect(options.last()).toBeEnabled();
+  await expect(options.last()).not.toBeInViewport();
+  const count = await options.count();
+  for (let i = 1; i < count; i++) await search.press('ArrowDown');
+  await expect(options.last()).toHaveAttribute('aria-selected', 'true');
+  await expect(options.last()).toBeInViewport({ ratio: 0.95 });
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(draft).toBeFocused();
+  await page.keyboard.insertText('笔记');
+  await expect(draft).toHaveValue('整理笔记');
+
+  await draft.press('Control+k');
+  await search.fill('曲线积分草稿');
+  await search.press('Enter');
+  await expect(search).toBeHidden();
+  await expect(
+    page.getByTestId('note-drawer').locator('.mw-drawer-title'),
+  ).toHaveText('曲线积分草稿');
+});
+
 test('独立 Markdown 默认实时预览，不显示模式切换、插入工作台、保存和另存为按钮', async ({
   page,
   connectEnglish,

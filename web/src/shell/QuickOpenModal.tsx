@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { queryLenBucket, smallCountBucket, trackEvent } from "@/analytics";
 import type { WorkbenchBackend } from "@/contracts/ipc";
@@ -21,78 +21,112 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
 }: QuickOpenModalProps) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [status, setStatus] = useState<"pending" | "ready" | "failed">("pending");
   const [index, setIndex] = useState(0);
-
+  const [retry, setRetry] = useState(0);
+  const pending = status === "pending";
+  const selected = pending ? undefined : hits[index];
+  const listId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const activeRef = useRef<HTMLButtonElement>(null);
+  const submitPending = useRef<(() => void) | null>(null);
   const openedAtRef = useRef<number | null>(null);
-  const queryRef = useRef("");
-  const hitsRef = useRef<SearchHit[]>([]);
-  queryRef.current = query;
-  hitsRef.current = hits;
 
-  useEffect(() => {
-    if (open) {
-      openedAtRef.current = performance.now();
-      queryRef.current = "";
+  function finishSearch(outcome: "opened" | "dismissed", count: number) {
+    const openedAt = openedAtRef.current;
+    if (openedAt === null) return;
+    openedAtRef.current = null;
+    trackEvent("search_ended", {
+      surface: "quick_open",
+      query_len_bucket: queryLenBucket(query.trim().length),
+      result_count_bucket: smallCountBucket(count),
+      outcome,
+      duration_ms: Math.max(0, Math.round(performance.now() - openedAt)),
+    });
+  }
+
+  function commitSelection(path: string, count = hits.length) {
+    finishSearch("opened", count);
+    trackEvent("note_action", { action: "quick_open_used" });
+    onSelectPath(path);
+  }
+
+  const recordDismissal = useEffectEvent(() =>
+    finishSearch("dismissed", pending ? 0 : hits.length),
+  );
+  useLayoutEffect(() => {
+    if (!open) {
+      recordDismissal();
       setQuery("");
-      setIndex(0);
       return;
     }
-    if (openedAtRef.current !== null) {
-      const openedAt = openedAtRef.current;
-      openedAtRef.current = null;
-      trackEvent("search_ended", {
-        surface: "quick_open",
-        query_len_bucket: queryLenBucket(queryRef.current.trim().length),
-        result_count_bucket: smallCountBucket(hitsRef.current.length),
-        outcome: "dismissed",
-        duration_ms: Math.max(0, Math.round(performance.now() - openedAt)),
-      });
-    }
+    openedAtRef.current = performance.now();
+    const previous = document.activeElement;
+    inputRef.current?.focus();
+    return () => {
+      if (openedAtRef.current !== null && previous instanceof HTMLElement) {
+        previous.focus({ preventScroll: true });
+      }
+    };
   }, [open]);
 
-  useEffect(() => {
-    if (!open || !vaultStats) return;
+  const openFirstHit = useEffectEvent((matches: SearchHit[]) => {
+    if (matches.length) commitSelection(matches[0].path, matches.length);
+  });
+
+  useLayoutEffect(() => {
+    // Keep the previous rows in place during the debounce, with selection disabled.
+    setStatus("pending");
+    if (!open || !vaultStats) {
+      setHits((previous) => (previous.length ? [] : previous));
+      return;
+    }
+    setIndex(0);
+    // Enter can arrive before the debounce fires or while this same request is in flight.
     let active = true;
-    const timer = window.setTimeout(() => {
-      void backend
-        .searchVault({
+    let started = false;
+    let openFirst = false;
+    const search = async () => {
+      if (started) return;
+      started = true;
+      let matches: SearchHit[];
+      try {
+        matches = await backend.searchVault({
           text: query,
           limit: 30,
           sortBy: query.trim() ? "relevance" : "mtime",
-        })
-        .then((nextHits) => {
-          if (!active) return;
-          hitsRef.current = nextHits;
-          setHits(nextHits);
-          setIndex(0);
-        })
-        .catch(() => {
-          if (active) setHits([]);
         });
-    }, 60);
+      } catch {
+        if (active) {
+          setHits([]);
+          setStatus("failed");
+        }
+        return;
+      }
+      if (!active) return;
+      setHits(matches);
+      setStatus("ready");
+      if (openFirst) openFirstHit(matches);
+    };
+    const timer = window.setTimeout(search, query.trim() ? 60 : 0);
+    submitPending.current = () => {
+      openFirst = true;
+      window.clearTimeout(timer);
+      void search();
+    };
     return () => {
       active = false;
+      submitPending.current = null;
       window.clearTimeout(timer);
     };
-  }, [backend, open, query, vaultStats]);
+  }, [backend, open, query, retry, vaultStats]);
+
+  useLayoutEffect(() => {
+    if (selected) activeRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [selected]);
 
   if (!open) return null;
-
-  const commitSelection = (path: string) => {
-    if (openedAtRef.current !== null) {
-      const openedAt = openedAtRef.current;
-      openedAtRef.current = null;
-      trackEvent("search_ended", {
-        surface: "quick_open",
-        query_len_bucket: queryLenBucket(queryRef.current.trim().length),
-        result_count_bucket: smallCountBucket(hitsRef.current.length),
-        outcome: "opened",
-        duration_ms: Math.max(0, Math.round(performance.now() - openedAt)),
-      });
-    }
-    trackEvent("note_action", { action: "quick_open_used" });
-    onSelectPath(path);
-  };
 
   return (
     <div
@@ -102,48 +136,100 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
       aria-modal="true"
       aria-label="快速切换笔记"
     >
-      <div className="mw-quick-modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="mw-quick-modal"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key !== "Tab") return;
+          e.preventDefault();
+          if (e.target === inputRef.current && retryRef.current) retryRef.current.focus();
+          else inputRef.current?.focus();
+        }}
+      >
         <div className="mw-quick-input-wrap">
           <Search size={15} className="mw-quick-input-icon" aria-hidden="true" />
           <input
+            ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label="搜索笔记"
+            aria-autocomplete="list"
+            aria-expanded={hits.length > 0}
+            aria-controls={listId}
+            aria-activedescendant={selected ? `${listId}-${index}` : undefined}
             className="mw-quick-input"
             placeholder="搜索笔记…"
             value={query}
-            onChange={(e) => {
-              queryRef.current = e.target.value;
-              setQuery(e.target.value);
-            }}
+            onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+                e.stopPropagation();
+                return;
+              }
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setIndex((i) => Math.min(i + 1, Math.max(0, hits.length - 1)));
+                if (selected) setIndex((i) => Math.min(i + 1, hits.length - 1));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setIndex((i) => Math.max(i - 1, 0));
-              } else if (e.key === "Enter" && hits[index]) {
+                if (selected) setIndex((i) => Math.max(i - 1, 0));
+              } else if (e.key === "Enter") {
                 e.preventDefault();
-                commitSelection(hits[index].path);
+                if (selected) commitSelection(selected.path);
+                else if (pending) submitPending.current?.();
               }
             }}
-            autoFocus
           />
           <kbd className="mw-kbd-hint">Esc</kbd>
         </div>
-        <div className="mw-quick-list">
+        <div
+          className="mw-quick-list"
+          id={listId}
+          role="listbox"
+          aria-label="笔记"
+          aria-busy={!!vaultStats && pending}
+        >
           {hits.map((hit, idx) => (
             <button
               key={hit.path}
+              ref={idx === index ? activeRef : null}
               type="button"
-              className={`mw-result-item ${idx === index ? "is-active" : ""}`}
+              role="option"
+              id={`${listId}-${idx}`}
+              tabIndex={-1}
+              disabled={pending}
+              aria-selected={hit === selected}
+              className={`mw-result-item ${hit === selected ? "is-active" : ""}`}
               onClick={() => commitSelection(hit.path)}
             >
               <div className="mw-result-title">{hit.title}</div>
               <div className="mw-result-path">{hit.path}</div>
             </button>
           ))}
-          {hits.length === 0 && <p className="mw-muted mw-pad">没有找到匹配结果</p>}
         </div>
+        {!vaultStats ? (
+          <p className="mw-muted mw-pad">请先打开笔记目录</p>
+        ) : status === "failed" ? (
+          <p className="mw-muted mw-pad" role="alert">
+            搜索失败
+            <button
+              ref={retryRef}
+              type="button"
+              className="mw-link-btn"
+              onClick={() => {
+                inputRef.current?.focus();
+                setRetry((n) => n + 1);
+              }}
+            >
+              重试
+            </button>
+          </p>
+        ) : (
+          hits.length === 0 && (
+            <p className="mw-muted mw-pad" role="status">
+              {pending ? "搜索中…" : "没有找到匹配结果"}
+            </p>
+          )
+        )}
         <div className="mw-quick-footer" aria-hidden="true">
           <span>
             <kbd className="mw-kbd-hint">↑↓</kbd> 选择
