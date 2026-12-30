@@ -328,9 +328,9 @@ describe('QuickInk config & customizable radial ring', () => {
     expect(screen.queryByText('已锁区')).toBeNull();
     expect(screen.queryByText(DEFAULT_CONFIG.hotkey.label)).toBeNull();
 
-    // Cycle paper template via top-bar button
-    fireEvent.click(screen.getByRole('button', { name: '纸面：点阵' }));
-    expect(await screen.findByText('纸面：网格')).toBeTruthy();
+    // Cycle paper template via top-bar button (default is grid)
+    fireEvent.click(screen.getByRole('button', { name: '纸面：网格' }));
+    expect(await screen.findByText('纸面：横线')).toBeTruthy();
 
     // Pin window button calls nativeBridge.setPinned
     fireEvent.click(screen.getByRole('button', { name: '保持窗口显示' }));
@@ -542,8 +542,17 @@ describe('QuickInk screen annotation & underlay fading', () => {
     fireEvent.keyDown(window, { key: 'h' });
     expect(underlay.style.opacity).toBe('0.35');
 
-    // Exit screen annotation mode via Escape -> restores original floating canvas strokes
+    // Exit screen annotation mode via Escape -> copies composite to clipboard, hides, and restores floating strokes
+    const hideSpy = vi
+      .spyOn(nativeBridge, 'hideWindow')
+      .mockResolvedValue(undefined);
+    canvasMocks.drawImageSpy.mockClear();
+    canvasMocks.drawImageAlphas.length = 0;
     fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(3));
+    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.35);
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(exitSpy).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
     expect(
@@ -610,16 +619,20 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
       '[data-testid="ink-surface"]',
     ) as HTMLElement;
 
-    // Draw a stroke first
+    // Draw two strokes first
     dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
     dispatchPen(surface, 'pointermove', 160, 110, 0.7);
     dispatchPen(surface, 'pointerup', 160, 110, 0);
+    dispatchPen(surface, 'pointerdown', 40, 180, 0.6);
+    dispatchPen(surface, 'pointermove', 160, 220, 0.7);
+    dispatchPen(surface, 'pointerup', 160, 220, 0);
     expect(
       (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
 
-    // Lower barrel button (right-click) + contextmenu must never pop up a pinned radial menu
+    // Lower barrel button (right-click) while hovering must NOT erase (even with synthesized
+    // pressure: 0.5) and must never pop up a pinned radial menu on contextmenu.
     dispatchPenButton(surface, 'pointerdown', 100, 75, 2, 2, 0.5);
     act(() => {
       surface.dispatchEvent(
@@ -631,10 +644,26 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
         }),
       );
     });
+    dispatchPenButton(surface, 'pointermove', 100, 75, 0, 2, 0.5);
     expect(screen.queryByTestId('quick-ink-radial-menu')).toBeNull();
-    dispatchPenButton(surface, 'pointerup', 100, 75, 2, 0, 0);
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
 
-    // Stroke was erased by the lower barrel button
+    // Touching tip down while holding lower barrel button (buttons=3) erases stroke 1
+    dispatchPenButton(surface, 'pointermove', 100, 75, 0, 3, 0.6);
+    // Lifting tip off while still holding lower barrel button (buttons=2) stops erasing
+    dispatchPenButton(surface, 'pointermove', 100, 200, 0, 2, 0.5);
+    dispatchPenButton(surface, 'pointerup', 100, 200, 2, 0, 0);
+
+    // Stroke 2 remains intact so Clear stays enabled; pressing tip down on stroke 2 erases it
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    dispatchPenButton(surface, 'pointerdown', 100, 200, 0, 3, 0.6);
+    dispatchPenButton(surface, 'pointerup', 100, 200, 2, 0, 0);
     expect(
       (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
         .disabled,

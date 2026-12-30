@@ -182,7 +182,7 @@ export const HOTKEY_PRESETS: readonly HotkeySpec[] = [
 export const DEFAULT_CONFIG: QuickInkConfig = {
   version: 1,
   theme: 'system',
-  paper: 'dot',
+  paper: 'grid',
   stabilizer: 'smooth',
   copyBackground: 'transparent',
   radialSlotCount: 8,

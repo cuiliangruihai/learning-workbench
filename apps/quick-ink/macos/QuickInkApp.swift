@@ -317,8 +317,13 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   }
 
   func togglePanel() {
+    if isCapturingScreen { return }
     if panel.isVisible && NSApp.isActive {
-      hidePanel()
+      if !panel.isScreenAnnotationMode && webLoaded {
+        emitToWeb(event: "startScreenAnnotation", payload: [:])
+      } else {
+        hidePanel()
+      }
     } else {
       showPanel()
     }

@@ -109,7 +109,7 @@ const INITIAL_ENGINE_STATE: InkEngineState = {
   tool: 'pen',
   color: 'ink',
   penWidth: 3.0,
-  paper: 'dot',
+  paper: 'grid',
   penOnlyMode: 'auto',
   barrelAction: 'eraser',
   stabilizer: 'smooth',
@@ -468,7 +468,7 @@ export function App() {
     }
   }, []);
 
-  const exitScreenAnnotation = useCallback(() => {
+  const exitScreenAnnotation = useCallback((opts?: { hideAfter?: boolean }) => {
     if (!screenCaptureRef.current) return;
     setRadialMenu(null);
     setScreenCapture(null);
@@ -481,8 +481,36 @@ export function App() {
       savedFloatDocRef.current = null;
       engine.loadDocument(saved);
     }
+    if (opts?.hideAfter) {
+      void nativeBridge
+        .hideWindow()
+        .catch(() => {})
+        .finally(() => {
+          void nativeBridge.exitScreenMode().catch(() => {});
+        });
+      return;
+    }
     void nativeBridge.exitScreenMode().catch(() => {});
   }, []);
+
+  const finishScreenAnnotationToClipboard = useCallback(async () => {
+    if (!screenCaptureRef.current) return;
+    const exported = await exportCurrentPng().catch((err: unknown) => {
+      showToast(err instanceof Error ? err.message : '导出失败', 2400);
+      return undefined;
+    });
+    if (exported === undefined) return;
+    if (exported) {
+      try {
+        await nativeBridge.copyPng(exported.base64);
+        showToast('已复制到剪贴板');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '复制失败', 2400);
+        return;
+      }
+    }
+    exitScreenAnnotation({ hideAfter: true });
+  }, [exitScreenAnnotation, exportCurrentPng, showToast]);
 
   const copyCanvasPng = useCallback(
     async (opts?: {
@@ -760,6 +788,7 @@ export function App() {
       defaultPaper: configRef.current.paper,
       penOnlyMode: 'auto',
       barrelAction: 'eraser',
+      requireTipContactForBarrelEraser: true,
       stabilizer: configRef.current.stabilizer,
       canvasLocked: true,
       singlePage: true,
@@ -820,7 +849,7 @@ export function App() {
         }
         if (screenCaptureRef.current) {
           e.preventDefault();
-          exitScreenAnnotation();
+          void finishScreenAnnotationToClipboard();
           return;
         }
         e.preventDefault();
@@ -898,7 +927,7 @@ export function App() {
   }, [
     copyCanvasPng,
     executeAction,
-    exitScreenAnnotation,
+    finishScreenAnnotationToClipboard,
     openRadialAt,
     settingsOpen,
     toggleScreenUnderlay,
@@ -1126,8 +1155,8 @@ export function App() {
               type="button"
               className="qi-icon-btn"
               aria-label="退出屏幕批注"
-              title="退出屏幕批注 (Esc)"
-              onClick={exitScreenAnnotation}
+              title="退出屏幕批注（Esc 保存到剪贴板并退出）"
+              onClick={() => exitScreenAnnotation()}
             >
               <X size={14} />
             </button>

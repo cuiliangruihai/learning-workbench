@@ -164,6 +164,7 @@ export class InkEngine {
   private defaultPaper: InkPaperTemplate;
   private penOnlyMode: InkPenOnlyMode;
   private barrelAction: InkBarrelAction;
+  private readonly requireTipContactForBarrelEraser: boolean;
   private stabilizer: InkStabilizerLevel;
   private canvasLocked: boolean;
   private readonly singlePage: boolean;
@@ -222,6 +223,8 @@ export class InkEngine {
     this.defaultPaper = options.defaultPaper ?? 'dot';
     this.penOnlyMode = options.penOnlyMode ?? 'auto';
     this.barrelAction = options.barrelAction ?? 'eraser';
+    this.requireTipContactForBarrelEraser =
+      options.requireTipContactForBarrelEraser ?? false;
     this.stabilizer = options.stabilizer ?? 'smooth';
     this.canvasLocked = options.canvasLocked ?? false;
     this.singlePage = options.singlePage ?? false;
@@ -1064,6 +1067,17 @@ export class InkEngine {
     return e.pressure > 0 || (e.buttons & 1) !== 0;
   }
 
+  private isBarrelEraseEvent(e: PointerEvent): boolean {
+    return (e.buttons & 2) !== 0 || e.button === 2;
+  }
+
+  private isEraseContactActive(e: PointerEvent): boolean {
+    if (this.requireTipContactForBarrelEraser && this.isBarrelEraseEvent(e)) {
+      return (e.buttons & 1) !== 0;
+    }
+    return this.isPenTouching(e);
+  }
+
   private resolvePointerAction(
     e: PointerEvent,
   ): 'pan' | 'eraser-stroke' | 'eraser-split' | 'draw' | 'reject' {
@@ -1218,7 +1232,7 @@ export class InkEngine {
 
     if (action === 'eraser-stroke' || action === 'eraser-split') {
       // Never erase while a stylus is merely hovering (e.g., pressing barrel/tail button in mid-air).
-      if (!this.isPenTouching(e)) {
+      if (!this.isEraseContactActive(e)) {
         this.pendingStylusErase = {
           pointerId: e.pointerId,
           eraserKind: action,
@@ -1287,7 +1301,11 @@ export class InkEngine {
       this.gesture?.kind === 'erase' &&
       this.gesture.pointerId === e.pointerId
     ) {
-      if (e.pointerType === 'pen' && !this.isPenTouching(e)) {
+      const contactLost =
+        this.requireTipContactForBarrelEraser && this.isBarrelEraseEvent(e)
+          ? (e.buttons & 1) === 0
+          : e.pointerType === 'pen' && !this.isPenTouching(e);
+      if (contactLost) {
         const eraseKind = this.gesture.eraserKind;
         const stillArmed = (e.buttons & (2 | 32)) !== 0;
         this.finishActiveGesture();
@@ -1353,7 +1371,11 @@ export class InkEngine {
 
     if (!this.gesture || this.gesture.pointerId !== e.pointerId) {
       // If barrel/tail eraser was armed while hovering, start erasing only once the nib touches down.
-      if (this.pendingStylusErase && e.pointerType === 'pen') {
+      if (
+        this.pendingStylusErase &&
+        (e.pointerType === 'pen' ||
+          (this.requireTipContactForBarrelEraser && this.isBarrelEraseEvent(e)))
+      ) {
         const stillArmed =
           (e.buttons & (2 | 32)) !== 0 ||
           this.springEraser ||
@@ -1365,7 +1387,7 @@ export class InkEngine {
           this.scheduleOverlayRender();
           return;
         }
-        if (this.isPenTouching(e)) {
+        if (this.isEraseContactActive(e)) {
           this.startErase(e, this.pendingStylusErase.eraserKind, rect);
           this.emitState();
           this.scheduleOverlayRender();
@@ -1616,7 +1638,20 @@ export class InkEngine {
       // Ignore synthetic events.
     }
 
+    const prevGesture = this.gesture;
     this.finishActiveGesture();
+    if (
+      prevGesture.kind === 'erase' &&
+      this.requireTipContactForBarrelEraser &&
+      (e.buttons & 2) !== 0
+    ) {
+      this.pendingStylusErase = {
+        pointerId: e.pointerId,
+        eraserKind: prevGesture.eraserKind,
+      };
+      this.emitState();
+      this.scheduleOverlayRender();
+    }
   };
 
   private readonly handlePointerLeave = (): void => {

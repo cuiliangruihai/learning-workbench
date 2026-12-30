@@ -81,6 +81,8 @@ export interface InkEngineOptions {
   defaultPaper?: InkPaperTemplate;
   penOnlyMode?: InkPenOnlyMode;
   barrelAction?: InkBarrelAction;
+  /** Require primary/tip contact (buttons & 1) before barrel-button erasing takes effect. */
+  requireTipContactForBarrelEraser?: boolean;
   stabilizer?: InkStabilizerLevel;
   canvasLocked?: boolean;
   singlePage?: boolean;
