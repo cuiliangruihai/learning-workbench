@@ -16,15 +16,24 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   private(set) var ready = false
   private(set) var dirty = false
   private var saving = false
-  private let editorWindow = MarkdownApp.window("Markdown", width: 930)
+  // Match --background-primary in web/src/design-system/tokens.css
+  private static let editorLightBackground = NSColor(
+    srgbRed: 0xfd / 255, green: 0xfd / 255, blue: 0xfc / 255, alpha: 1)
+  private static let editorDarkBackground = NSColor(
+    srgbRed: 0x22 / 255, green: 0x22 / 255, blue: 0x21 / 255, alpha: 1)
+
+  private let editorWindow = MarkdownApp.window("Markdown", width: 930, matchEditorSurface: true)
   private(set) var editor: WKWebView!
   private let workWindow = MarkdownApp.window("学习工作台", width: 1370)
   private let split = NSSplitView()
   private(set) var workspace: WKWebView?
   private var dockReply: MarkdownFile.Reply?
+  private var appearanceObserver: NSKeyValueObservation?
   private var docked: Bool { editor?.superview === split && editor != nil }
 
-  private static func window(_ title: String, width: CGFloat) -> NSWindow {
+  private static func window(
+    _ title: String, width: CGFloat, matchEditorSurface: Bool = false
+  ) -> NSWindow {
     let w = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: width, height: 770),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -32,14 +41,28 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     w.isReleasedWhenClosed = false
     w.title = title
     w.minSize = NSSize(width: 390, height: 310)
+    if matchEditorSurface {
+      w.titlebarAppearsTransparent = true
+      w.titlebarSeparatorStyle = .none
+    }
     w.center()
     return w
+  }
+
+  private func syncEditorWindowBackground() {
+    let isDark = editorWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    editorWindow.backgroundColor =
+      isDark ? MarkdownApp.editorDarkBackground : MarkdownApp.editorLightBackground
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     configureMenus()
     editorWindow.delegate = self
     workWindow.delegate = self
+    appearanceObserver = editorWindow.observe(\.effectiveAppearance, options: [.initial, .new]) {
+      [weak self] _, _ in
+      self?.syncEditorWindowBackground()
+    }
     workWindow.minSize.width = 900
     split.isVertical = true
     split.dividerStyle = .thin
