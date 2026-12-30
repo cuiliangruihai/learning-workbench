@@ -145,4 +145,30 @@ export const tools = {
     }),
     outputSchema: z.object({ revision }),
   },
+  navigate: {
+    description:
+      '把已打开的学习工作台（桌面版或网页版）切到指定视图、题库来源、学科章节或直接开刷题组。不改题目与学习进度。',
+    inputSchema: z.strictObject({
+      view: z
+        .enum(['home', 'practice', 'english', 'insights', 'editor'])
+        .default('practice'),
+      source: source.optional(),
+      refresh: z.boolean().optional(),
+      roadmapId: z
+        .string()
+        .trim()
+        .regex(/^[a-zA-Z0-9_-]{1,80}$/)
+        .optional(),
+      milestoneId: z
+        .string()
+        .trim()
+        .regex(/^[a-zA-Z0-9_-]{1,80}$/)
+        .optional(),
+      startDeck: z.string().trim().min(1).max(120).optional(),
+    }),
+    outputSchema: z.object({
+      commandId: z.uuid(),
+      viewers: z.int().nonnegative(),
+    }),
+  },
 };

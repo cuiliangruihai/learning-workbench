@@ -50,11 +50,15 @@ test(
       'workbench_get_illustration',
       'workbench_get_question',
       'workbench_list_questions',
+      'workbench_navigate',
       'workbench_set_illustration',
     ]);
     assert.deepEqual(
-      listed.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name),
-      ['workbench_set_illustration'],
+      listed
+        .filter((t) => !t.annotations.readOnlyHint)
+        .map((t) => t.name)
+        .sort(),
+      ['workbench_navigate', 'workbench_set_illustration'],
     );
     const call = (name, args) =>
       request('tools/call', {
@@ -105,5 +109,22 @@ test(
       (await call('get_question', { questionId: 'unknown' })).isError,
       true,
     );
+    const navOk = await request('tools/call', {
+      name: 'workbench_navigate',
+      arguments: {
+        view: 'practice',
+        source: 'mock',
+        roadmapId: 'linear-algebra',
+      },
+    });
+    assert.ok(!navOk.isError);
+    assert.equal(navOk.structuredContent.viewers, 0);
+    assert.ok(navOk.structuredContent.commandId);
+    const navBlocked = await request('tools/call', {
+      name: 'workbench_navigate',
+      arguments: { view: 'practice', source: 'vault' },
+    });
+    assert.equal(navBlocked.isError, true);
+    assert.match(navBlocked.content[0].text, /WORKBENCH_AGENT_VAULT/);
   },
 );

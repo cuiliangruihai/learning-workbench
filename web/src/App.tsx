@@ -57,6 +57,7 @@ import { useSlidingIndicator, watchSystemTheme, type ThemeMode } from "@/design-
 import { DEMO_VAULT_FILES, EnglishView, HomeView, useTodayTodos } from "@/home";
 import type { TimelineViewState } from "@/home/TimelineAtlas";
 import { usePractice } from "@/practice/usePractice";
+import { useRemoteNavigation, type RemoteNavigationCommand } from "@/practice/useRemoteNavigation";
 import type { InitialStrategyRequest } from "@/practice/PracticeView";
 import { QuickOpenModal } from "@/shell/QuickOpenModal";
 import { loadPanel } from "./loadPanel";
@@ -175,6 +176,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const [practiceInitialSubject, setPracticeInitialSubject] = useState<string | null>(null);
   const [practiceInitialStrategy, setPracticeInitialStrategy] =
     useState<InitialStrategyRequest | null>(null);
+  const [practiceNavRequest, setPracticeNavRequest] = useState<RemoteNavigationCommand | null>(
+    null,
+  );
   const strategyTokenRef = useRef(0);
   const projects = useProjects(mainView === "home" || mainView === "english" ? mainView : null);
   const [vaultGeneration, setVaultGeneration] = useState(0);
@@ -214,6 +218,29 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const leftTabsRef = useRef<HTMLElement | null>(null);
 
   const english = projects.states.english;
+  const handleRemoteNavigate = useCallback(
+    (cmd: RemoteNavigationCommand) => {
+      if (cmd.view === "practice") {
+        setPracticeInitialSubject(null);
+        setPracticeInitialStrategy(null);
+        if (cmd.source && cmd.source !== practice.source) {
+          void practice.switchSource(cmd.source, Boolean(cmd.refresh), true);
+        } else if (cmd.refresh) {
+          void practice.reload(true, true);
+        }
+        setPracticeNavRequest(cmd);
+      }
+      setMainView(cmd.view);
+    },
+    [practice],
+  );
+
+  useRemoteNavigation(!injectedBackend, handleRemoteNavigate);
+
+  const handleNavigationHandled = useCallback((id: string) => {
+    setPracticeNavRequest((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
   const businessContext = useMemo<BusinessContextSnapshot>(
     () => ({
       is_demo_mode: isDemoMode,
@@ -1676,7 +1703,9 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       practice={practice}
                       initialSubject={practiceInitialSubject}
                       initialStrategy={practiceInitialStrategy}
+                      navigationRequest={practiceNavRequest}
                       onInitialStrategyHandled={() => setPracticeInitialStrategy(null)}
+                      onNavigationHandled={handleNavigationHandled}
                       onOpenWorkbenchNote={(notePath, title) => {
                         const match = notesRef.current.find(
                           (n) => n.path === notePath || n.title === title,

@@ -41,7 +41,7 @@ async function call(name, input) {
 
 const server = new McpServer({ name: 'learning-workbench', version: '0.1.0' });
 for (const [name, tool] of Object.entries(tools)) {
-  const readOnly = name !== 'set_illustration';
+  const readOnly = name !== 'set_illustration' && name !== 'navigate';
   server.registerTool(
     'workbench_' + name,
     {

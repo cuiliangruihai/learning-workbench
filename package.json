@@ -15,6 +15,7 @@
     "build": "node scripts/start-workbench.mjs --build-only --rebuild",
     "build:markdown": "node scripts/build-markdown.mjs",
     "build:quick-ink": "node scripts/build-quick-ink.mjs",
+    "install:desktop": "node scripts/build-desktop.mjs --install",
     "install:quick-ink": "node scripts/build-quick-ink.mjs --install --open",
     "test:markdown": "npm run build:markdown && node scripts/test-markdown.mjs",
     "test:quick-ink": "cd apps/quick-ink && node --run test --",

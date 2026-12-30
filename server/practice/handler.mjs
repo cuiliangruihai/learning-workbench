@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { createPracticeLibrary } from './library.mjs';
 import { readKnowledgeDoc, serveVaultAsset } from './vault-files.mjs';
 
+let agentToolsPromise;
+function loadAgentTools() {
+  agentToolsPromise ??= import('./agent-tools.mjs');
+  return agentToolsPromise;
+}
+
 const OTD_BASELINE_FILE = path.resolve(
   fileURLToPath(new URL('../../', import.meta.url)),
   'work/otd-baseline.json',
@@ -152,7 +158,7 @@ export function createPracticeService(options = {}) {
     void getOtd().catch(() => {});
   }
   const library = createPracticeLibrary(vaultDir, options);
-  const { getRoadmaps, illustrations } = library;
+  const { getRoadmaps, illustrations, navigation } = library;
 
   function bootstrap(bank, port, options) {
     return {
@@ -188,7 +194,14 @@ export function createPracticeService(options = {}) {
     }
     if (path.startsWith('/agent/') && req.method === 'POST') {
       if (!local) fail(403, '互动图解仅限本机访问。');
-      return illustrations.call(path.slice('/agent/'.length), body);
+      const name = path.slice('/agent/'.length);
+      if (name === 'navigate') {
+        const { tools } = await loadAgentTools();
+        const input = tools.navigate.inputSchema.safeParse(body);
+        if (!input.success) fail(400, '请检查导航参数。');
+        return navigation.dispatch(input.data);
+      }
+      return illustrations.call(name, body);
     }
     if (path.startsWith('/otd/'))
       return tabletRequest(await getOtd(), route, params, body);
@@ -277,12 +290,14 @@ export function createPracticeService(options = {}) {
       sendJson(res, 403, { error: '请从工作台页面保存练习记录。' });
       return true;
     }
-    if (route === 'GET /illustration') {
+    if (route === 'GET /illustration' || route === 'GET /navigation') {
       if (
         !isLoopbackAddress(req.socket?.remoteAddress) ||
         (origin && !allowedOrigin)
       ) {
         res.writeHead(204).end();
+      } else if (route === 'GET /navigation') {
+        navigation.subscribe(res);
       } else {
         illustrations.subscribe(searchParams, res);
       }

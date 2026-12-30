@@ -146,9 +146,9 @@ export function usePractice(active = true) {
   );
 
   const reload = useCallback(
-    (refresh = false) => {
+    (refresh = false, forceFull = false) => {
       if (requestId === latest.current)
-        return load(source, refresh ? "refresh" : "load", !active && !data, data);
+        return load(source, refresh ? "refresh" : "load", !active && !data && !forceFull, data);
     },
     [active, data, load, requestId, source],
   );
@@ -188,7 +188,8 @@ export function usePractice(active = true) {
   );
 
   const switchSource = useCallback(
-    (next: DataSourceMode) => load(next, "load", !active),
+    (next: DataSourceMode, refresh = false, forceFull = false) =>
+      load(next, refresh ? "refresh" : "load", !active && !forceFull),
     [active, load],
   );
   const resetMock = useCallback(() => load("mock", "reset"), [load]);

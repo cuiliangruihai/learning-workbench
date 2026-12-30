@@ -32,11 +32,14 @@ import { LazyRichText } from "./LazyRichText";
 import { RoadmapModal, type RoadmapModalMode } from "./RoadmapModal";
 import { SubjectGraph } from "./SubjectGraph";
 import { SubjectSpotSvg } from "./SubjectSpotSvg";
+import type { RemoteNavigationCommand } from "../useRemoteNavigation";
 
 interface RoadmapPanelProps {
   source: DataSourceMode;
   questions: QuestionItem[];
   resetSignal?: number;
+  navigationRequest?: RemoteNavigationCommand | null;
+  onNavigationHandled?: (id: string) => void;
   onStartMilestone: (milestone: RoadmapMilestone, matched: QuestionItem[]) => void;
   onOpenKnowledge?: (title: string) => void;
   onPrefetchSession?: () => void;
@@ -48,6 +51,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   source,
   questions,
   resetSignal = 0,
+  navigationRequest,
+  onNavigationHandled,
   onStartMilestone,
   onOpenKnowledge,
   onPrefetchSession,
@@ -69,6 +74,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   const [modalMode, setModalMode] = useState<RoadmapModalMode | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const refreshedNavIdRef = React.useRef<string | null>(null);
 
   const api = practiceApi[source];
 
@@ -93,6 +99,47 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   useEffect(() => {
     void loadRoadmaps();
   }, [loadRoadmaps, resetSignal]);
+
+  useEffect(() => {
+    if (!navigationRequest) return;
+    if (navigationRequest.refresh && refreshedNavIdRef.current !== navigationRequest.id) {
+      refreshedNavIdRef.current = navigationRequest.id;
+      void loadRoadmaps();
+      return;
+    }
+    if (loading) return;
+    const targetRoadmap = navigationRequest.roadmapId
+      ? roadmaps.find((r) => r.id === navigationRequest.roadmapId)
+      : roadmaps[0];
+    if (targetRoadmap) {
+      setActiveId(targetRoadmap.id);
+      setEditingMaterial(false);
+      setEditingNote(false);
+      const targetMilestone = navigationRequest.milestoneId
+        ? targetRoadmap.milestones.find((m) => m.id === navigationRequest.milestoneId)
+        : undefined;
+      if (targetMilestone) {
+        setSelectedMilestoneId(targetMilestone.id);
+        const hasMaterial = Boolean(targetMilestone.material.trim());
+        setActiveDocTab(
+          !hasMaterial && targetMilestone.knowledgeLinks.length
+            ? targetMilestone.knowledgeLinks[0]
+            : "__material__",
+        );
+        setView("material");
+      } else if (navigationRequest.roadmapId) {
+        setSelectedMilestoneId(null);
+        setView("map");
+      } else {
+        setSelectedMilestoneId(null);
+        setView("gallery");
+      }
+    } else {
+      setSelectedMilestoneId(null);
+      setView("gallery");
+    }
+    onNavigationHandled?.(navigationRequest.id);
+  }, [navigationRequest, loading, roadmaps, loadRoadmaps, onNavigationHandled]);
 
   const activeRoadmap = useMemo(
     () => roadmaps.find((r) => r.id === activeId) ?? roadmaps[0] ?? null,

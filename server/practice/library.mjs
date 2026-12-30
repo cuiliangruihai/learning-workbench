@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createIllustrations } from './illustrations.mjs';
+import { createNavigation } from './navigation.mjs';
 import { PracticeInkStore } from './ink-store.mjs';
 import { MOCK_QUESTIONS, createInitialMockState } from './mock-data.mjs';
 import { loadVaultQuestions } from './parser.mjs';
@@ -219,11 +220,13 @@ export function createPracticeLibrary(vaultDir, options) {
   const illustrations = createIllustrations((source) =>
     forSource(source).readForIllustrations(),
   );
+  const navigation = createNavigation();
 
   return {
     forSource,
     getRoadmaps,
     illustrations,
+    navigation,
     close() {
       files?.close();
     },

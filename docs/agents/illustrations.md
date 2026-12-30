@@ -74,6 +74,16 @@ JSON
 - 为 2 至 64 个状态分别提供 label、caption 和 marks。少量离散状态按 label 切换。数值变量用 `slider` 指定变量名，逐帧预计算取值和图形，label 写实际值。可参考[两个可运行的例子](../../scripts/illustration-examples.mjs)。命令行 JSON 较长时用 `-` 从标准输入读取。
 - 连接失败先核对端口、服务版本和依赖。网页已打开时无需刷新。看不到单题图时，核对题库和题号，打开核对区，检查图解是否收起。局域网设备不接收图解。
 
+## 切换学习视图（远程聚焦）
+
+外部 Agent 也可通过 `workbench_navigate`（命令行去掉 `workbench_` 前缀）把已打开的 Web 版或 `/Applications/MyWorld.app` 切到指定视图、题库来源、学科章节或题组，配合 `spacectl` 切换桌面即可把学习者视野直接带到目标内容：
+
+```sh
+WORKBENCH_AGENT_VAULT=1 node scripts/workbench-mcp.mjs --call navigate '{"view":"practice","source":"vault","refresh":true,"roadmapId":"linear-algebra","milestoneId":"m-1-1-mul"}'
+```
+
+返回 `{ "commandId": "...", "viewers": 1 }`；`viewers` 为 `0` 表示当前没有打开的工作台窗口接收该指令。窗口位于后台桌面时同样保持订阅，因此可先翻页再切桌。
+
 ## 数据范围
 
 工具默认只可查询模拟库和操作首页图解。只有学习者主动在客户端启动环境中设置 `WORKBENCH_AGENT_VAULT=1` 才通过工具开放真实题库。Agent 不应自行开启。授权后题干、选项、题目结构、参考答案、解析、知识点、错题状态和最近五次结果（对错、时间、提示使用情况）可进入外部 Agent 的上下文。工具不返回历史作答文本、笔迹、个人反思或笔记文件。核对区连接可用于定位当前题目，图解控件的操作留在浏览器。

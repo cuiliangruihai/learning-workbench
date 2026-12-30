@@ -8,6 +8,7 @@ import "./practice.css";
 import { buildStrategyPlans, type LearningStrategyKey } from "./strategies";
 import type { PracticeSettings, QuestionType } from "./types";
 import type { Practice } from "./usePractice";
+import type { RemoteNavigationCommand } from "./useRemoteNavigation";
 
 const SessionRunner = loadPanel(() =>
   import("./components/SessionRunner").then((module) => module.SessionRunner),
@@ -22,7 +23,9 @@ export interface PracticeViewProps {
   practice: Practice;
   initialSubject?: string | null;
   initialStrategy?: InitialStrategyRequest | null;
+  navigationRequest?: RemoteNavigationCommand | null;
   onInitialStrategyHandled?: () => void;
+  onNavigationHandled?: (id: string) => void;
   onOpenWorkbenchNote?: (path: string, title: string) => void;
 }
 
@@ -30,7 +33,9 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   practice,
   initialSubject,
   initialStrategy,
+  navigationRequest,
   onInitialStrategyHandled,
+  onNavigationHandled,
   onOpenWorkbenchNote,
 }) => {
   const { source, data, loading, refreshing, error } = practice;
@@ -42,6 +47,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const handledStrategyToken = useRef<number | null>(null);
+  const [roadmapNav, setRoadmapNav] = useState<RemoteNavigationCommand | null>(null);
 
   useEffect(() => {
     if (!initialStrategy || !data) return;
@@ -61,6 +67,33 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     }
     onInitialStrategyHandled?.();
   }, [initialStrategy, data, onInitialStrategyHandled]);
+
+  useEffect(() => {
+    if (!navigationRequest) return;
+    if (loading || refreshing || !data) return;
+    if (navigationRequest.source && source !== navigationRequest.source) return;
+
+    if (navigationRequest.startDeck) {
+      const target = navigationRequest.startDeck.trim().toLowerCase();
+      const matched = data.questions.filter((q) =>
+        [q.deck, q.subject, q.sourceTitle].some((f) => f.trim().toLowerCase() === target),
+      );
+      if (matched.length > 0) {
+        setActiveSession({
+          mode: "drill",
+          label: navigationRequest.startDeck,
+          questions: matched,
+          hasFilter: true,
+        });
+      }
+      onNavigationHandled?.(navigationRequest.id);
+      return;
+    }
+
+    setActiveSession(null);
+    setRoadmapNav(navigationRequest);
+    onNavigationHandled?.(navigationRequest.id);
+  }, [navigationRequest, source, loading, refreshing, data, onNavigationHandled]);
 
   const handlePrefetchSession = useCallback(() => {
     void SessionRunner.preload();
@@ -135,6 +168,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               refreshing={refreshing}
               roadmapResetKey={practice.scopeId}
               initialSubject={initialSubject}
+              roadmapNavigation={roadmapNav}
+              onRoadmapNavigationHandled={(id) =>
+                setRoadmapNav((prev) => (prev?.id === id ? null : prev))
+              }
               onSwitchSource={practice.switchSource}
               onResetMock={practice.resetMock}
               onRefresh={() => void practice.reload(true)}

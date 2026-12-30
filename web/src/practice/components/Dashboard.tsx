@@ -12,6 +12,7 @@ import type {
 } from "../types";
 import { interleaveQuestions } from "../drill";
 import { RoadmapPanel } from "./RoadmapPanel";
+import type { RemoteNavigationCommand } from "../useRemoteNavigation";
 
 type NavTab = "drill" | "settings";
 
@@ -21,6 +22,8 @@ interface DashboardProps {
   refreshing: boolean;
   roadmapResetKey?: number;
   initialSubject?: string | null;
+  roadmapNavigation?: RemoteNavigationCommand | null;
+  onRoadmapNavigationHandled?: (id: string) => void;
   onSwitchSource: (next: DataSourceMode) => void;
   onResetMock: () => void;
   onRefresh: () => void;
@@ -43,6 +46,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   refreshing,
   roadmapResetKey = 0,
   initialSubject,
+  roadmapNavigation,
+  onRoadmapNavigationHandled,
   onSwitchSource,
   onResetMock,
   onRefresh,
@@ -73,6 +78,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
       setTab("drill");
     }
   }, [initialSubject]);
+
+  useEffect(() => {
+    if (roadmapNavigation) {
+      setTab("drill");
+    }
+  }, [roadmapNavigation]);
 
   useEffect(() => {
     if (selectedSubject && !subjectsList.some((s) => s.subject === selectedSubject)) {
@@ -226,6 +237,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               source={source}
               questions={questionsList}
               resetSignal={roadmapResetKey}
+              navigationRequest={roadmapNavigation}
+              onNavigationHandled={onRoadmapNavigationHandled}
               onStartMilestone={(milestone, matched) =>
                 onStartSession("drill", milestone.title, matched, true, { skipAutoFsrs: true })
               }
