@@ -24,7 +24,7 @@
 
 三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、Prettier、macOS 离线回放、手写样例和 QuickInk 原生程序也按内容缓存。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
 
-`npm run build` 和 `npm start` 共用[构建入口](../scripts/start-workbench.mjs)。前者每次都执行 Web 工作区的类型检查和 Vite 打包。后者在构建输入未变、入口页面及其引用的资源仍存在时直接启动服务。需要强制重建并启动时运行 `npm start -- --rebuild`。
+`npm run build` 和 `npm start` 共用[构建入口](../scripts/start-workbench.mjs)。前者每次都执行 Web 工作区的类型检查和 Vite 打包。后者在构建输入和 `web/dist/` 文件内容均未变化时直接启动服务。首页、编辑器、终端或按需加载的资源缺失时会重新构建。需要强制重建并启动时运行 `npm start -- --rebuild`。
 
 ### 检查日志与排错
 
@@ -245,6 +245,10 @@ npm run test:visual
 ```
 
 ## 桌面端测试
+
+在 macOS 上运行 `node scripts/build-desktop.mjs` 可只编译并保留当前应用。运行 `npm run install:desktop` 会更新并签名现有的 `/Applications/MyWorld.app`，若应用正在运行会重启。两条命令都检查前端类型，复用与 `npm start` 相同的前端缓存。需要重新打包前端时，在命令前加 `WORKBENCH_FORCE_BUILD=1`。
+
+日常安装使用 [Cargo 的 desktop 配置](../Cargo.toml)，首次编译会在 `target/desktop/` 单独构建依赖。之后只改前端时，Cargo 只需重新嵌入资源并链接可执行文件。此配置启用增量编译，关闭跨包链接时优化，生成的程序稍大。需要更小的程序时运行 `npm run install:desktop -- --release`，沿用原有的 release 配置和 `target/release/` 缓存。
 
 只改 Rust 笔记卡片解析或复习算法时，可先在仓库根目录运行 `cargo test --locked -p mw-learn`，跳过桌面壳和 SQLite 索引的编译。只检查类型时用 `cargo check --locked -p mw-learn --tests`。修改其他模块时，把包名换成 `mw-core`、`mw-vault` 或 `mw-index`。单包测试不会验证依赖它的上层模块，提交前再运行完整的 Rust 测试。
 

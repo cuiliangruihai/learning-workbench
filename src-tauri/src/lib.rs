@@ -278,8 +278,13 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
         ])
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(mobile)]
+#[tauri::mobile_entry_point]
 pub fn run() {
+    run_with_context(tauri::generate_context!());
+}
+
+pub fn run_with_context(context: tauri::Context<tauri::Wry>) {
     let app_state = AppState::new();
 
     with_commands(tauri::Builder::default())
@@ -322,6 +327,6 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running MyWorld Editor");
 }

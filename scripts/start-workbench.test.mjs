@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildDesktopBinary } from './build-desktop.mjs';
 import {
   computeWebBuildFingerprint,
   ensureWebBuild,
@@ -177,18 +178,74 @@ test('writeWebBuildStamp 写入的指纹可被后续启动直接复用，且路�
   assert.equal(hasCompleteDist(root), false);
 });
 
-test('独立编辑器入口及其资源参与构建缓存检查', (t) => {
+for (const entry of ['editor', 'terminal']) {
+  test(`${entry} 入口及其资源参与构建缓存检查`, (t) => {
+    const { root, write } = makeWorkspace(t);
+    writeFakeDist(write);
+    const previous = computeWebBuildFingerprint(root, {});
+    write(`web/${entry}.html`, `<script src="/src/${entry}.tsx"></script>`);
+    assert.notEqual(computeWebBuildFingerprint(root, {}), previous);
+    assert.equal(hasCompleteDist(root), false);
+    write(
+      `web/dist/${entry}.html`,
+      `<script src="/assets/${entry}.js"></script>`,
+    );
+    assert.equal(hasCompleteDist(root), false);
+    write(`web/dist/assets/${entry}.js`, 'export {};');
+    assert.equal(hasCompleteDist(root), true);
+  });
+}
+
+test('按需加载的资源被修改或删除、构建环境改变时不复用旧产物', (t) => {
+  const { root, write } = makeWorkspace(t);
+  const chunk = 'web/dist/assets/lazy.js';
+  function build(env = {}) {
+    return ensureWebBuild({
+      root,
+      env,
+      runBuild() {
+        writeFakeDist(write);
+        write(chunk, 'export default 1');
+      },
+    }).rebuilt;
+  }
+  assert.equal(build(), true);
+  assert.equal(build(), false);
+  write(chunk, 'export default 2');
+  assert.equal(build(), true);
+  fs.unlinkSync(path.join(root, chunk));
+  assert.equal(build(), true);
+  assert.equal(build({ NODE_ENV: 'development' }), true);
+});
+
+test('桌面端复用前端产物时仍检查类型，安装程序取自选定的 Cargo 配置', (t) => {
   const { root, write } = makeWorkspace(t);
   writeFakeDist(write);
-  const previous = computeWebBuildFingerprint(root, {});
-  write(
-    'web/editor.html',
-    '<script src="/src/editor/standalone.tsx"></script>',
-  );
-  assert.notEqual(computeWebBuildFingerprint(root, {}), previous);
-  assert.equal(hasCompleteDist(root), false);
-  write('web/dist/editor.html', '<script src="/assets/editor.js"></script>');
-  assert.equal(hasCompleteDist(root), false);
-  write('web/dist/assets/editor.js', 'export {};');
-  assert.equal(hasCompleteDist(root), true);
+  writeWebBuildStamp(root);
+  write('web/src/main.test.tsx', 'test("typecheck me");');
+  const binary = 'myworld-workbench';
+  for (const profile of ['desktop', 'release']) {
+    const calls = [];
+    function run(command, args, { cwd }) {
+      calls.push([command, args, cwd]);
+      if (command === 'cargo') write(`target/${profile}/${binary}`, 'app');
+    }
+    const built = buildDesktopBinary(root, {
+      run,
+      ...(profile === 'release' && { release: true }),
+    });
+    assert.equal(built, path.join(root, 'target', profile, binary));
+    assert.deepEqual(calls[0], [
+      process.execPath,
+      ['--run', 'typecheck'],
+      path.join(root, 'web'),
+    ]);
+    const [command, args, cwd] = calls[1];
+    assert.equal(command, 'cargo');
+    assert.equal(cwd, root);
+    assert.equal(args[args.indexOf('--profile') + 1], profile);
+    assert.equal(args[args.indexOf('--bin') + 1], binary);
+    assert.equal(args[args.indexOf('--features') + 1], 'custom-protocol');
+    assert.ok(args.includes('--locked'));
+  }
 });
