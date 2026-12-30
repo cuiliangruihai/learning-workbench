@@ -31,11 +31,19 @@ test('roadmap store handles mock seed, persistence, reset, and vault isolation',
   try {
     const store = createRoadmapStore({ vaultDir: dir, mockRoadmapsPath });
     const seeded = store.list('mock');
-    assert.equal(seeded.length, 1);
+    assert.equal(seeded.length, 3);
+    assert.deepEqual(
+      seeded.map((item) => item.id),
+      ['linear-algebra', 'calculus', 'probability-statistics'],
+    );
     assert.equal(seeded[0].id, 'linear-algebra');
     assert.equal(seeded[0].clusters.length, 4);
     assert.equal(seeded[0].milestones.length, 14);
     assert.equal(seeded[0].edges.length, 18);
+    assert.equal(seeded[1].clusters.length, 4);
+    assert.equal(seeded[1].milestones.length, 12);
+    assert.equal(seeded[2].clusters.length, 4);
+    assert.equal(seeded[2].milestones.length, 10);
     assert.ok(seeded[0].edges.some((e) => e.type === 'equivalence'));
     assert.deepEqual(store.list('vault'), []);
 
@@ -232,17 +240,17 @@ test('roadmap store validates IDs, dependencies, and missing targets', () => {
       title: '线性代数（修订）',
       milestones: [{ id: 'm1', title: '空间与变换' }],
     });
-    assert.equal(updated.roadmaps.length, 1);
+    assert.equal(updated.roadmaps.length, 3);
     assert.equal(updated.roadmap.title, '线性代数（修订）');
 
-    // Adding another mock roadmap keeps both and deleting removes one.
-    const second = store.save('mock', {
-      id: 'calc',
-      title: '微积分',
-      milestones: [{ id: 'c1', title: '极限' }],
+    // Adding another mock roadmap keeps all existing entries and deleting removes one.
+    const fourth = store.save('mock', {
+      id: 'os-extra',
+      title: '操作系统',
+      milestones: [{ id: 'o1', title: '进程' }],
     });
-    assert.equal(second.roadmaps.length, 2);
-    assert.equal(store.remove('mock', 'calc').roadmaps.length, 1);
+    assert.equal(fourth.roadmaps.length, 4);
+    assert.equal(store.remove('mock', 'os-extra').roadmaps.length, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
