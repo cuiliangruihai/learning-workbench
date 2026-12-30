@@ -3,7 +3,7 @@ import { URL } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from './fixtures.mjs';
 
-test('独立 Markdown 默认实时预览，不显示模式切换、插入工作台和保存按钮', async ({
+test('独立 Markdown 默认实时预览，不显示模式切换、插入工作台、保存和另存为按钮', async ({
   page,
   connectEnglish,
 }) => {
@@ -16,12 +16,11 @@ test('独立 Markdown 默认实时预览，不显示模式切换、插入工作�
   await expect(page.locator('.cm-content')).toBeEditable();
   expect(api).toEqual([]);
   const editor = page.locator('.md-tool');
-  for (const name of ['预览', '阅读', '源码', '插入工作台', '保存']) {
+  for (const name of ['预览', '阅读', '源码', '插入工作台', '保存', '另存为']) {
     await expect(editor.getByRole('button', { name })).toHaveCount(0);
   }
   await expect(editor.getByRole('button', { name: '新建' })).toBeVisible();
   await expect(editor.getByRole('button', { name: '打开' })).toBeVisible();
-  await expect(editor.getByRole('button', { name: '另存为' })).toBeVisible();
   await page.locator('.cm-content').click();
   await page.keyboard.insertText('# 一篇笔记');
   await expect(editor.getByLabel('未保存')).toBeVisible();

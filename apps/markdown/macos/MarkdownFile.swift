@@ -81,7 +81,7 @@ final class MarkdownFile {
   private func write(_ content: String, to url: URL, checkOriginal: Bool, reply: @escaping Reply) {
     do {
       if checkOriginal, try Data(contentsOf: url) != saved {
-        DispatchQueue.main.async { reply(nil, "文件已在外部修改，请另存为。") }
+        DispatchQueue.main.async { reply(nil, "文件已在外部修改，已暂停自动保存。") }
         return
       }
       let data = Data(content.utf8)
@@ -90,7 +90,7 @@ final class MarkdownFile {
       saved = data
       DispatchQueue.main.async { reply(url.lastPathComponent, nil) }
     } catch {
-      DispatchQueue.main.async { reply(nil, "保存失败，请检查文件权限或另存为。") }
+      DispatchQueue.main.async { reply(nil, "保存失败，请检查文件权限。") }
     }
   }
 }

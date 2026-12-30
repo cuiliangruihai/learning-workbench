@@ -186,7 +186,9 @@ export function StandaloneEditor({ session, files: injected }: Props) {
             ? "open"
             : key === "s"
               ? e.shiftKey
-                ? "saveAs"
+                ? session
+                  ? "saveAs"
+                  : null
                 : "save"
               : null;
       if (!action) return;
@@ -215,7 +217,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     function nativeAction(event: Event) {
       const action = (event as CustomEvent).detail;
       if (action === "openFile" && native) void commands.current("openFile");
-      else if (["save", "saveAs", "open", "new"].includes(action)) void commands.current(action);
+      else if (["save", "open", "new"].includes(action)) void commands.current(action);
     }
     window.addEventListener("keydown", command, true);
     window.addEventListener("beforeunload", beforeUnload);
@@ -240,11 +242,16 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   }, [native, session]);
   const actions = linked
     ? ([["save", "保存", Save]] as const)
-    : ([
-        ["new", "新建", FilePlus],
-        ["open", "打开", FolderOpen],
-        ["saveAs", "另存为", SaveAll],
-      ] as const);
+    : session
+      ? ([
+          ["new", "新建", FilePlus],
+          ["open", "打开", FolderOpen],
+          ["saveAs", "另存为", SaveAll],
+        ] as const)
+      : ([
+          ["new", "新建", FilePlus],
+          ["open", "打开", FolderOpen],
+        ] as const);
   return (
     <div className="md-layout">
       <main className="mw-app md-tool">

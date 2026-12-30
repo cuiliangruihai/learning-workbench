@@ -37,7 +37,7 @@ func fail(_ message: String) -> Never {
   }
   guard
     try await js(
-      "!document.querySelector('[title=实时预览]') && !document.querySelector('[title=阅读模式]') && !document.querySelector('[title=纯源码模式]') && !document.querySelector('.md-dock') && !document.querySelector('[aria-label=保存]')"
+      "!document.querySelector('[title=实时预览]') && !document.querySelector('[title=阅读模式]') && !document.querySelector('[title=纯源码模式]') && !document.querySelector('.md-dock') && !document.querySelector('[aria-label=保存]') && !document.querySelector('[aria-label=另存为]')"
     )
   else { fail("Removed toolbar controls are still visible") }
   _ = try await editor.evaluateJavaScript(

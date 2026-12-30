@@ -157,7 +157,6 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     let file = menu("文件")
     for (title, key, action) in [
       ("新建", "n", "new"), ("打开…", "o", "open"), ("保存", "s", "save"),
-      ("另存为…", "S", "saveAs"),
     ] {
       let item = file.addItem(
         withTitle: title, action: #selector(menuAction(_:)), keyEquivalent: key)
@@ -331,13 +330,13 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
       }
       requestedFile = nil
       file.open(url, in: window, reply: reply)
-    case "save", "saveAs":
+    case "save":
       guard !saving, let content = body["content"] as? String else {
         reply(nil, "保存失败，请重试。")
         return
       }
       saving = true
-      file.save(content, asCopy: action == "saveAs", in: window) { result, error in
+      file.save(content, asCopy: false, in: window) { result, error in
         self.saving = false
         reply(result, error)
       }
