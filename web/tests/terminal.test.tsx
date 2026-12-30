@@ -1,10 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ITerminalOptions } from "@xterm/xterm";
+import { applyTheme } from "@/design-system";
 import { TerminalWorkspace } from "@/terminal/TerminalWorkspace";
 import { TerminalDock } from "@/terminal/TerminalDock";
 import { positionTerminal, terminal } from "@/terminal/ipc";
 
-const { emit, handlers, input, focus, output } = vi.hoisted(() => ({
+const { emit, handlers, input, focus, output, screens } = vi.hoisted(() => ({
+  screens: [] as ITerminalOptions[],
   emit: vi.fn(),
   handlers: new Map<string, (event: { payload: string }) => void>(),
   input: [] as ((data: string) => void)[],
@@ -41,7 +44,9 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 95;
     rows = 32;
-    options = {};
+    constructor(public options: ITerminalOptions) {
+      screens.push(options);
+    }
     open() {}
     loadAddon() {}
     dispose() {}
@@ -60,11 +65,58 @@ vi.mock("@xterm/xterm", () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   input.length = 0;
+  screens.length = 0;
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  applyTheme("light");
+});
 
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+it("终端就绪时同步工作台当前主题，面板收起时也保持同步", async () => {
+  applyTheme("dark");
+  render(<TerminalDock open={false} onHide={vi.fn()} />);
+  handlers.get("terminal-ready")!({ payload: "" });
+  expect(emit).toHaveBeenCalledWith("terminal", "terminal-theme", "dark");
+  applyTheme("light");
+  await waitFor(() => expect(emit).toHaveBeenLastCalledWith("terminal", "terminal-theme", "light"));
+});
+
+it("切换主题时所有终端原地换色，保留当前会话和后台标签", async () => {
+  render(
+    <>
+      <style>{`
+        :root { --background-primary: #fafafa; --text-normal: #222222; }
+        :root.theme-dark { --background-primary: #222222; --text-normal: #fafafa; --text-accent: #ee9966; }
+      `}</style>
+      <TerminalWorkspace />
+    </>,
+  );
+  await screen.findByDisplayValue("/project");
+  expect(emit).toHaveBeenCalledWith("main", "terminal-ready");
+  click("Shell");
+  click("新建终端");
+  click("Codex");
+  expect(screens).toHaveLength(2);
+  expect(screens[0].theme).toMatchObject({ background: "#fafafa", foreground: "#222222" });
+  const changeTheme = handlers.get("terminal-theme")!;
+  changeTheme({ payload: "dark" });
+  await waitFor(() => {
+    for (const screen of screens) {
+      expect(screen.theme).toMatchObject({
+        background: "#222222",
+        foreground: "#fafafa",
+        cursor: "#ee9966",
+      });
+    }
+  });
+  changeTheme({ payload: "light" });
+  await waitFor(() => expect(screens[1].theme?.background).toBe("#fafafa"));
+  expect(terminal.start).toHaveBeenCalledTimes(2);
+  expect(terminal.close).not.toHaveBeenCalled();
+});
 
 it("按目录启动独立标签，切换和收起不会结束会话，关闭只清理目标标签", async () => {
   render(<TerminalWorkspace />);

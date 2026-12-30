@@ -7,19 +7,33 @@ body,
 }
 
 .terminal-workspace {
-  --muted: #b5b3ad;
-  --line: #3b3a37;
-  --accent: #ffaf87;
+  --terminal-red: #b8363a;
+  --terminal-green: #28733c;
+  --terminal-yellow: #965700;
+  --terminal-blue: #3256b2;
+  --terminal-magenta: #994486;
+  --terminal-cyan: #087476;
   display: flex;
   flex-direction: column;
   height: 100%;
-  color-scheme: dark;
-  color: #eeeeec;
-  background: #191918;
-  font:
-    13px -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
+  box-sizing: border-box;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  font: 13px var(--font-interface);
+}
+.theme-dark .terminal-workspace {
+  --terminal-red: #ffaaa7;
+  --terminal-green: #9de4a4;
+  --terminal-yellow: #ffda8d;
+  --terminal-blue: #a3caff;
+  --terminal-magenta: #edb1e0;
+  --terminal-cyan: #94e1db;
+}
+.terminal-workspace[data-layout="right"] {
+  border-left: 1px solid var(--background-modifier-border);
+}
+.terminal-workspace[data-layout="bottom"] {
+  border-top: 1px solid var(--background-modifier-border);
 }
 .terminal-workspace button,
 .terminal-label,
@@ -32,7 +46,7 @@ body,
   border: 0;
   background: none;
   font: inherit;
-  color: var(--muted);
+  color: var(--text-muted);
   padding: 0 8px;
   height: 30px;
 }
@@ -40,12 +54,12 @@ body,
   cursor: pointer;
   border-radius: 5px;
 }
-.terminal-workspace button:hover {
-  color: #eeeeec;
-  background: #31312e;
+.terminal-workspace button:enabled:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
 }
 .terminal-workspace button:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--text-accent);
   outline-offset: -1px;
 }
 .terminal-workspace header,
@@ -58,10 +72,18 @@ body,
   align-items: center;
 }
 .terminal-workspace header {
-  padding: 0 8px;
-  flex: 0 0 40px;
-  border-bottom: 0.5px solid var(--line);
-  background: #21211f;
+  padding: 0 10px;
+  flex: 0 0 42px;
+  gap: 4px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.terminal-label {
+  padding: 0 6px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+.terminal-label svg {
+  color: var(--text-accent);
 }
 .terminal-actions {
   margin-left: auto;
@@ -69,26 +91,42 @@ body,
 .terminal-tabs {
   overflow-x: auto;
   height: 100%;
+  gap: 4px;
   scrollbar-width: none;
 }
 .terminal-tabs::-webkit-scrollbar {
   display: none;
 }
 .terminal-tab {
-  height: 100%;
-  padding: 0 4px;
+  height: 26px;
+  padding: 0 4px 0 0;
   box-sizing: border-box;
-  border-bottom: 2px solid transparent;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+}
+.terminal-tab:hover {
+  background: var(--background-modifier-hover);
+}
+.terminal-tab button:first-child {
+  height: 100%;
+  padding: 0 7px 0 10px;
+}
+.terminal-tab button:first-child:hover {
+  background: none;
 }
 .terminal-tab button:last-child {
-  height: 22px;
-  padding: 4px;
+  height: 18px;
+  padding: 3px;
+  color: var(--text-faint);
 }
 .terminal-tab[data-active="true"] {
-  border-color: var(--accent);
+  background: var(--background-primary-alt);
+  border-color: var(--background-modifier-border);
 }
 .terminal-tab[data-active="true"] button:first-child {
-  color: #eeeeec;
+  color: var(--text-normal);
+  font-weight: 500;
 }
 .terminal-launcher {
   width: min(410px, 86%);
@@ -105,31 +143,36 @@ body,
   background: transparent;
   padding: 8px 0;
   border: 0;
-  border-bottom: 0.5px solid #62605b;
+  border-bottom: 1px solid var(--background-modifier-border);
   color: inherit;
-  font:
-    13px Menlo,
-    monospace;
+  caret-color: var(--text-accent);
+  font: 13px var(--font-monospace);
   outline: none;
 }
 .terminal-launcher input:focus {
-  border-color: var(--accent);
+  border-color: var(--text-accent);
+}
+.terminal-launcher input::selection {
+  background: var(--text-selection);
+}
+.terminal-launcher [role="alert"] {
+  color: var(--text-error);
 }
 .terminal-tools {
   margin-top: 20px;
   gap: 14px;
 }
 .terminal-tools button {
-  color: #eeeeec;
+  color: var(--text-normal);
   font-size: 14px;
   padding: 0 4px;
 }
-.terminal-tools svg,
+.terminal-tools button:enabled svg,
 .terminal-status button {
-  color: var(--accent);
+  color: var(--text-accent);
 }
 .terminal-tools button:disabled {
-  color: #7c7b74;
+  color: var(--text-faint);
   cursor: default;
 }
 .terminal-session:not([hidden]) {
@@ -147,11 +190,11 @@ body,
   height: 100%;
 }
 .terminal-screen .xterm .xterm-viewport {
-  background-color: #191918;
+  background-color: var(--background-primary);
 }
 .terminal-status {
   gap: 12px;
-  color: var(--muted);
+  color: var(--text-muted);
   overflow-wrap: anywhere;
   max-height: 35%;
   overflow-y: auto;

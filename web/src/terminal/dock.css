@@ -1,13 +1,13 @@
 .terminal-dock {
   flex: 0 0 clamp(480px, 46vw, 860px);
-  background: var(--mw-drawer-bg);
+  background: var(--background-primary);
   display: grid;
   place-items: center;
   font-size: 14px;
 }
 
 .terminal-dock button {
-  color: var(--mw-accent);
+  color: var(--text-accent);
   border: 0;
   background: none;
   cursor: pointer;

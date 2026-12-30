@@ -1,16 +1,31 @@
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { resolveDocumentTheme, subscribeDocumentTheme } from "@/tablet/documentTheme";
 import { positionTerminal, type Placement } from "./ipc";
 import "./dock.css";
 
 // Serialize native view creation and placement, including a collapse during startup.
 let placement = Promise.resolve();
 
+function syncTheme() {
+  void emitTo("terminal", "terminal-theme", resolveDocumentTheme());
+}
+
 export function TerminalDock({ open, onHide }: { open: boolean; onHide: () => void }) {
   const host = useRef<HTMLElement>(null);
   const [layout, setLayout] = useState<Placement>("right");
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    // A new child loads asynchronously and can miss events sent during creation.
+    const ready = listen("terminal-ready", syncTheme);
+    const stop = subscribeDocumentTheme(syncTheme);
+    return () => {
+      stop();
+      void ready.then((unlisten) => unlisten());
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = listen<Placement | "hide">("terminal-layout", ({ payload }) => {
@@ -45,6 +60,7 @@ export function TerminalDock({ open, onHide }: { open: boolean; onHide: () => vo
             : null;
         try {
           await positionTerminal(bounds, !!bounds && !visible);
+          if (bounds && !visible) syncTheme();
           visible = !!bounds;
         } catch {
           if (!disposed) setFailed(true);

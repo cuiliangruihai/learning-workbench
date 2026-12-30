@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { emitTo } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { applyTheme } from "@/design-system";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -30,6 +31,10 @@ export function TerminalWorkspace() {
   const activeTab = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const themeListener = listen("terminal-theme", ({ payload }) => {
+      if (payload === "light" || payload === "dark") applyTheme(payload);
+    });
+    void themeListener.then(() => emitTo("main", "terminal-ready"));
     void terminal.directory().then(setDirectory, (e) => setError(String(e)));
     function shortcut(e: KeyboardEvent) {
       if (e.ctrlKey && e.code === "Backquote" && !e.isComposing) {
@@ -39,7 +44,10 @@ export function TerminalWorkspace() {
       }
     }
     window.addEventListener("keydown", shortcut, true);
-    return () => window.removeEventListener("keydown", shortcut, true);
+    return () => {
+      window.removeEventListener("keydown", shortcut, true);
+      void themeListener.then((stop) => stop());
+    };
   }, []);
 
   useEffect(() => {

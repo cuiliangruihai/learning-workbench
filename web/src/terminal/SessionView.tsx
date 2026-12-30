@@ -1,11 +1,44 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { subscribeDocumentTheme } from "@/tablet/documentTheme";
 import { terminal, type Tool } from "./ipc";
 import "@xterm/xterm/css/xterm.css";
 
 export type Session = { id: number; tool: Tool; directory: string; title: string };
+
+function terminalTheme(element: HTMLElement): ITheme {
+  const style = getComputedStyle(element);
+  const token = (name: string) => style.getPropertyValue(name).trim();
+  const background = token("--background-primary");
+  const foreground = token("--text-normal");
+  return {
+    background,
+    foreground,
+    cursor: token("--text-accent"),
+    cursorAccent: background,
+    selectionBackground: `rgba(${token("--interactive-accent-rgb")}, 0.26)`,
+    selectionInactiveBackground: `rgba(${token("--interactive-accent-rgb")}, 0.13)`,
+    selectionForeground: foreground,
+    black: "#1f1e1b",
+    red: token("--color-red"),
+    green: token("--color-green"),
+    yellow: token("--color-yellow"),
+    blue: token("--color-blue"),
+    magenta: `rgb(${token("--cb-indent-5")})`,
+    cyan: `rgb(${token("--cb-indent-6")})`,
+    white: "#eceae2",
+    brightBlack: token("--text-muted"),
+    brightRed: token("--terminal-red"),
+    brightGreen: token("--terminal-green"),
+    brightYellow: token("--terminal-yellow"),
+    brightBlue: token("--terminal-blue"),
+    brightMagenta: token("--terminal-magenta"),
+    brightCyan: token("--terminal-cyan"),
+    brightWhite: "#fdfcfa",
+  };
+}
 
 export function SessionView({
   session,
@@ -29,18 +62,17 @@ export function SessionView({
       lineHeight: 1.2,
       cursorBlink: true,
       scrollback: 5000,
-      theme: {
-        background: "#191918",
-        foreground: "#eeeeec",
-        cursor: "#ffaf87",
-        selectionBackground: "#484848",
-      },
+      minimumContrastRatio: 4.5,
+      theme: terminalTheme(element),
       linkHandler: { activate() {} },
     });
     emulator.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(element);
+    const stopTheme = subscribeDocumentTheme(() => {
+      term.options.theme = terminalTheme(element);
+    });
     fit.fit();
     let disposed = false;
     let live = false;
@@ -97,6 +129,7 @@ export function SessionView({
     return () => {
       disposed = true;
       close();
+      stopTheme();
       observer.disconnect();
       term.dispose();
       emulator.current = null;
