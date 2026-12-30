@@ -159,13 +159,15 @@ test('首页用数字字体显示日期和时间轴，输入英文待办时再�
   await page.reload();
   await expect(page.getByText('1月4日 周日', { exact: true })).toBeVisible();
   await expect(page.getByText('7 项待练', { exact: true })).toBeVisible();
+  const todo = page.getByLabel('添加今日待办');
+  await todo.fill('复习第 2 章，整理笔记。');
   await page.evaluate(() => globalThis.document.fonts.ready);
   expect(fonts.sort()).toEqual([
     expect.stringMatching(/\/anthropic-mono-digits-/),
     expect.stringMatching(/\/anthropic-sans-digits-/),
   ]);
 
-  await page.getByLabel('添加今日待办').fill('Read chapter 2');
+  await todo.fill('复习第 2 章，整理 Markdown 笔记。');
   await page.evaluate(() => globalThis.document.fonts.ready);
   expect(fonts).toContainEqual(
     expect.stringMatching(/\/anthropic-sans-300_800-normal-/),

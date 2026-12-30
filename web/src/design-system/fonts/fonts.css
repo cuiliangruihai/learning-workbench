@@ -4,8 +4,8 @@
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
-  /* Let CJK text fall through to the system font without fetching the full face. */
-  unicode-range: U+0000-2FFF, U+A000-FFFF;
+  /* Skip CJK and fullwidth punctuation while retaining private glyphs and ligatures. */
+  unicode-range: U+0000-2FFF, U+A789, U+E000-EFFF, U+FB00-FB02;
 }
 
 @font-face {
@@ -31,7 +31,7 @@
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
-  unicode-range: U+0000-2FFF, U+A000-FFFF;
+  unicode-range: U+0000-2FFF, U+A789, U+E000-EFFF, U+FB00-FB02;
 }
 
 @font-face {
