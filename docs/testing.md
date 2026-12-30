@@ -136,10 +136,12 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 
 ### 验证 Markdown 编辑器
 
-1. 运行 `npm run test:web -- src/editor tests/App.integration.test.tsx`，核对共享编辑区、文件选择、未保存保护与[原生消息](../web/src/editor/__tests__/StandaloneEditor.test.tsx)。例如 `{"action":"open"}` 请系统选文件，`{"action":"save","content":"# 笔记"}` 保存当前文件。网页不传本机路径。
-2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`，核对独立网页、工作台按需加载、窗口往返、编辑模式与选区。关闭来源工作台后，在独立窗口另存副本。
-3. 在 macOS 运行 `npm run test:markdown`。它构建、签名并验证 [Markdown.app](../README.md#markdown-编辑器)，再用[独立的 WKWebView 测试程序](../apps/markdown/tests/main.swift)运行同一份 Swift 代码和打包资源。测试仅用临时文件和回环端口的隔离工作台，检查 Finder 打开请求、连接失败后重试、分栏插拔、原生接口隔离、写入和外部冲突。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
-4. 手动检查系统文件对话框时，先用临时笔记确认取消打开和另存为后仍保留草稿。关闭工作台服务，点击「插入工作台」，确认留在原窗口。按默认地址重新启动服务后重试，拔回时确认选区仍在。
+1. 运行 `npm run test:web -- src/editor src/shell/QuickOpenModal.test.tsx tests/webVault.test.ts tests/App.integration.test.tsx`。在[快速切换](../web/src/shell/QuickOpenModal.test.tsx)中改词后立即回车，应只打开新结果。将笔记移到废纸篓时，[Web 版](../web/tests/webVault.test.ts)应先复制文件，复制失败时保留原件。[独立编辑器测试](../web/src/editor/__tests__/StandaloneEditor.test.tsx)覆盖取消打开、延迟保存和失焦保存。
+2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`。[浏览器用例](../e2e/markdown.spec.mjs)分别验证两个入口。直接打开独立网页时只有「新建」「打开」，可在实时预览中输入。从工作台拔出笔记再插回时，源码草稿和选区应保留。若先关闭来源工作台，弹窗仍可另存副本。[首页用例](../e2e/home.spec.mjs)检查编辑器按需加载和预览加载失败后的源码编辑。
+3. 在 macOS 运行 `npm run test:markdown`。脚本构建、签名并验证 [Markdown.app](../README.md#单独编辑文件)，再由 [WKWebView 测试程序](../apps/markdown/tests/main.swift)用临时文件检查 Finder 打开请求、实时预览工具栏和自动保存。外部改写文件后再编辑，应出现冲突提示，磁盘内容应保留外部版本。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
+4. 手动检查 Markdown.app 的系统文件对话框时，新建一篇临时草稿。输入后应显示未保存标记，且不会自动弹出保存面板。按 `⌘S` 后取消，确认草稿和标记仍在。再次按 `⌘S` 选定新文件，确认标记消失。继续编辑并切换窗口，用另一款编辑器打开该文件核对内容。
+
+排查[原生文件接口](../web/src/editor/files.ts)时，用 `{"action":"open"}` 请求系统选文件，用 `{"action":"save","content":"# 笔记"}` 保存当前文件。网页不传本机路径。
 
 ### 验证 QuickInk
 
