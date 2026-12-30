@@ -4,6 +4,8 @@
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
+  /* Let CJK text fall through to the system font without fetching the full face. */
+  unicode-range: U+0000-2FFF, U+A000-FFFF;
 }
 
 @font-face {
@@ -29,6 +31,7 @@
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
+  unicode-range: U+0000-2FFF, U+A000-FFFF;
 }
 
 @font-face {

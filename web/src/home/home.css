@@ -1,3 +1,25 @@
+/* Load after the full faces so dates, counts and clock labels use the small subsets.
+   Regenerate in design-system/fonts with family=sans and family=mono:
+   pyftsubset anthropic-${family}-300_800-normal-*.woff2 --flavor=woff2 --layout-features='*' \
+     --unicodes=U+0020,U+0025,U+002B-003A,U+00A0,U+00B7,U+2026 --output-file=anthropic-${family}-digits.woff2 */
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("../design-system/fonts/anthropic-sans-digits.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  unicode-range: U+0020, U+0025, U+002B-003A, U+00A0, U+00B7, U+2026;
+}
+
+@font-face {
+  font-family: "Anthropic Mono";
+  src: url("../design-system/fonts/anthropic-mono-digits.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  unicode-range: U+0020, U+0025, U+002B-003A, U+00A0, U+00B7, U+2026;
+}
+
 .mw-home {
   container: home / inline-size;
   height: 100%;

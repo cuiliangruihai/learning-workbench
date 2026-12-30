@@ -71,6 +71,7 @@ interface CachedDragGeometry {
 
 const DRAG_THRESHOLD_PX = 6;
 const EDGE_AUTOSCROLL_PX = 48;
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 function isSameDropTarget(a: TimelineDropTarget | null, b: TimelineDropTarget | null): boolean {
   if (a === b) return true;
@@ -142,7 +143,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
   const sourceLabel = isMock ? "模拟库" : "真实库";
   const switchLabel = isMock ? "切到真实库" : "切到模拟库";
   const now = new Date();
-  const today = `${now.getMonth() + 1}月${now.getDate()}日 ${now.toLocaleDateString("zh-CN", { weekday: "short" })}`;
+  const today = `${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS[now.getDay()]}`;
 
   useEffect(() => {
     const manualIds = new Set(manualTodos.map((t) => t.id));

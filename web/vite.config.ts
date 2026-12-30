@@ -36,10 +36,12 @@ export default defineConfig(({ mode }) => ({
         order: "post",
         handler(_html, ctx) {
           if (!ctx.bundle) return [];
+          const primaryFonts =
+            ctx.path === "/index.html"
+              ? /^assets\/anthropic-(?:sans|mono)-digits-[\w-]+\.woff2$/
+              : /^assets\/anthropic-(?:sans|mono)-300_800-normal-[\w-]+\.woff2$/;
           return Object.keys(ctx.bundle)
-            .filter((file) =>
-              /^assets\/anthropic-(?:sans|mono)-300_800-normal-[\w-]+\.woff2$/.test(file),
-            )
+            .filter((file) => primaryFonts.test(file))
             .sort()
             .map((file) => ({
               tag: "link",
