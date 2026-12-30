@@ -256,7 +256,8 @@ open work/quick-ink/QuickInk.app
 
 - [请求处理](server/practice/handler.mjs)负责路由、来源校验和 HTTP 响应，与英语代理和工作台共用 [JSON 读写](server/http-json.mjs)。
 - [题库与进度](server/practice/library.mjs)按来源组合题目、进度和墨迹。题目版本仅用于复用题目列表，每次请求仍按当前进度和时间计算学科统计。
-- [题库文件](server/practice/vault-files.mjs)负责读取知识笔记与附件、追加新题。题型解析与 Markdown 格式见[解析器](server/practice/parser.mjs)。
+- [题库文件](server/practice/vault-files.mjs)负责读取知识笔记与附件、追加新题。[解析器](server/practice/parser.mjs)负责扫描题库、复用未变文件的解析结果和生成录题用的 Markdown。
+- 解析单个文件时，先从[文件头和标签](server/practice/markdown/document.mjs)确定学科与题组，再识别[卡片与表格](server/practice/markdown/cards.mjs)。只有整份文件都没找到这两类题目时，才按[原题与变式](server/practice/markdown/archive.mjs)解析。调整[题型识别顺序](server/practice/adapters/index.mjs)或题干清理规则后，用[解析回归测试](server/practice-parser.test.mjs)核对题目编号，避免已有进度失去关联。
 - [路线图存储](server/practice/roadmaps.mjs)校验并保存路线图和关口。导入格式、关联题目匹配和出题提示见[前端路线图逻辑](web/src/practice/roadmap.ts)。
 
 桌面端的文件读写、索引和复习调度位于 [crates/](crates/)，应用壳位于 [src-tauri/](src-tauri/)。macOS 配好 Rust 和 Tauri CLI 后，确保 `1420` 空闲，运行 `cargo tauri dev`。macOS 打包版固定通过 `http://127.0.0.1:5188` 读取项目状态、读写统一练习数据和访问英语代理，需要在该端口启动工作台服务。点击「前往工作台设置」在浏览器中修改连接。
