@@ -2,11 +2,42 @@ import AppKit
 import Carbon
 import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import WebKit
 
+private struct ScreenCaptureError: Error {
+  let message: String
+}
+
+private struct ScreenCapturePayload {
+  let dataUrl: String
+  let width: Double
+  let height: Double
+  let pixelWidth: Int
+  let pixelHeight: Int
+  let topInset: Double
+
+  func toDictionary() -> [String: Any] {
+    [
+      "dataUrl": dataUrl,
+      "width": width,
+      "height": height,
+      "pixelWidth": pixelWidth,
+      "pixelHeight": pixelHeight,
+      "topInset": topInset,
+    ]
+  }
+}
+
 final class QuickInkPanel: NSPanel {
+  var isScreenAnnotationMode = false
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
+
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    if isScreenAnnotationMode { return frameRect }
+    return super.constrainFrameRect(frameRect, to: screen)
+  }
 }
 
 final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
@@ -25,6 +56,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private var webLoaded = false
   private var lastShownAt: Date = .distantPast
   private var pendingMoveSync: DispatchWorkItem?
+  private var isCapturingScreen = false
+  private var savedPanelFrame: NSRect?
 
   private var currentHotkeyLabel = "⌃⌥ D"
   private var currentHotkeyCode: UInt32 = 2
@@ -116,6 +149,14 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     toggleItem.target = self
     menu.addItem(toggleItem)
     self.toggleMenuItem = toggleItem
+
+    let screenItem = NSMenuItem(
+      title: "屏幕批注",
+      action: #selector(handleScreenAnnotateMenu),
+      keyEquivalent: ""
+    )
+    screenItem.target = self
+    menu.addItem(screenItem)
 
     let settingsItem = NSMenuItem(
       title: "圆环与快捷键设置…",
@@ -270,10 +311,11 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private func lockTabletForCurrentPanel(insets: (left: Double, top: Double, width: Double, height: Double)? = nil) {
     guard panel.isVisible else { return }
     let contentSize = panel.contentRect(forFrameRect: panel.frame).size
+    let defaultTop = panel.isScreenAnnotationMode ? 0 : topbarHeightPx
     let left = insets?.left ?? 0
-    let top = insets?.top ?? topbarHeightPx
+    let top = insets?.top ?? defaultTop
     let width = insets?.width ?? Double(contentSize.width)
-    let height = insets?.height ?? max(100, Double(contentSize.height) - topbarHeightPx)
+    let height = insets?.height ?? max(100, Double(contentSize.height) - defaultTop)
     let cgRect = canvasRectInCGDisplayCoords(left: left, top: top, width: width, height: height)
     tabletManager.lock(rect: cgRect, rotation: tabletRotation, lockAspectRatio: tabletAspectLock) { [weak self] status in
       self?.emitToWeb(event: "tabletStatus", payload: status.toDictionary())
@@ -295,13 +337,15 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       previousApp = front
     }
 
-    if !hasPositionedPanel {
-      centerPanelOnActiveScreen()
-      hasPositionedPanel = true
-    } else if let currentScreen = activeScreenForCursor()?.visibleFrame,
-      !currentScreen.intersects(panel.frame)
-    {
-      centerPanelOnActiveScreen()
+    if !panel.isScreenAnnotationMode {
+      if !hasPositionedPanel {
+        centerPanelOnActiveScreen()
+        hasPositionedPanel = true
+      } else if let currentScreen = activeScreenForCursor()?.visibleFrame,
+        !currentScreen.intersects(panel.frame)
+      {
+        centerPanelOnActiveScreen()
+      }
     }
 
     lastShownAt = Date()
@@ -333,9 +377,253 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     togglePanel()
   }
 
+  @objc private func handleScreenAnnotateMenu() {
+    guard webLoaded else { return }
+    emitToWeb(event: "startScreenAnnotation", payload: [:])
+  }
+
   @objc private func handleOpenSettingsMenu() {
     showPanel()
     emitToWeb(event: "openSettings", payload: [:])
+  }
+
+  private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+  }
+
+  private func enterScreenAnnotationMode(on screen: NSScreen) {
+    pendingMoveSync?.cancel()
+    pendingMoveSync = nil
+    panel.isScreenAnnotationMode = true
+    panel.styleMask = [.borderless]
+    panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+    panel.hasShadow = false
+    panel.contentView?.wantsLayer = true
+    panel.contentView?.layer?.cornerRadius = 0
+    panel.contentView?.layer?.masksToBounds = true
+    panel.setFrame(screen.frame, display: true)
+    webView.frame = panel.contentView?.bounds ?? NSRect(origin: .zero, size: screen.frame.size)
+    lastShownAt = Date()
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+    panel.orderFrontRegardless()
+    if tabletAutoLock {
+      lockTabletForCurrentPanel(insets: (0, 0, Double(screen.frame.width), Double(screen.frame.height)))
+    }
+  }
+
+  private func exitScreenAnnotationMode() {
+    guard panel.isScreenAnnotationMode else { return }
+    pendingMoveSync?.cancel()
+    pendingMoveSync = nil
+    panel.isScreenAnnotationMode = false
+    panel.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
+    panel.titleVisibility = .hidden
+    panel.titlebarAppearsTransparent = true
+    panel.isMovableByWindowBackground = false
+    for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+      panel.standardWindowButton(kind)?.isHidden = true
+    }
+    panel.level = .floating
+    panel.hasShadow = true
+    panel.contentView?.wantsLayer = true
+    panel.contentView?.layer?.cornerRadius = 12
+    panel.contentView?.layer?.masksToBounds = true
+    if let saved = savedPanelFrame {
+      panel.setFrame(saved, display: true)
+      savedPanelFrame = nil
+    }
+    webView.frame = panel.contentView?.bounds ?? NSRect(origin: .zero, size: panel.frame.size)
+    if panel.isVisible && tabletAutoLock {
+      lockTabletForCurrentPanel()
+    }
+  }
+
+  private func captureActiveScreen(reqId: String) {
+    guard !isCapturingScreen else {
+      resolveToWeb(reqId: reqId, ok: false, payload: "正在截取屏幕")
+      return
+    }
+    guard let targetScreen = activeScreenForCursor() else {
+      resolveToWeb(reqId: reqId, ok: false, payload: "未找到可用屏幕")
+      return
+    }
+
+    let wasVisible = panel.isVisible
+    if !panel.isScreenAnnotationMode && wasVisible {
+      savedPanelFrame = panel.frame
+    }
+    if !wasVisible,
+      let front = NSWorkspace.shared.frontmostApplication,
+      front.bundleIdentifier != Bundle.main.bundleIdentifier
+    {
+      previousApp = front
+    }
+
+    let screenFrame = targetScreen.frame
+    let backingScale = max(1.0, Double(targetScreen.backingScaleFactor))
+    let targetDisplayID = displayID(for: targetScreen)
+    let topInset = max(0.0, Double(targetScreen.safeAreaInsets.top))
+
+    isCapturingScreen = true
+    if wasVisible {
+      panel.orderOut(nil)
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+      guard let self else { return }
+      self.performScreenCapture(
+        displayID: targetDisplayID,
+        screenFrame: screenFrame,
+        scaleFactor: backingScale,
+        topInset: topInset
+      ) { [weak self] result in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.isCapturingScreen = false
+          switch result {
+          case .success(let captured):
+            self.enterScreenAnnotationMode(on: targetScreen)
+            self.resolveToWeb(reqId: reqId, ok: true, payload: captured.toDictionary())
+          case .failure(let error):
+            if wasVisible {
+              self.lastShownAt = Date()
+              NSApp.activate(ignoringOtherApps: true)
+              self.panel.makeKeyAndOrderFront(nil)
+              if self.tabletAutoLock {
+                self.lockTabletForCurrentPanel()
+              }
+            }
+            self.resolveToWeb(reqId: reqId, ok: false, payload: error.message)
+          }
+        }
+      }
+    }
+  }
+
+  private func performScreenCapture(
+    displayID: CGDirectDisplayID?,
+    screenFrame: NSRect,
+    scaleFactor: Double,
+    topInset: Double,
+    completion: @escaping (Result<ScreenCapturePayload, ScreenCaptureError>) -> Void
+  ) {
+    let maxPixelDim = 2880.0
+    if #available(macOS 14.0, *) {
+      Task {
+        do {
+          let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+          let matchedDisplay =
+            displayID.flatMap { id in content.displays.first(where: { $0.displayID == id }) }
+            ?? content.displays.first
+          guard let display = matchedDisplay else {
+            completion(.failure(ScreenCaptureError(message: "未找到可用屏幕")))
+            return
+          }
+          let bundleID = Bundle.main.bundleIdentifier
+          let ownApps = content.applications.filter { bundleID != nil && $0.bundleIdentifier == bundleID }
+          let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+
+          let rawPxW = Double(screenFrame.width) * scaleFactor
+          let rawPxH = Double(screenFrame.height) * scaleFactor
+          let clamp = min(1.0, maxPixelDim / max(1.0, max(rawPxW, rawPxH)))
+          let config = SCStreamConfiguration()
+          config.width = max(1, Int((rawPxW * clamp).rounded()))
+          config.height = max(1, Int((rawPxH * clamp).rounded()))
+          config.showsCursor = false
+          config.scalesToFit = true
+
+          let cgImage = try await SCScreenshotManager.captureImage(
+            contentFilter: filter,
+            configuration: config
+          )
+          let rep = NSBitmapImageRep(cgImage: cgImage)
+          guard let pngData = rep.representation(using: .png, properties: [:]) else {
+            completion(.failure(ScreenCaptureError(message: "截图编码失败")))
+            return
+          }
+          completion(
+            .success(
+              ScreenCapturePayload(
+                dataUrl: "data:image/png;base64,\(pngData.base64EncodedString())",
+                width: Double(screenFrame.width),
+                height: Double(screenFrame.height),
+                pixelWidth: cgImage.width,
+                pixelHeight: cgImage.height,
+                topInset: topInset
+              )
+            )
+          )
+        } catch {
+          let nsError = error as NSError
+          if nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.userDeclined.rawValue {
+            if !CGPreflightScreenCaptureAccess() {
+              _ = CGRequestScreenCaptureAccess()
+            }
+            completion(
+              .failure(
+                ScreenCaptureError(
+                  message: "需要「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
+                )
+              )
+            )
+          } else {
+            completion(.failure(ScreenCaptureError(message: "屏幕截取失败：\(error.localizedDescription)")))
+          }
+        }
+      }
+      return
+    }
+
+    DispatchQueue.global(qos: .userInitiated).async {
+      let tmpURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("quickink-capture-\(UUID().uuidString).png")
+      defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+      let rect = displayID.map { CGDisplayBounds($0) } ?? CGRect(origin: .zero, size: screenFrame.size)
+      let regionArg = "\(Int(rect.origin.x.rounded())),\(Int(rect.origin.y.rounded())),\(Int(rect.size.width.rounded())),\(Int(rect.size.height.rounded()))"
+      let proc = Process()
+      proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+      proc.arguments = ["-x", "-t", "png", "-R", regionArg, tmpURL.path]
+      proc.standardOutput = FileHandle.nullDevice
+      proc.standardError = FileHandle.nullDevice
+      do {
+        try proc.run()
+        proc.waitUntilExit()
+      } catch {
+        completion(.failure(ScreenCaptureError(message: "屏幕截取失败：\(error.localizedDescription)")))
+        return
+      }
+      guard proc.terminationStatus == 0,
+        let pngData = try? Data(contentsOf: tmpURL),
+        let img = NSImage(data: pngData),
+        let cgImage = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+      else {
+        if !CGPreflightScreenCaptureAccess() {
+          _ = CGRequestScreenCaptureAccess()
+        }
+        completion(
+          .failure(
+            ScreenCaptureError(
+              message: "需要「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
+            )
+          )
+        )
+        return
+      }
+      completion(
+        .success(
+          ScreenCapturePayload(
+            dataUrl: "data:image/png;base64,\(pngData.base64EncodedString())",
+            width: Double(screenFrame.width),
+            height: Double(screenFrame.height),
+            pixelWidth: cgImage.width,
+            pixelHeight: cgImage.height,
+            topInset: topInset
+          )
+        )
+      )
+    }
   }
 
   @objc private func handleToggleLaunchAtLoginMenu() {
@@ -347,6 +635,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   // MARK: - NSWindowDelegate
 
   func windowDidResignKey(_ notification: Notification) {
+    if isCapturingScreen { return }
     // Brief grace window right after summoning while OTD finishes switching displays
     if Date().timeIntervalSince(lastShownAt) < 0.85 {
       NSApp.activate(ignoringOtherApps: true)
@@ -578,6 +867,13 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         self?.resolveToWeb(reqId: reqId, ok: true, payload: status.toDictionary())
       }
 
+    case "captureScreen":
+      captureActiveScreen(reqId: reqId)
+
+    case "exitScreenMode":
+      exitScreenAnnotationMode()
+      resolveToWeb(reqId: reqId, ok: true, payload: [:])
+
     case "hideWindow":
       hidePanel()
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
@@ -587,7 +883,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
 
     case "startWindowDrag":
-      if let event = NSApp.currentEvent {
+      if !panel.isScreenAnnotationMode, let event = NSApp.currentEvent {
         panel.performDrag(with: event)
       }
       resolveToWeb(reqId: reqId, ok: true, payload: [:])

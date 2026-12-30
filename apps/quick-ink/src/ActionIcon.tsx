@@ -4,11 +4,13 @@ import {
   Copy,
   Download,
   Eraser,
+  Eye,
   EyeOff,
   Grid,
   Highlighter,
   Image,
   Lock,
+  Monitor,
   Redo2,
   ScanText,
   Sparkles,
@@ -46,6 +48,10 @@ export function renderQuickInkActionIcon(id: QuickInkActionId, size = 15) {
       return <Grid size={size} aria-hidden="true" />;
     case 'toggle-tablet-lock':
       return <Lock size={size} aria-hidden="true" />;
+    case 'screen-annotate':
+      return <Monitor size={size} aria-hidden="true" />;
+    case 'toggle-screen-underlay':
+      return <Eye size={size} aria-hidden="true" />;
     case 'hide':
       return <EyeOff size={size} aria-hidden="true" />;
     case 'pen-ink':

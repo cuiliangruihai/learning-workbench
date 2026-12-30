@@ -25,8 +25,15 @@ import {
 } from '../actions';
 import { App } from '../App';
 import { nativeBridge } from '../nativeBridge';
+import { exportScreenCompositeToPng } from '../screenExport';
 
 function installCanvasMocks() {
+  const drawImageAlphas: number[] = [];
+  const drawImageSpy = vi.fn(function (this: { globalAlpha: number }) {
+    drawImageAlphas.push(this.globalAlpha);
+  });
+  const fillRectSpy = vi.fn();
+  const clearRectSpy = vi.fn();
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
     const noop = () => {};
     return {
@@ -35,9 +42,10 @@ function installCanvasMocks() {
       fillStyle: '#000',
       strokeStyle: '#000',
       setTransform: noop,
-      clearRect: noop,
-      fillRect: noop,
+      clearRect: clearRectSpy,
+      fillRect: fillRectSpy,
       strokeRect: noop,
+      drawImage: drawImageSpy,
       beginPath: noop,
       moveTo: noop,
       lineTo: noop,
@@ -51,6 +59,7 @@ function installCanvasMocks() {
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
   );
+  return { drawImageSpy, drawImageAlphas, fillRectSpy, clearRectSpy };
 }
 
 function sampleStroke(): InkStroke {
@@ -366,5 +375,195 @@ describe('QuickInk config & customizable radial ring', () => {
     fireEvent.keyDown(window, { key: 'c', metaKey: true });
     expect(await screen.findByText('画布为空')).toBeTruthy();
     expect(copySpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('QuickInk screen annotation & underlay fading', () => {
+  let canvasMocks: ReturnType<typeof installCanvasMocks>;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    canvasMocks = installCanvasMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('composites screenshot underlay at requested opacity and skips when opacity is zero', async () => {
+    const doc = createEmptyInkDocument('dot', { width: 1200, height: 800 });
+    doc.pages[0].strokes.push(sampleStroke());
+    const capture = {
+      dataUrl: 'data:image/png;base64,SCREEN',
+      width: 1200,
+      height: 800,
+      pixelWidth: 2400,
+      pixelHeight: 1600,
+    };
+    const mockImg = {
+      complete: true,
+      naturalWidth: 2400,
+      src: capture.dataUrl,
+      currentSrc: capture.dataUrl,
+    } as unknown as HTMLImageElement;
+
+    expect(
+      await exportScreenCompositeToPng(doc, {
+        theme: 'light',
+        background: 'transparent',
+        capture,
+        opacity: 0,
+        image: mockImg,
+      }),
+    ).toBeNull();
+
+    const paperRes = await exportScreenCompositeToPng(doc, {
+      theme: 'light',
+      background: 'paper',
+      capture,
+      opacity: 0.35,
+      image: mockImg,
+    });
+    expect(paperRes).not.toBeNull();
+    expect(paperRes?.width).toBe(2400);
+    expect(paperRes?.height).toBe(1600);
+    expect(canvasMocks.fillRectSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.35);
+
+    canvasMocks.drawImageSpy.mockClear();
+    canvasMocks.drawImageAlphas.length = 0;
+    canvasMocks.clearRectSpy.mockClear();
+    const transRes = await exportScreenCompositeToPng(doc, {
+      theme: 'light',
+      background: 'transparent',
+      capture,
+      opacity: 0.8,
+      image: mockImg,
+    });
+    expect(transRes).not.toBeNull();
+    expect(canvasMocks.clearRectSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.8);
+  });
+
+  it('captures screen, fades/toggles underlay, exports by visibility, and restores floating doc on Escape', async () => {
+    const captureData = {
+      dataUrl: 'data:image/png;base64,SCREEN_DATA',
+      width: 1440,
+      height: 900,
+      pixelWidth: 2880,
+      pixelHeight: 1800,
+    };
+    const captureSpy = vi
+      .spyOn(nativeBridge, 'captureScreen')
+      .mockResolvedValue(captureData);
+    const exitSpy = vi
+      .spyOn(nativeBridge, 'exitScreenMode')
+      .mockResolvedValue(undefined);
+    const copySpy = vi
+      .spyOn(nativeBridge, 'copyPng')
+      .mockResolvedValue(undefined);
+
+    render(<App />);
+
+    // Draw a scratch stroke on the normal floating canvas
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+    dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
+    dispatchPen(surface, 'pointermove', 160, 110, 0.7);
+    dispatchPen(surface, 'pointerup', 160, 110, 0);
+
+    // Enter screen annotation mode
+    fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
+    await waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1));
+
+    const underlay = (await screen.findByTestId(
+      'quick-ink-screen-underlay',
+    )) as HTMLImageElement;
+    expect(underlay.dataset.visible).toBe('true');
+    expect(underlay.style.opacity).toBe('1');
+    expect(
+      screen
+        .getByTestId('quick-ink-screen-underlay')
+        .closest('.qi-shell')
+        ?.getAttribute('data-screen-mode'),
+    ).toBe('true');
+
+    // Mark the underlay image as loaded so composite export uses it synchronously
+    Object.defineProperties(underlay, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 2880, configurable: true },
+      currentSrc: { value: captureData.dataUrl, configurable: true },
+    });
+
+    // Clear button starts disabled because screen annotation gets a clean stroke layer
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Fade the screenshot down to 35%
+    const slider = screen.getByLabelText('截图透明度') as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: '0.35' } });
+    expect(underlay.style.opacity).toBe('0.35');
+    expect(screen.getByText('35%')).toBeTruthy();
+
+    // Draw an annotation stroke and copy while screenshot is visible -> composites at 0.35 alpha
+    dispatchPen(surface, 'pointerdown', 80, 90, 0.6);
+    dispatchPen(surface, 'pointermove', 220, 150, 0.7);
+    dispatchPen(surface, 'pointerup', 220, 150, 0);
+
+    canvasMocks.drawImageSpy.mockClear();
+    canvasMocks.drawImageAlphas.length = 0;
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(1));
+    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.35);
+
+    // Hide screenshot with H key -> underlay fades to 0
+    fireEvent.keyDown(window, { key: 'h' });
+    expect(underlay.dataset.visible).toBe('false');
+    expect(underlay.style.opacity).toBe('0');
+    expect(screen.getByText('0%')).toBeTruthy();
+
+    // Copy while screenshot is hidden -> strokes-only export (no drawImage)
+    canvasMocks.drawImageSpy.mockClear();
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(2));
+    expect(canvasMocks.drawImageSpy).not.toHaveBeenCalled();
+
+    // Show screenshot again with H -> remembers previous 35% opacity
+    fireEvent.keyDown(window, { key: 'h' });
+    expect(underlay.dataset.visible).toBe('true');
+    expect(underlay.style.opacity).toBe('0.35');
+
+    // Drag slider all the way to 0 -> hides screenshot; H restores 35%
+    fireEvent.change(slider, { target: { value: '0' } });
+    expect(underlay.dataset.visible).toBe('false');
+    fireEvent.keyDown(window, { key: 'h' });
+    expect(underlay.style.opacity).toBe('0.35');
+
+    // Exit screen annotation mode via Escape -> restores original floating canvas strokes
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(exitSpy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('shows an error toast when screen capture fails', async () => {
+    vi.spyOn(nativeBridge, 'captureScreen').mockRejectedValue(
+      new Error('需要「屏幕录制」权限'),
+    );
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
+    expect(await screen.findByText('需要「屏幕录制」权限')).toBeTruthy();
+    expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
   });
 });

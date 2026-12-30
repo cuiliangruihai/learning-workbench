@@ -18,6 +18,8 @@ export type QuickInkActionId =
   | 'clear'
   | 'toggle-paper'
   | 'toggle-tablet-lock'
+  | 'screen-annotate'
+  | 'toggle-screen-underlay'
   | 'hide';
 
 export type RadialSlotCount = 4 | 6 | 8;
@@ -59,4 +61,16 @@ export interface NativeOcrResult {
   candidates: string[];
   confidence: number;
   latencyMs: number;
+}
+
+export interface ScreenCaptureResult {
+  dataUrl: string;
+  /** Logical screen width in CSS points matching the fullscreen panel frame. */
+  width: number;
+  /** Logical screen height in CSS points matching the fullscreen panel frame. */
+  height: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  /** Hardware notch / top safe-area inset in CSS points (0 on non-notched displays). */
+  topInset?: number;
 }

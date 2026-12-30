@@ -48,6 +48,16 @@ describe('QuickInk nativeBridge', () => {
         window.__quickInkResolve?.(msg.reqId, false, '窗口已关闭');
       } else if (msg.cmd === 'setPinned') {
         window.__quickInkResolve?.(msg.reqId, false, null);
+      } else if (msg.cmd === 'captureScreen') {
+        window.__quickInkResolve?.(msg.reqId, true, {
+          dataUrl: 'data:image/png;base64,SCREEN',
+          width: 1440,
+          height: 900,
+          pixelWidth: 2880,
+          pixelHeight: 1800,
+        });
+      } else if (msg.cmd === 'exitScreenMode') {
+        window.__quickInkResolve?.(msg.reqId, true, {});
       }
     });
 
@@ -62,6 +72,14 @@ describe('QuickInk nativeBridge', () => {
         usesLanguageCorrection: true,
       },
     });
+
+    const capture = await nativeBridge.captureScreen();
+    expect(capture).toMatchObject({
+      dataUrl: 'data:image/png;base64,SCREEN',
+      width: 1440,
+      height: 900,
+    });
+    await expect(nativeBridge.exitScreenMode()).resolves.toBeUndefined();
 
     await expect(nativeBridge.copyText('abc')).rejects.toThrow('剪贴板繁忙');
     await expect(nativeBridge.hideWindow()).rejects.toThrow('窗口已关闭');
@@ -105,11 +123,15 @@ describe('QuickInk nativeBridge', () => {
     expect(await nativeBridge.loadConfig()).toEqual(DEFAULT_CONFIG);
   });
 
-  it('handles browser fallbacks for OCR, tablet status, clipboard, and PNG save', async () => {
+  it('handles browser fallbacks for OCR, screen capture, tablet status, clipboard, and PNG save', async () => {
     expect(nativeBridge.isNative).toBe(false);
     await expect(nativeBridge.runOcr('AAA')).rejects.toThrow(
       '手写 OCR 仅在 macOS 原生应用中可用',
     );
+    await expect(nativeBridge.captureScreen()).rejects.toThrow(
+      '屏幕批注仅在 macOS 原生应用中可用',
+    );
+    await expect(nativeBridge.exitScreenMode()).resolves.toBeUndefined();
     expect(
       await nativeBridge.lockTablet({
         canvasInsets: { left: 0, top: 0, width: 400, height: 300 },

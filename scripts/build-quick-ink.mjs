@@ -12,6 +12,7 @@ const frameworks = [
   'CoreGraphics',
   'CoreML',
   'IOKit',
+  'ScreenCaptureKit',
   'Vision',
   'WebKit',
 ];

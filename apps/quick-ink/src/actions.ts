@@ -134,6 +134,18 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
     category: 'canvas',
   },
   {
+    id: 'screen-annotate',
+    label: '屏幕批注',
+    shortLabel: '屏幕批注',
+    category: 'canvas',
+  },
+  {
+    id: 'toggle-screen-underlay',
+    label: '显隐截图底图',
+    shortLabel: '显隐底图',
+    category: 'canvas',
+  },
+  {
     id: 'hide',
     label: '收起画板',
     shortLabel: '收起',

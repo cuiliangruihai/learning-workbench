@@ -4,6 +4,7 @@ import type {
   NativeOcrResult,
   NativeTabletStatus,
   QuickInkConfig,
+  ScreenCaptureResult,
 } from './types';
 
 interface WebKitHandler {
@@ -249,6 +250,19 @@ class QuickInkNativeBridge {
       };
     }
     return this.invoke<NativeTabletStatus>('getTabletStatus');
+  }
+
+  async captureScreen(): Promise<ScreenCaptureResult> {
+    if (this.isNative) {
+      return this.invoke<ScreenCaptureResult>('captureScreen', {}, 30000);
+    }
+    throw new Error('屏幕批注仅在 macOS 原生应用中可用');
+  }
+
+  async exitScreenMode(): Promise<void> {
+    if (this.isNative) {
+      await this.invoke('exitScreenMode');
+    }
   }
 
   async hideWindow(): Promise<void> {
