@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { practiceApi } from "../api";
 import { RoadmapPanel } from "../components/RoadmapPanel";
-import { computeFixedGraphLayout } from "../obsidianLayout";
 import {
   buildMilestonePrompt,
   buildRoadmapContext,
@@ -124,13 +123,6 @@ describe("roadmap helpers", () => {
     });
     expect(legacy.groups).toHaveLength(1);
     expect(legacy.edges).toEqual([{ from: "space", to: "det", type: "prerequisite" }]);
-
-    // Deterministic fixed Obsidian-style layout yields identical coordinates on repeated calls
-    const first = computeFixedGraphLayout(SAMPLE_ROADMAP);
-    const second = computeFixedGraphLayout(SAMPLE_ROADMAP);
-    expect(first.nodes.map((n) => [n.x, n.y])).toEqual(second.nodes.map((n) => [n.x, n.y]));
-    expect(first.edges).toHaveLength(1);
-    expect(computeFixedGraphLayout({ ...SAMPLE_ROADMAP, milestones: [] }).nodes).toEqual([]);
   });
 });
 
@@ -182,25 +174,25 @@ describe("RoadmapPanel", () => {
       />,
     );
 
-    // Stage 1: gallery preview card
+    // Stage 1: gallery card shows real chapter index instead of a graph SVG
     const card = await screen.findByTestId("roadmap-card-linear-algebra");
     expect(card).toHaveTextContent("线性代数");
     expect(card).toHaveTextContent("0/2");
+    expect(card).toHaveTextContent("空间与变换");
+    expect(card).toHaveTextContent("退化与求解");
+    expect(card.querySelector("svg")).toBeNull();
 
-    // Stage 2: click card -> clustered subject graph (no explanatory footer strip)
+    // Stage 2: click card -> flat chapter list (no explanatory footer strip or graph canvas)
     fireEvent.click(card);
-    expect(await screen.findByTestId("roadmap-graph")).toBeInTheDocument();
+    const chapterList = await screen.findByTestId("roadmap-graph");
+    expect(chapterList.querySelector("svg.pw-og-svg")).toBeNull();
     expect(screen.getByText("0/2 已过")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "空间与变换" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "退化与求解" })).toBeInTheDocument();
     expect(screen.queryByText(/克莱姆法则/)).not.toBeInTheDocument();
 
-    // Hover highlights hovered node & direct neighbor, dimming unrelated nodes
+    // Stage 3: click chapter row -> opens learning material with clickable related link
     const spaceNode = screen.getByTestId("roadmap-node-space");
-    fireEvent.mouseEnter(spaceNode);
-    expect(spaceNode.getAttribute("class")).toContain("is-hovered");
-    expect(screen.getByTestId("roadmap-node-det").getAttribute("class")).toContain("is-neighbor");
-    fireEvent.mouseLeave(spaceNode);
-
-    // Stage 3: click node -> opens learning material with clickable related node jump
     fireEvent.click(spaceNode);
     expect(await screen.findByTestId("roadmap-material")).toBeInTheDocument();
     expect(await screen.findByText("矩阵的两列就是基向量的新落点。")).toBeInTheDocument();
@@ -289,7 +281,7 @@ describe("RoadmapPanel", () => {
     expect(await screen.findByTestId("roadmap-graph")).toBeInTheDocument();
 
     // Edit modal -> delete (two-step confirm) -> back to gallery
-    fireEvent.click(screen.getByRole("button", { name: "编辑图谱" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     await waitFor(() =>
@@ -309,5 +301,33 @@ describe("RoadmapPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByTestId("roadmap-card-linear-algebra")).toBeInTheDocument();
     expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders flat section rows in overview card when roadmap has no chapters", async () => {
+    const ungrouped: LearningRoadmap = {
+      ...SAMPLE_ROADMAP,
+      id: "quick-notes",
+      title: "速览",
+      clusters: undefined,
+      edges: undefined,
+      milestones: [
+        { ...SAMPLE_ROADMAP.milestones[0], id: "m1", title: "第一节" },
+        { ...SAMPLE_ROADMAP.milestones[1], id: "m2", title: "第二节" },
+        { ...SAMPLE_ROADMAP.milestones[1], id: "m3", title: "第三节" },
+        { ...SAMPLE_ROADMAP.milestones[1], id: "m4", title: "第四节" },
+        { ...SAMPLE_ROADMAP.milestones[1], id: "m5", title: "第五节" },
+      ],
+    };
+    vi.spyOn(practiceApi.mock, "listRoadmaps").mockResolvedValue({
+      source: "mock",
+      roadmaps: [ungrouped],
+    });
+
+    render(<RoadmapPanel source="mock" questions={[]} onStartMilestone={vi.fn()} />);
+    const card = await screen.findByTestId("roadmap-card-quick-notes");
+    expect(card).toHaveTextContent("第一节");
+    expect(card).toHaveTextContent("第四节");
+    expect(card).toHaveTextContent("另 1 节");
+    expect(card.querySelector("svg")).toBeNull();
   });
 });

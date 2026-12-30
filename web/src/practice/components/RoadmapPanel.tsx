@@ -83,7 +83,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       );
       if (!items.length) setView("gallery");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载学科图谱失败");
+      setError(err instanceof Error ? err.message : "加载章节失败");
     } finally {
       setLoading(false);
     }
@@ -270,7 +270,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   const promptKey = selectedKey ? `prompt:${selectedKey}` : "";
 
   return (
-    <section className="pw-rm-section" aria-label="学科图谱" data-testid="practice-roadmap">
+    <section className="pw-rm-section" aria-label="章节列表" data-testid="practice-roadmap">
       {error ? (
         <div className="pw-rm-error" role="alert">
           <span>{error}</span>
@@ -301,23 +301,21 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   type="button"
                   className="pw-rm-gallery-card"
                   data-testid={`roadmap-card-${rm.id}`}
-                  aria-label={`打开学科图谱：${rm.title}`}
+                  aria-label={`打开：${rm.title}`}
                   onClick={() => openRoadmap(rm.id)}
                 >
-                  <div className="pw-rm-gallery-graph">
-                    <SubjectGraphPreview roadmap={rm} />
-                  </div>
-                  <div className="pw-rm-gallery-foot">
+                  <div className="pw-rm-gallery-head">
                     <span className="pw-rm-gallery-title">{rm.title}</span>
-                    <span className="pw-pill-subtle">
+                    <span className="pw-rm-gallery-count">
                       {done}/{total}
                     </span>
                   </div>
+                  <SubjectGraphPreview roadmap={rm} />
                 </button>
               );
             })}
 
-            <div className="pw-rm-slot-card" aria-label="添加学科图谱">
+            <div className="pw-rm-slot-card" aria-label="添加学科">
               <div className="pw-btn-row">
                 <button
                   type="button"
@@ -348,7 +346,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   onClick={() => setView("gallery")}
                 >
                   <ArrowLeft size={13} />
-                  <span>图谱</span>
+                  <span>学科</span>
                 </button>
                 <h2>{activeRoadmap.title}</h2>
                 <span className="pw-pill-subtle">
@@ -360,8 +358,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                 <button
                   type="button"
                   className="pw-icon-btn"
-                  title="复制图谱上下文"
-                  aria-label="复制图谱上下文"
+                  title="复制上下文"
+                  aria-label="复制上下文"
                   onClick={() =>
                     void handleCopy(`rm:${activeRoadmap.id}`, buildRoadmapContext(activeRoadmap))
                   }
@@ -375,8 +373,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                 <button
                   type="button"
                   className="pw-icon-btn"
-                  title="编辑图谱"
-                  aria-label="编辑图谱"
+                  title="编辑"
+                  aria-label="编辑"
                   onClick={() => setModalMode("edit")}
                 >
                   <Pencil size={14} />
