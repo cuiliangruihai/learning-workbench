@@ -174,13 +174,15 @@ describe("RoadmapPanel", () => {
       />,
     );
 
-    // Stage 1: gallery card shows real chapter index instead of a graph SVG
+    // Stage 1: minimal gallery card shows subject title, progress, and editorial spot SVG
     const card = await screen.findByTestId("roadmap-card-linear-algebra");
     expect(card).toHaveTextContent("线性代数");
     expect(card).toHaveTextContent("0/2");
-    expect(card).toHaveTextContent("空间与变换");
-    expect(card).toHaveTextContent("退化与求解");
-    expect(card.querySelector("svg")).toBeNull();
+    expect(card).not.toHaveTextContent("空间与变换");
+    expect(card.querySelector('[data-testid="subject-spot-svg"]')).toHaveAttribute(
+      "data-kind",
+      "linear-algebra",
+    );
 
     // Stage 2: click card -> flat chapter list (no explanatory footer strip or graph canvas)
     fireEvent.click(card);
@@ -303,20 +305,14 @@ describe("RoadmapPanel", () => {
     expect(listSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("renders flat section rows in overview card when roadmap has no chapters", async () => {
+  it("renders fallback blocks spot SVG for general subjects", async () => {
     const ungrouped: LearningRoadmap = {
       ...SAMPLE_ROADMAP,
       id: "quick-notes",
       title: "速览",
       clusters: undefined,
       edges: undefined,
-      milestones: [
-        { ...SAMPLE_ROADMAP.milestones[0], id: "m1", title: "第一节" },
-        { ...SAMPLE_ROADMAP.milestones[1], id: "m2", title: "第二节" },
-        { ...SAMPLE_ROADMAP.milestones[1], id: "m3", title: "第三节" },
-        { ...SAMPLE_ROADMAP.milestones[1], id: "m4", title: "第四节" },
-        { ...SAMPLE_ROADMAP.milestones[1], id: "m5", title: "第五节" },
-      ],
+      milestones: [{ ...SAMPLE_ROADMAP.milestones[0], id: "m1", title: "第一节" }],
     };
     vi.spyOn(practiceApi.mock, "listRoadmaps").mockResolvedValue({
       source: "mock",
@@ -325,9 +321,11 @@ describe("RoadmapPanel", () => {
 
     render(<RoadmapPanel source="mock" questions={[]} onStartMilestone={vi.fn()} />);
     const card = await screen.findByTestId("roadmap-card-quick-notes");
-    expect(card).toHaveTextContent("第一节");
-    expect(card).toHaveTextContent("第四节");
-    expect(card).toHaveTextContent("另 1 节");
-    expect(card.querySelector("svg")).toBeNull();
+    expect(card).toHaveTextContent("速览");
+    expect(card).toHaveTextContent("0/1");
+    expect(card.querySelector('[data-testid="subject-spot-svg"]')).toHaveAttribute(
+      "data-kind",
+      "blocks",
+    );
   });
 });

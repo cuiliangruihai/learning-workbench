@@ -30,7 +30,8 @@ import type {
 } from "../types";
 import { LazyRichText } from "./LazyRichText";
 import { RoadmapModal, type RoadmapModalMode } from "./RoadmapModal";
-import { SubjectGraph, SubjectGraphPreview } from "./SubjectGraph";
+import { SubjectGraph } from "./SubjectGraph";
+import { SubjectSpotSvg } from "./SubjectSpotSvg";
 
 interface RoadmapPanelProps {
   source: DataSourceMode;
@@ -304,13 +305,11 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   aria-label={`打开：${rm.title}`}
                   onClick={() => openRoadmap(rm.id)}
                 >
-                  <div className="pw-rm-gallery-head">
-                    <span className="pw-rm-gallery-title">{rm.title}</span>
-                    <span className="pw-rm-gallery-count">
-                      {done}/{total}
-                    </span>
-                  </div>
-                  <SubjectGraphPreview roadmap={rm} />
+                  <span className="pw-rm-gallery-title">{rm.title}</span>
+                  <span className="pw-rm-gallery-count">
+                    {done}/{total}
+                  </span>
+                  <SubjectSpotSvg id={rm.id} title={rm.title} />
                 </button>
               );
             })}
