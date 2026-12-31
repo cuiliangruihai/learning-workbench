@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>Markdown</title>
+  <defs>
+    <path id="tile" d="M97 25H159C185 25 198 26 210 34Q223 43 228 60C231 71 231 81 231 97V159C231 185 230 198 222 210Q213 223 196 228C185 231 175 231 159 231H97C71 231 58 230 46 222Q33 213 28 196C25 185 25 175 25 159V97C25 71 26 58 34 46Q43 33 60 28C71 25 81 25 97 25Z"/>
+    <linearGradient id="orange" x2=".28" y2="1">
+      <stop stop-color="#ffc85a"/>
+      <stop offset=".5" stop-color="#ff8638"/>
+      <stop offset="1" stop-color="#eb4727"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".66"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".02"/>
+      <stop offset="1" stop-color="#9d2a21" stop-opacity=".56"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".4" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".6" stop-color="#fffcf3"/>
+      <stop offset="1" stop-color="#ffebd5"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".55" y2=".45">
+      <stop stop-color="#fff"/>
+      <stop offset=".63" stop-color="#fff4df"/>
+      <stop offset="1" stop-color="#ffe2bb"/>
+    </linearGradient>
+    <linearGradient id="type" x2="0" y2="1">
+      <stop stop-color="#364057"/>
+      <stop offset="1" stop-color="#171d31"/>
+    </linearGradient>
+    <filter id="soft" x="-35%" y="-35%" width="170%" height="180%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <path id="sheet" d="M79 49H145Q153 49 159 55L189 85Q195 91 195 99V190Q195 206 179 206H77Q61 206 61 190V67Q61 49 79 49Z"/>
+    <path id="corner" d="M145 49Q153 49 159 55L189 85Q195 91 195 99Q194 93 187 93H165Q151 93 151 79V57Q151 50 145 49Z"/>
+  </defs>
+  <use xlink:href="#tile" y="4" fill="#773320" opacity=".27" filter="url(#soft)"/>
+  <use xlink:href="#tile" fill="url(#orange)" stroke="url(#rim)" stroke-width="2"/>
+  <use xlink:href="#sheet" y="6" fill="#8c2510" opacity=".58" filter="url(#soft)"/>
+  <use xlink:href="#sheet" y="3" fill="#f6b581"/>
+  <use xlink:href="#sheet" fill="url(#paper)"/>
+  <use xlink:href="#corner" x="-3" y="4" fill="#a24413" opacity=".42" filter="url(#soft)"/>
+  <use xlink:href="#corner" fill="url(#fold)"/>
+  <path d="M82 90H96L111 115L126 90H140V145H125V115L111 137L97 115V145H82Z" fill="url(#type)" stroke="url(#type)" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M158 107H171V128H180L164.5 146L149 128H158Z" fill="#fa5a25" stroke="#fa5a25" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M85 165H172M85 182H140" stroke="#d6bda9" stroke-width="8" stroke-linecap="round"/>
+</svg>

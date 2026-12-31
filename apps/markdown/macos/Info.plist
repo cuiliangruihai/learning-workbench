@@ -5,6 +5,7 @@
   <key>CFBundleIdentifier</key><string>com.reha.workbench.markdown</string>
   <key>CFBundleDisplayName</key><string>Markdown</string>
   <key>CFBundleExecutable</key><string>Markdown</string>
+  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundleName</key><string>Markdown</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>

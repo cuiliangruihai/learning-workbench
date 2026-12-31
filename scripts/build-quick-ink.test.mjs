@@ -24,6 +24,7 @@ function fixture(t) {
   write('packages/mac-webview/LocalBundleSchemeHandler.swift', 'scheme');
   mkdir(shared);
   write(native + '/Info.plist', 'plist');
+  write(native + '/AppIcon.icns', 'icon');
   write(native + '/main.swift', 'app');
   write(shared + '/handwriting-ocr-core.swift', 'ocr');
   write(shared + '/tablet-mapper-core.swift', 'tablet');
@@ -56,6 +57,10 @@ function fixture(t) {
         if (state.fail === 'verify') throw new Error('verify');
         if (state.fail === 'replace') rmSync(target, { recursive: true });
       } else {
+        assert.equal(
+          readFileSync(join(target, 'Contents/Resources/AppIcon.icns'), 'utf8'),
+          'icon',
+        );
         appendFileSync(join(target, 'Contents/MacOS/QuickInk'), '-signed');
       }
     } else assert.equal(command, 'plutil');

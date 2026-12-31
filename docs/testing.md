@@ -250,7 +250,7 @@ npm run test:visual
 
 ### 打包与更新 MyWorld
 
-在 macOS 上准备好 Rust、Xcode 命令行工具和[工作区依赖](../README.md#启动)。**先检查「应用程序」里是否已有 MyWorld。** [更新脚本](../scripts/build-desktop.mjs)只替换现有应用包中的主程序。
+在 macOS 上准备好 Rust、Xcode 命令行工具和[工作区依赖](../README.md#启动)。**先检查「应用程序」里是否已有 MyWorld。** [更新脚本](../scripts/build-desktop.mjs)在应用副本中更新主程序和图标，保留 `myworld-mcp` 等辅助程序，签名校验通过后再替换原包。
 
 首次安装或遇到「未找到现有 /Applications/MyWorld.app」时，在仓库根目录运行以下命令。npm 会按需下载 Tauri 2 命令行工具。
 
@@ -260,7 +260,7 @@ npm exec --package=@tauri-apps/cli@2 -- tauri build --bundles app
 
 构建成功后，将 `target/release/bundle/macos/MyWorld.app` 复制到「应用程序」。已有应用时，按目的选择下表中的命令。
 
-**更新前请保存草稿和需要保留的终端输出，等内嵌终端里的任务结束。** 脚本会关闭正在运行的 MyWorld，签名校验通过后自动重启。
+**默认更新会重启正在运行的 MyWorld，请先保存草稿和终端输出。** 内嵌终端还有任务时，可用 `npm run install:desktop -- --keep-running` 保留当前会话，下次启动时使用新版本。
 
 | 目的           | 在仓库根目录运行                       | 结果                                                                    |
 | -------------- | -------------------------------------- | ----------------------------------------------------------------------- |
@@ -271,6 +271,12 @@ npm exec --package=@tauri-apps/cli@2 -- tauri build --bundles app
 以上三条命令都会检查前端类型，复用与 `npm start` 相同的[前端缓存](#选择检查范围)。要强制重建前端，在命令前加 `WORKBENCH_FORCE_BUILD=1`。默认的 [desktop 配置](../Cargo.toml)在 `target/desktop/` 单独编译依赖，启用增量编译，关闭跨包链接时优化。
 
 看到「已更新并校验」后，按 [MyWorld 桌面版](../README.md#myworld-桌面版)检查本机服务。验证构建缓存和 Cargo 参数可运行 `node --test scripts/start-workbench.test.mjs`。[这组测试](../scripts/start-workbench.test.mjs)使用临时目录并模拟 Cargo 调用，不会替换已安装的应用。
+
+### 更新 macOS 应用图标
+
+修改 [MyWorld](../src-tauri/icons/icon.svg)、[QuickInk](../apps/quick-ink/macos/AppIcon.svg) 或 [Markdown](../apps/markdown/macos/AppIcon.svg) 的 SVG 后，在装有 librsvg 的 Mac 上运行 `node scripts/build-app-icons.mjs`。把生成的 ICNS 和 MyWorld 的 PNG 与源图一起提交。日常打包直接使用这些资源，无需安装 librsvg。
+
+重新打包对应应用后，在 Finder 核对图标。若仍显示占位图，检查应用包中 `Contents/Info.plist` 的 `CFBundleIconFile` 是否与 `Contents/Resources` 中的 ICNS 文件同名。
 
 ### 验证 Rust 模块与桌面命令
 

@@ -129,6 +129,10 @@ export function buildWebViewApp(root, config, run = execFileSync) {
     console.log('3/3 组装 ' + name + '.app 并验证签名…');
     const plist = path.join(contents, 'Info.plist');
     fs.copyFileSync(path.join(root, macos, 'Info.plist'), plist);
+    fs.copyFileSync(
+      path.join(root, macos, 'AppIcon.icns'),
+      path.join(contents, 'Resources/AppIcon.icns'),
+    );
     run('plutil', ['-lint', plist], options);
     run('codesign', ['--force', '--deep', '--sign', '-', next], options);
     run('codesign', ['--verify', '--deep', '--strict', next], options);

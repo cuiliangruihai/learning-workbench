@@ -8,6 +8,8 @@
   <string>QuickInk</string>
   <key>CFBundleExecutable</key>
   <string>QuickInk</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon.icns</string>
   <key>CFBundleIdentifier</key>
   <string>com.reha.quickink</string>
   <key>CFBundleInfoDictionaryVersion</key>

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { replaceBundle } from './build-webview-app.mjs';
 import { ensureWebBuild } from './start-workbench.mjs';
 
 const APP_TARGET = '/Applications/MyWorld.app';
@@ -56,33 +57,47 @@ export function buildDesktopBinary(
   return builtBin;
 }
 
-function installDesktopBinary(builtBin, open) {
+function installDesktopBinary(builtBin, { open, keepRunning }) {
   if (!fs.existsSync(APP_TARGET)) {
     throw new Error(
       `未找到现有 ${APP_TARGET}，请先使用 Tauri 打包生成初始应用包。`,
     );
   }
   let wasRunning = false;
-  try {
-    execFileSync('pkill', ['-x', BIN_NAME], { stdio: 'ignore' });
-    wasRunning = true;
-    sleepMs(600);
-  } catch (error) {
-    if (error.status !== 1) throw error;
-  }
-
-  const targetBin = path.join(APP_TARGET, 'Contents/MacOS', BIN_NAME);
-  const stagingBin = `${targetBin}.next-${process.pid}`;
-  fs.copyFileSync(builtBin, stagingBin);
-  fs.chmodSync(stagingBin, 0o755);
-  fs.renameSync(stagingBin, targetBin);
-
-  // Re-sign ad-hoc so macOS accepts the updated executable while preserving sibling binaries (e.g. myworld-mcp).
-  execFileSync('codesign', ['--force', '--deep', '--sign', '-', APP_TARGET], {
-    stdio: 'inherit',
-  });
-  execFileSync('codesign', ['--verify', '--deep', '--strict', APP_TARGET], {
-    stdio: 'inherit',
+  replaceBundle(APP_TARGET, (next) => {
+    // Preserve sibling binaries (e.g. myworld-mcp) and sign the entire update
+    // before touching the installed app or any running sessions.
+    execFileSync('ditto', [APP_TARGET, next]);
+    const contents = path.join(next, 'Contents');
+    const binary = path.join(contents, 'MacOS', BIN_NAME);
+    fs.copyFileSync(builtBin, binary);
+    fs.chmodSync(binary, 0o755);
+    fs.mkdirSync(path.join(contents, 'Resources'), { recursive: true });
+    fs.copyFileSync(
+      path.resolve(import.meta.dirname, '../src-tauri/icons/icon.icns'),
+      path.join(contents, 'Resources/icon.icns'),
+    );
+    execFileSync('plutil', [
+      '-replace',
+      'CFBundleIconFile',
+      '-string',
+      'icon.icns',
+      path.join(contents, 'Info.plist'),
+    ]);
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', next], {
+      stdio: 'inherit',
+    });
+    execFileSync('codesign', ['--verify', '--deep', '--strict', next], {
+      stdio: 'inherit',
+    });
+    if (keepRunning) return;
+    try {
+      execFileSync('pkill', ['-x', BIN_NAME], { stdio: 'ignore' });
+      wasRunning = true;
+      sleepMs(600);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+    }
   });
   console.log('已更新并校验：' + APP_TARGET);
   if (open || wasRunning) {
@@ -98,6 +113,7 @@ if (
     options: {
       install: { type: 'boolean' },
       open: { type: 'boolean' },
+      'keep-running': { type: 'boolean' },
       release: { type: 'boolean' },
     },
   });
@@ -108,5 +124,9 @@ if (
   const built = buildDesktopBinary(path.resolve(import.meta.dirname, '..'), {
     release: values.release,
   });
-  if (values.install) installDesktopBinary(built, values.open);
+  if (values.install)
+    installDesktopBinary(built, {
+      open: values.open,
+      keepRunning: values['keep-running'],
+    });
 }
