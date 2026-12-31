@@ -489,7 +489,7 @@ pub fn rate_flashcard_op(
 }
 
 pub fn undo_last_rating_op(active: &mut ActiveVault) -> MwResult<Option<Fsrs7ScheduleSnapshot>> {
-    active.learning.undo_last_rating(&active.store, now_ms())
+    active.learning.undo_last_rating(&active.store)
 }
 
 pub fn update_review_settings_op(

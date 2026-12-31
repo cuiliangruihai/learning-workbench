@@ -83,11 +83,6 @@ impl OrderedStringMap {
         Some(removed)
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.index.clear();
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
@@ -847,18 +842,6 @@ impl SrMdStore {
         }
         self.data.notes.insert(new_key.clone(), schedule);
         Ok(new_key)
-    }
-
-    pub fn delete_note_schedule(
-        &mut self,
-        note_path: &str,
-        note_id: &str,
-        existing_note_paths: &HashSet<String>,
-    ) -> MwResult<bool> {
-        let Some(key) = self.resolve_note_key(note_path, note_id, existing_note_paths)? else {
-            return Ok(false);
-        };
-        Ok(self.data.notes.remove(&key).is_some())
     }
 }
 

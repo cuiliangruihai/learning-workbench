@@ -168,7 +168,7 @@ impl LearningLedgerStore {
     /// version), latches read-only mode so corrupt user learning records are never overwritten.
     pub fn open(vault_root: impl Into<PathBuf>) -> MwResult<Self> {
         let vault_root = vault_root.into();
-        let learning_dir = vault_root.join(".myworld").join("learning");
+        let learning_dir = vault_root.join(LEARNING_DIR_REL);
         let mut store = Self {
             vault_root,
             attempts_path: learning_dir.join(ATTEMPTS_FILE_NAME),
@@ -193,10 +193,6 @@ impl LearningLedgerStore {
             return Err(MwError::CorruptData(reason.to_string()));
         }
         Ok(())
-    }
-
-    pub fn vault_root(&self) -> &Path {
-        &self.vault_root
     }
 
     /// Returns `true` if either `attempts.json` or `settings.json` latched read-only due to corruption.

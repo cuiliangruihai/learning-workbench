@@ -1,5 +1,5 @@
 //! Exact Rust port of `ts-fsrs@6.0.0` FSRS-7 dual-stability spaced repetition engine,
-//! plus FSRS-6 (21-weight) and SM-2-OSR fallback conversion & scheduling.
+//! with snapshot and upgrade support for legacy FSRS-6 and SM-2-OSR schedules.
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use mw_core::{Fsrs7ScheduleSnapshot, MwError, MwResult};
@@ -22,31 +22,8 @@ pub const FSRS7_DEFAULT_WEIGHTS: [f64; 34] = [
     0.0801, 0.2421, 0.9464, 0.1433, 0.7145, 0.0, 0.5667, 0.3734, 0.5333, 0.3048,
 ];
 
-/// Exact 21 default FSRS-6 weights from `ts-fsrs@6.0.0`.
+/// Default decay for legacy schedule snapshots.
 pub const FSRS6_DECAY: f64 = 0.1542;
-pub const FSRS6_DEFAULT_WEIGHTS: [f64; 21] = [
-    0.212,
-    1.2931,
-    2.3065,
-    8.2956,
-    6.4133,
-    0.8334,
-    3.0194,
-    1e-3,
-    1.8722,
-    0.1666,
-    0.796,
-    1.4835,
-    0.0614,
-    0.2629,
-    1.6483,
-    0.6014,
-    1.8729,
-    0.5425,
-    0.0912,
-    0.0658,
-    FSRS6_DECAY,
-];
 
 pub const LEGACY_MIN_EASE: f64 = 130.0;
 pub const LEGACY_MAX_EASE: f64 = 370.0;
@@ -381,14 +358,6 @@ impl Fsrs7Algorithm {
         })
     }
 
-    pub fn weights(&self) -> &[f64; 34] {
-        &self.weights
-    }
-
-    pub fn bounds(&self) -> &Fsrs7ModelBounds {
-        &self.bounds
-    }
-
     pub fn init_stability(&self, grade: Rating) -> f64 {
         clamp(
             self.weights[grade.index()],
@@ -661,12 +630,6 @@ impl Fsrs7Card {
         }
     }
 
-    /// Snapshot using default FSRS-7 weights to compute current retrievability.
-    pub fn to_snapshot(&self, now_ms: i64) -> Fsrs7ScheduleSnapshot {
-        let scheduler = Fsrs7Scheduler::default();
-        self.to_snapshot_with_scheduler(&scheduler, now_ms)
-    }
-
     /// Snapshot using a specific scheduler (e.g., custom weights) for retrievability.
     pub fn to_snapshot_with_scheduler(
         &self,
@@ -710,16 +673,18 @@ pub struct ReviewOutcome {
 
 #[derive(Debug, Clone, Copy)]
 struct LearningStepSpec {
-    scheduled_minutes: f64,
+    interval_days: f64,
     next_step: u32,
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedLearningSteps {
-    steps: [Option<LearningStepSpec>; 4],
-    has_steps: bool,
-    step_intervals: [Option<f64>; 4],
-    overrides_step: [Option<bool>; 4],
+impl LearningStepSpec {
+    fn from_minutes(minutes: f64, next_step: u32) -> Option<Self> {
+        let minutes = js_math_round(minutes.max(0.0) * SECONDS_PER_MINUTE) / SECONDS_PER_MINUTE;
+        (minutes > 0.0).then_some(Self {
+            interval_days: minutes / MINUTES_PER_DAY,
+            next_step,
+        })
+    }
 }
 
 /// Complete FSRS-7 scheduler with `ts-fsrs@6.0.0` middleware pipeline:
@@ -793,14 +758,6 @@ impl Fsrs7Scheduler {
         })
     }
 
-    pub fn config(&self) -> &Fsrs7Config {
-        &self.config
-    }
-
-    pub fn algorithm(&self) -> &Fsrs7Algorithm {
-        &self.algorithm
-    }
-
     pub fn new_card(&self, now_ms: i64, card_id: Option<String>) -> Fsrs7Card {
         Fsrs7Card::new(now_ms, card_id)
     }
@@ -844,123 +801,58 @@ impl Fsrs7Scheduler {
             )
         };
 
-        let mut step_cache: [Option<MemoryState>; 4] = [None; 4];
-        let mut raw_interval_cache: [Option<f64>; 4] = [None; 4];
-        let mut resolved = if self.config.enable_short_term {
-            Some(self.resolve_learning_steps(card.state, card.learning_step))
-        } else {
-            None
+        let step_minutes: &[f64] = match card.state {
+            _ if !self.config.enable_short_term => &[],
+            CardState::Relearning | CardState::Review => &self.relearning_step_minutes,
+            CardState::New | CardState::Learning => &self.learning_step_minutes,
         };
-
-        // Helper closure-style computation mirroring `candidate.step` + wrapped `candidate.nextInterval`.
-        let mut eval_grade = |g: Rating| -> MwResult<(MemoryState, f64)> {
-            let idx = g.index();
-            let next_ms = if let Some(cached) = step_cache[idx] {
-                cached
-            } else {
-                let computed =
+        let steps = calculate_learning_steps(step_minutes, card.state, card.learning_step);
+        let eval_grade = |g: Rating| -> MwResult<(MemoryState, f64)> {
+            let next =
+                self.algorithm
+                    .next_state(Some(memory_state), elapsed_days, g, retrievability)?;
+            let interval = get_learning_step_interval(
+                steps[g.index()],
+                g,
+                !step_minutes.is_empty(),
+                &self.config,
+                || {
                     self.algorithm
-                        .next_state(Some(memory_state), elapsed_days, g, retrievability)?;
-                step_cache[idx] = Some(computed);
-                computed
-            };
-
-            let model_interval = |cache: &mut [Option<f64>; 4]| -> MwResult<f64> {
-                if let Some(v) = cache[idx] {
-                    Ok(v)
-                } else {
-                    let v = self
-                        .algorithm
-                        .next_interval(next_ms, self.config.desired_retention)?;
-                    cache[idx] = Some(v);
-                    Ok(v)
-                }
-            };
-
-            let interval = if let Some(res) = resolved.as_mut() {
-                let interval = get_learning_step_interval(
-                    res,
-                    g,
-                    self.config.allow_model_override,
-                    self.config.graduating_interval,
-                    || model_interval(&mut raw_interval_cache),
-                )?;
-                let step_interval = res.step_intervals[idx];
-                res.overrides_step[idx] = Some(step_interval.is_some_and(|si| interval != si));
-                interval
-            } else {
-                model_interval(&mut raw_interval_cache)?
-            };
-
-            Ok((next_ms, interval))
+                        .next_interval(next, self.config.desired_retention)
+                },
+            )?;
+            Ok((next, interval))
         };
 
-        // 1. Terminal handler: step(grade) and compute candidate interval for `grade`.
+        // Keep the selected grade's memory state. Lower grades constrain its interval.
         let (next_memory_state, grade_interval) = eval_grade(grade)?;
-
-        // 2. MonotonicInterval middleware unwinding: evaluate prior grades in order.
-        let mut scheduled_days = match grade {
-            Rating::Again => {
-                calculate_schedule_day(&[grade_interval], self.config.maximum_interval)
-            }
-            Rating::Hard => {
-                let (_, again_i) = eval_grade(Rating::Again)?;
-                calculate_schedule_day(&[again_i, grade_interval], self.config.maximum_interval)
-            }
-            Rating::Good => {
-                let (_, again_i) = eval_grade(Rating::Again)?;
-                let (_, hard_i) = eval_grade(Rating::Hard)?;
-                calculate_schedule_day(
-                    &[again_i, hard_i, grade_interval],
-                    self.config.maximum_interval,
-                )
-            }
-            Rating::Easy => {
-                let (_, again_i) = eval_grade(Rating::Again)?;
-                let (_, hard_i) = eval_grade(Rating::Hard)?;
-                let (_, good_i) = eval_grade(Rating::Good)?;
-                calculate_schedule_day(
-                    &[again_i, hard_i, good_i, grade_interval],
-                    self.config.maximum_interval,
-                )
-            }
-        };
-
-        // 3. MaximumInterval middleware unwinding.
-        scheduled_days = scheduled_days.min(self.config.maximum_interval as f64);
-
-        // 4. LearningSteps nextInterval middleware unwinding.
-        if let Some(res) = resolved.as_ref() {
-            let idx = grade.index();
-            if let Some(step_interval) = res.step_intervals[idx] {
-                if res.overrides_step[idx] != Some(true) {
-                    scheduled_days = step_interval;
-                }
-            }
+        let idx = grade.index();
+        let mut intervals = [0.0; Rating::ALL.len()];
+        intervals[idx] = grade_interval;
+        for &prior in &Rating::ALL[..idx] {
+            intervals[prior.index()] = eval_grade(prior)?.1;
         }
 
-        // 5. LearningSteps review middleware unwinding.
-        let mut next_state = CardState::Review;
-        let mut next_learning_step: u32 = 0;
-        let again_overrode = resolved
-            .as_ref()
-            .and_then(|r| r.overrides_step[Rating::Again.index()])
-            == Some(true);
-        if (grade == Rating::Again && again_overrode)
+        // A fixed learning step takes precedence over monotonic and maximum interval limits.
+        let step = steps[idx];
+        let overrides_step = step.is_some_and(|step| grade_interval != step.interval_days);
+        let scheduled_days = match step {
+            Some(step) if !overrides_step => step.interval_days,
+            _ => calculate_schedule_day(&intervals[..=idx], self.config.maximum_interval)
+                .min(self.config.maximum_interval as f64),
+        };
+
+        let (next_state, next_learning_step) = if (grade == Rating::Again && overrides_step)
             || scheduled_days < self.config.graduating_interval
         {
-            next_state = card.state.next_learning_state();
-            if let Some(res) = resolved.as_ref() {
-                let idx = grade.index();
-                if res.step_intervals[idx].is_some() {
-                    if let Some(step_spec) = res.steps[idx] {
-                        next_learning_step = step_spec.next_step;
-                    }
-                }
-            }
-        }
+            (
+                card.state.next_learning_state(),
+                step.map_or(0, |step| step.next_step),
+            )
+        } else {
+            (CardState::Review, 0)
+        };
 
-        // 6. ScheduledDays middleware unwinding.
         let clamped_days = scheduled_days.max(0.0);
         let final_scheduled_days = if self.config.fractional_days {
             clamped_days
@@ -968,7 +860,6 @@ impl Fsrs7Scheduler {
             clamped_days.floor()
         };
 
-        // 7. Stats middleware unwinding.
         let is_lapse = grade == Rating::Again && card.state == CardState::Review;
         let next_reps = card.reps.saturating_add(1);
         let next_lapses = if is_lapse {
@@ -977,7 +868,7 @@ impl Fsrs7Scheduler {
             card.lapses
         };
 
-        // 8. Chrono defaults: JS `new Date(now.getTime() + scheduledDays * 86400000)` truncates toward 0.
+        // JS Date truncates the unrounded due time toward zero.
         let due_at_ms = (now_ms as f64 + scheduled_days * MS_PER_DAY).trunc() as i64;
 
         let next_card = Fsrs7Card {
@@ -1027,36 +918,6 @@ impl Fsrs7Scheduler {
         let upgraded = schedule.to_fsrs7_card();
         self.review(&upgraded, now_ms, grade)
     }
-
-    fn resolve_learning_steps(
-        &self,
-        state: CardState,
-        learning_step: u32,
-    ) -> ResolvedLearningSteps {
-        let step_list: &[f64] = match state {
-            CardState::Relearning | CardState::Review => &self.relearning_step_minutes,
-            CardState::New | CardState::Learning => &self.learning_step_minutes,
-        };
-        let steps = calculate_learning_steps(step_list, state, learning_step);
-        let mut step_intervals = [None; 4];
-        for grade in Rating::ALL {
-            let idx = grade.index();
-            if let Some(step) = steps[idx] {
-                let minutes =
-                    js_math_round(step.scheduled_minutes.max(0.0) * SECONDS_PER_MINUTE)
-                        / SECONDS_PER_MINUTE;
-                if minutes > 0.0 {
-                    step_intervals[idx] = Some(minutes / MINUTES_PER_DAY);
-                }
-            }
-        }
-        ResolvedLearningSteps {
-            steps,
-            has_steps: !step_list.is_empty(),
-            step_intervals,
-            overrides_step: [None; 4],
-        }
-    }
 }
 
 fn calculate_learning_steps(
@@ -1065,92 +926,46 @@ fn calculate_learning_steps(
     learning_step: u32,
 ) -> [Option<LearningStepSpec>; 4] {
     let mut result = [None; 4];
-    let steps_len = step_minutes.len();
     let step_idx = learning_step as usize;
-    if steps_len == 0 || step_idx >= steps_len {
+    if step_idx >= step_minutes.len() {
         return result;
     }
 
     if state == CardState::Review {
-        result[Rating::Again.index()] = Some(LearningStepSpec {
-            scheduled_minutes: step_minutes[step_idx],
-            next_step: 0,
-        });
+        result[Rating::Again.index()] = LearningStepSpec::from_minutes(step_minutes[step_idx], 0);
         return result;
     }
 
-    let first_minutes = step_minutes[0];
-    let second_minutes = step_minutes.get(1).copied();
-    let hard_minutes = match second_minutes {
-        None => first_minutes * 1.5,
-        Some(second) => (first_minutes + second) / 2.0,
+    let first = step_minutes[0];
+    let hard = match step_minutes.get(1) {
+        None => first * 1.5,
+        Some(second) => (first + second) / 2.0,
     };
-
-    result[Rating::Again.index()] = Some(LearningStepSpec {
-        scheduled_minutes: first_minutes,
-        next_step: 0,
-    });
-    result[Rating::Hard.index()] = Some(LearningStepSpec {
-        scheduled_minutes: hard_minutes,
-        next_step: learning_step,
-    });
-
-    if let Some(&next_unit_minutes) = step_minutes.get(step_idx + 1) {
-        let next_minutes = if learning_step == 0 {
-            second_minutes.unwrap_or(next_unit_minutes)
-        } else {
-            next_unit_minutes
-        };
-        if next_minutes > 0.0 {
-            result[Rating::Good.index()] = Some(LearningStepSpec {
-                scheduled_minutes: next_minutes,
-                next_step: learning_step + 1,
-            });
-        }
+    result[Rating::Again.index()] = LearningStepSpec::from_minutes(first, 0);
+    result[Rating::Hard.index()] = LearningStepSpec::from_minutes(hard, learning_step);
+    if let Some(&next) = step_minutes.get(step_idx + 1) {
+        result[Rating::Good.index()] = LearningStepSpec::from_minutes(next, learning_step + 1);
     }
-
     result
 }
 
-fn get_learning_step_interval<F>(
-    resolved: &ResolvedLearningSteps,
+fn get_learning_step_interval(
+    step: Option<LearningStepSpec>,
     grade: Rating,
-    allow_model_override: bool,
-    graduating_interval: f64,
-    mut model_interval: F,
-) -> MwResult<f64>
-where
-    F: FnMut() -> MwResult<f64>,
-{
-    let step_interval = resolved.step_intervals[grade.index()];
-    match grade {
-        Rating::Again => match step_interval {
-            None => model_interval(),
-            Some(si) => {
-                if allow_model_override {
-                    Ok(si.max(model_interval()?.min(graduating_interval)))
-                } else {
-                    Ok(si)
-                }
-            }
-        },
-        Rating::Hard | Rating::Good | Rating::Easy => match step_interval {
-            None => {
-                let mi = model_interval()?;
-                Ok(if resolved.has_steps {
-                    mi.max(graduating_interval)
-                } else {
-                    mi
-                })
-            }
-            Some(si) => {
-                if allow_model_override {
-                    Ok(si.max(model_interval()?))
-                } else {
-                    Ok(si)
-                }
-            }
-        },
+    has_steps: bool,
+    config: &Fsrs7Config,
+    model_interval: impl FnOnce() -> MwResult<f64>,
+) -> MwResult<f64> {
+    match step {
+        Some(step) if !config.allow_model_override => Ok(step.interval_days),
+        Some(step) if grade == Rating::Again => Ok(step
+            .interval_days
+            .max(model_interval()?.min(config.graduating_interval))),
+        Some(step) => Ok(step.interval_days.max(model_interval()?)),
+        None if grade != Rating::Again && has_steps => {
+            Ok(model_interval()?.max(config.graduating_interval))
+        }
+        None => model_interval(),
     }
 }
 
@@ -1237,7 +1052,7 @@ fn parse_step_unit_to_minutes(step: &str) -> MwResult<f64> {
 }
 
 // ============================================================================
-// Legacy FSRS-6 (21-weight) & SM-2-OSR Fallback Conversion & Scheduling
+// Legacy FSRS-6 and SM-2-OSR snapshots and upgrades
 // ============================================================================
 
 /// Convert legacy SM-2 ease (130..=370) to FSRS difficulty (1.0..=10.0).
@@ -1245,13 +1060,6 @@ pub fn ease_to_difficulty(ease: f64) -> f64 {
     let clamped = clamp(ease, LEGACY_MIN_EASE, LEGACY_MAX_EASE);
     let normalized = (clamped - LEGACY_MIN_EASE) / (LEGACY_MAX_EASE - LEGACY_MIN_EASE);
     clamp(10.0 - normalized * 9.0, 1.0, 10.0)
-}
-
-/// Convert FSRS difficulty (1.0..=10.0) to legacy SM-2 ease (130..=370).
-pub fn difficulty_to_ease(difficulty: f64) -> f64 {
-    let clamped = clamp(difficulty, 1.0, 10.0);
-    let normalized = (10.0 - clamped) / 9.0;
-    js_math_round(LEGACY_MIN_EASE + normalized * (LEGACY_MAX_EASE - LEGACY_MIN_EASE))
 }
 
 /// FSRS-6 power-law forgetting curve: `(1 + factor * elapsed_days / stability) ^ (-decay_weight)`.
@@ -1372,34 +1180,6 @@ pub struct LegacySm2Schedule {
 }
 
 impl LegacySm2Schedule {
-    /// Compute next SM-2-OSR schedule directly (fallback when staying on SM-2).
-    pub fn next_schedule(&self, now_ms: i64, grade: Rating) -> Self {
-        let cur_interval = self.interval.max(1.0);
-        let cur_ease = clamp(self.ease, LEGACY_MIN_EASE, LEGACY_MAX_EASE);
-        let (next_interval, next_ease) = match grade {
-            Rating::Again => (1.0, (cur_ease - 20.0).max(LEGACY_MIN_EASE)),
-            Rating::Hard => (
-                (cur_interval * 0.5).max(1.0),
-                (cur_ease - 20.0).max(LEGACY_MIN_EASE),
-            ),
-            Rating::Good => (js_math_round(cur_interval * cur_ease / 100.0).max(1.0), cur_ease),
-            Rating::Easy => (
-                js_math_round(cur_interval * cur_ease / 100.0 * 1.3).max(1.0),
-                (cur_ease + 20.0).min(LEGACY_MAX_EASE),
-            ),
-        };
-        let due_at_ms = now_ms + (next_interval * MS_PER_DAY).round() as i64;
-        let due_date = DateTime::<Utc>::from_timestamp_millis(due_at_ms)
-            .map(|dt| dt.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| self.due_date.clone());
-        Self {
-            due_at_ms,
-            due_date,
-            interval: next_interval,
-            ease: next_ease,
-        }
-    }
-
     /// Convert a legacy SM-2-OSR schedule into an `Fsrs7Card` matching `sm2ScheduleToFsrsCard`.
     pub fn to_fsrs7_card(&self, card_id: Option<String>) -> Fsrs7Card {
         let interval = js_math_round(self.interval).max(1.0);
@@ -1473,14 +1253,6 @@ pub enum ParsedSchedule {
 }
 
 impl ParsedSchedule {
-    pub fn due_at_ms(&self) -> i64 {
-        match self {
-            Self::Fsrs7(c) => c.due_at_ms,
-            Self::Fsrs6(c) => c.due_at_ms,
-            Self::Sm2(c) => c.due_at_ms,
-        }
-    }
-
     pub fn algorithm(&self) -> &'static str {
         match self {
             Self::Fsrs7(_) => "fsrs7",
@@ -1652,6 +1424,32 @@ mod tests {
             .forgetting_curve(&outcome.next_card, now_ms + 86_400_000)
             .unwrap();
         assert!(r_later > 0.0 && r_later < 1.0);
+    }
+
+    #[test]
+    fn fixed_learning_steps_keep_equal_intervals_until_graduation() {
+        let scheduler = Fsrs7Scheduler::new(Fsrs7Config {
+            learning_steps: vec!["1m".into(), "1m".into()],
+            allow_model_override: false,
+            ..Fsrs7Config::default()
+        })
+        .unwrap();
+        let now = 1_767_258_000_000;
+        let card = scheduler.new_card(now, None);
+        let first = scheduler
+            .review(&card, now, Rating::Good)
+            .unwrap()
+            .next_card;
+        assert_eq!(first.due_at_ms, now + 60_000);
+        assert_eq!(first.state, CardState::Learning);
+        assert_eq!(first.learning_step, 1);
+
+        let next = scheduler
+            .review(&first, first.due_at_ms, Rating::Good)
+            .unwrap()
+            .next_card;
+        assert_eq!(next.state, CardState::Review);
+        assert_eq!(next.learning_step, 0);
     }
 
     #[test]

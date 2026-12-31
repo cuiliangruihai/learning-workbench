@@ -1,7 +1,7 @@
 //! MyWorld Workbench M3 Learning & Spaced Repetition Engine (`mw-learn`).
 //!
 //! Submodules:
-//! - `fsrs7`: Exact Rust port of `ts-fsrs@6.0.0` 34-weight dual-stability FSRS-7 + FSRS-6/SM-2 fallback.
+//! - `fsrs7`: Exact Rust port of `ts-fsrs@6.0.0` 34-weight dual-stability FSRS-7 with FSRS-6/SM-2 upgrades.
 //! - `sr_md_store`: Lossless optimistic-locked reader/writer for `Spaced Repetition/schedule-data.sr.md`.
 //! - `card_parser`: Obsidian Spaced Repetition flashcard parser (`::`, `:::`, `?`, `??`, `==cloze==`, `#flashcards/...`, `^sr-id-*`).
 //! - `learning_loop`: Decoupled Attempt/Hint/Correction ledger, Next-Day Independent Retry queue, `review-scratch.md`, and `knowledge/` `%% 待学习/未学 %%` coverage analyzer.
@@ -15,7 +15,7 @@ use card_parser::{
     attach_schedule, build_deck_tree, build_review_queue, extract_knowledge_links_from_frontmatter,
     parse_markdown_cards, CardOrder, CardParserConfig,
 };
-use fsrs7::{format_interval_label, Fsrs7Config, Fsrs7Scheduler, ParsedSchedule, Rating};
+use fsrs7::{Fsrs7Config, Fsrs7Scheduler, ParsedSchedule, Rating};
 use learning_loop::{
     compute_knowledge_coverage, date_yyyy_mm_dd, KnowledgeNoteInput, LearningLedgerStore,
     ReviewSettingsPatch,
@@ -92,14 +92,6 @@ impl LearningService {
             }
             Err(err) => Err(err),
         }
-    }
-
-    pub fn sr_md_store(&self) -> &SrMdStore {
-        &self.sr_md
-    }
-
-    pub fn ledger(&self) -> &LearningLedgerStore {
-        &self.ledger
     }
 
     pub fn scheduler(&self) -> MwResult<Fsrs7Scheduler> {
@@ -255,7 +247,6 @@ impl LearningService {
         let next_snapshot = outcome
             .next_card
             .to_snapshot_with_scheduler(&scheduler, now_ms);
-        let next_interval_label = format_interval_label(outcome.next_card.scheduled_days);
 
         if !input.cram {
             while slots.len() <= slot_idx {
@@ -282,7 +273,7 @@ impl LearningService {
             block_id,
             note_path: vp.as_str().to_string(),
             schedule: next_snapshot,
-            next_interval_label,
+            next_interval_label: outcome.next_interval_label,
             wrote_block_id,
             can_undo: self.last_undo.is_some(),
         })
@@ -292,7 +283,6 @@ impl LearningService {
     pub fn undo_last_rating(
         &mut self,
         vault: &VaultStore,
-        now_ms: i64,
     ) -> MwResult<Option<Fsrs7ScheduleSnapshot>> {
         let Some(undo) = self.last_undo.take() else {
             return Ok(None);
@@ -313,15 +303,10 @@ impl LearningService {
             }
         }
         self.sr_md.save(vault)?;
-        let _ = now_ms;
         Ok(undo.prev_snapshot)
     }
 
     // --- Settings & Review Scratchpad ---
-
-    pub fn get_settings(&self) -> MwResult<ReviewSessionSettings> {
-        self.ledger.get_settings()
-    }
 
     pub fn update_settings(&mut self, patch: ReviewSettingsPatch) -> MwResult<ReviewSessionSettings> {
         self.ledger.update_settings(patch)
@@ -337,35 +322,12 @@ impl LearningService {
 
     // --- Decoupled Attempt / Hint / Correction Ledger & Next-Day Independent Retry ---
 
-    pub fn list_attempts(&self, source_path: Option<&str>) -> Vec<LearningAttemptRecord> {
-        self.ledger.list_attempts(source_path)
-    }
-
     pub fn create_attempt(
         &mut self,
         input: CreateAttemptInput,
         now_ms: i64,
     ) -> MwResult<LearningAttemptRecord> {
         self.ledger.create_attempt(input, now_ms)
-    }
-
-    pub fn append_hint(
-        &mut self,
-        attempt_id: &str,
-        title: String,
-        body: String,
-        now_ms: i64,
-    ) -> MwResult<LearningAttemptRecord> {
-        self.ledger.append_hint(attempt_id, title, body, now_ms)
-    }
-
-    pub fn update_correction(
-        &mut self,
-        attempt_id: &str,
-        correction: String,
-        now_ms: i64,
-    ) -> MwResult<LearningAttemptRecord> {
-        self.ledger.update_correction(attempt_id, correction, now_ms)
     }
 
     pub fn list_retry_queue(
@@ -442,11 +404,6 @@ impl LearningService {
         ))
     }
 
-    pub fn on_path_renamed(&mut self, old_path: &str, new_path: &str) -> MwResult<()> {
-        let _ = self.ledger.migrate_path(old_path, new_path)?;
-        Ok(())
-    }
-
     fn attach_schedules_to_cards(
         &self,
         cards: &mut [ParsedFlashcard],
@@ -462,12 +419,7 @@ impl LearningService {
                         .get_card_schedules(&card.note_path, bid, existing_paths)
                         .ok()?;
                     let parsed = slots.get(card.card_index_in_question)?.as_ref()?;
-                    Some(match parsed {
-                        ParsedSchedule::Fsrs7(c) => {
-                            c.to_snapshot_with_scheduler(scheduler, now_ms)
-                        }
-                        other => other.to_snapshot(now_ms),
-                    })
+                    Some(parsed.to_snapshot_with_scheduler(scheduler, now_ms))
                 })
             } else {
                 None
@@ -650,11 +602,12 @@ mod tests {
             )
             .unwrap();
         assert!(rated.wrote_block_id);
+        assert_eq!(rated.next_interval_label, "5 天");
         assert!(rated.block_id.starts_with("^sr-id-"));
         assert!((rated.schedule.scheduled_days - 4.7777218).abs() < 1e-4);
 
         // Undo removes the newly added schedule cleanly
-        let undone = svc.undo_last_rating(&vault, now_ms).unwrap();
+        let undone = svc.undo_last_rating(&vault).unwrap();
         assert!(undone.is_none());
 
         // Attempt -> Next-day retry -> Coverage
