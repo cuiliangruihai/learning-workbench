@@ -4,6 +4,7 @@ import {
   RangeSetBuilder,
   StateField,
   type Extension,
+  type Transaction,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -128,17 +129,16 @@ function getFrontmatterEndLine(lines: readonly string[]): number {
 }
 
 // CodeMirror Text is immutable. Cursor movement keeps the same key, edits get a new one.
-const structures = new WeakMap<
-  EditorState["doc"],
-  {
-    lines: string[];
-    fmEnd: number;
-    blocks: FencedCodeBlockInfo[];
-    tables: TableRange[];
-  }
->();
+interface DocumentStructure {
+  lines: string[];
+  fmEnd: number;
+  blocks: FencedCodeBlockInfo[];
+  tables: TableRange[];
+  callouts?: Map<number, CalloutLineMeta>;
+}
+const structures = new WeakMap<EditorState["doc"], DocumentStructure>();
 
-function documentStructure(doc: EditorState["doc"]) {
+function documentStructure(doc: EditorState["doc"]): DocumentStructure {
   const cached = structures.get(doc);
   if (cached) return cached;
   const lines = doc.toJSON();
@@ -290,9 +290,13 @@ function scanMathRanges(doc: EditorState["doc"]): MathRange[] {
         const startOffset = line.from + text.indexOf("$$");
         const endOffset = endLine.from + endLine.text.lastIndexOf("$$") + 2;
         const raw = doc.sliceString(startOffset + 2, endOffset - 2);
-        if (raw.trim()) {
-          ranges.push({ from: startOffset, to: endOffset, tex: raw, displayMode: true });
-        }
+        // Keep empty blocks so the first keystroke inside invalidates the prose cache.
+        ranges.push({
+          from: startOffset,
+          to: endOffset,
+          tex: raw.trim() ? raw : "",
+          displayMode: true,
+        });
         i = closeLineIdx + 1;
         continue;
       }
@@ -365,12 +369,45 @@ function scanMathRanges(doc: EditorState["doc"]): MathRange[] {
   return ranges;
 }
 
+// For a prose edit within one line, block boundaries and line numbers stay
+// unchanged. Reuse the previous analysis, shifting only offsets below that line.
+// Structural edits always take the full parser path.
+function reuseProseStructure(tr: Transaction, math: MathRange[]): MathRange[] | null {
+  const prev = structures.get(tr.startState.doc);
+  if (!prev || tr.startState.doc.lines !== tr.newDoc.lines) return null;
+  let first = Infinity,
+    last = 0;
+  tr.changes.iterChangedRanges((from, to) => {
+    first = Math.min(first, from);
+    last = Math.max(last, to);
+  });
+  const old = tr.startState.doc.lineAt(first);
+  const index = old.number - 1;
+  if (last > old.to || index <= prev.fmEnd || findBlockForLine(prev.blocks, index)) return null;
+  const next = tr.newDoc.line(old.number);
+  const structural = /[|$`~>]|^(?:---|\.\.\.)\s*$/;
+  if (structural.test(old.text) || structural.test(next.text)) return null;
+  if (math.some((r) => r.from <= old.to && r.to >= old.from)) return null;
+  const lines = prev.lines.slice();
+  lines[index] = next.text;
+  const delta = next.length - old.length;
+  function shift<T extends { from: number; to: number }>(item: T): T {
+    return item.from <= old.to ? item : { ...item, from: item.from + delta, to: item.to + delta };
+  }
+  structures.set(tr.newDoc, {
+    ...prev,
+    lines,
+    tables: delta ? prev.tables.map(shift) : prev.tables,
+  });
+  return delta ? math.map(shift) : math;
+}
+
 const mathRangesField = StateField.define<MathRange[]>({
   create(state) {
     return scanMathRanges(state.doc);
   },
   update(value, tr) {
-    return tr.docChanged ? scanMathRanges(tr.state.doc) : value;
+    return tr.docChanged ? (reuseProseStructure(tr, value) ?? scanMathRanges(tr.newDoc)) : value;
   },
 });
 
@@ -411,6 +448,7 @@ function buildMathDecorations(state: EditorState): { decos: DecorationSet; hidde
       hiddenKey += hiddenKey ? `,${i}` : `${i}`;
       continue;
     }
+    if (!r.tex) continue;
     builder.add(
       r.from,
       r.to,
@@ -455,8 +493,10 @@ interface CalloutLineMeta {
 }
 
 function scanCalloutLines(doc: EditorState["doc"]): Map<number, CalloutLineMeta> {
+  const structure = documentStructure(doc);
+  if (structure.callouts) return structure.callouts;
   const map = new Map<number, CalloutLineMeta>();
-  const { lines, fmEnd, blocks: codeBlocks } = documentStructure(doc);
+  const { lines, fmEnd, blocks: codeBlocks } = structure;
   let i = fmEnd + 1;
 
   while (i < lines.length) {
@@ -478,6 +518,7 @@ function scanCalloutLines(doc: EditorState["doc"]): Map<number, CalloutLineMeta>
     }
     i++;
   }
+  structure.callouts = map;
   return map;
 }
 
@@ -1160,6 +1201,42 @@ function selectionOnLine(state: EditorState, lineFrom: number, lineTo: number): 
   return state.selection.ranges.some((s) => s.from <= lineTo && s.to >= lineFrom);
 }
 
+const taskPrefix = /^(\s*)(?:[-+*]|\d+[.)])\s+\[([ xX])\](?=\s|$)/;
+
+class TaskWidget extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly label: string,
+  ) {
+    super();
+  }
+
+  override eq(other: TaskWidget) {
+    return other.checked === this.checked && other.label === this.label;
+  }
+
+  override toDOM(view: EditorView) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "ce-task";
+    box.disabled = view.state.readOnly;
+    box.checked = this.checked;
+    box.setAttribute("aria-label", this.label || "任务");
+    box.addEventListener("mousedown", (e) => e.preventDefault());
+    box.addEventListener("change", () => {
+      const line = view.state.doc.lineAt(view.posAtDOM(box));
+      const match = taskPrefix.exec(line.text);
+      if (!match || view.state.readOnly) return;
+      const from = line.from + match[0].length - 2;
+      view.dispatch({
+        changes: { from, to: from + 1, insert: box.checked ? "x" : " " },
+        userEvent: "input.task",
+      });
+    });
+    return box;
+  }
+}
+
 const hiddenSyntaxDeco = Decoration.replace({});
 const strongMarkDeco = Decoration.mark({ class: "mw-cm-strong" });
 const emMarkDeco = Decoration.mark({ class: "mw-cm-em" });
@@ -1334,6 +1411,25 @@ function createObsidianLivePreviewExtension(options: {
                 isReplace: true,
               });
             } else {
+              const task = taskPrefix.exec(text);
+              if (task) {
+                const from = line.from + task[1].length;
+                const to = line.from + task[0].length;
+                if (
+                  !selectionOverlaps(state, from, to) &&
+                  !state.field(mathRangesField).some((r) => r.from <= from && r.to >= to)
+                ) {
+                  pending.push({
+                    from,
+                    to,
+                    deco: Decoration.replace({
+                      widget: new TaskWidget(task[2] !== " ", text.slice(task[0].length).trim()),
+                    }),
+                    isReplace: true,
+                  });
+                }
+              }
+
               // Heading hash prefix
               const hm = /^(#{1,6}\s+)/.exec(text);
               if (hm && !cursorHere) {

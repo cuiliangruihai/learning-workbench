@@ -75,6 +75,9 @@ func fail(_ message: String) -> Never {
   try await wait("external modification") {
     try await js("document.querySelector('[role=alert]')?.textContent.includes('外部修改')")
   }
+  guard try await js(
+    "document.querySelector('[role=alert] button')?.textContent.includes('另存副本')"
+  ), delegate.dirty else { fail("Missing draft recovery action") }
   guard try String(contentsOf: sample, encoding: .utf8) == "external" else {
     fail("Overwrote external edit")
   }

@@ -330,13 +330,13 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
       }
       requestedFile = nil
       file.open(url, in: window, reply: reply)
-    case "save":
+    case "save", "saveAs":
       guard !saving, let content = body["content"] as? String else {
         reply(nil, "保存失败，请重试。")
         return
       }
       saving = true
-      file.save(content, asCopy: false, in: window) { result, error in
+      file.save(content, asCopy: action == "saveAs", in: window) { result, error in
         self.saving = false
         reply(result, error)
       }

@@ -41,6 +41,16 @@ async function pickFile() {
 export class EditorFiles {
   private handle?: FileSystemFileHandle;
   private lastModified?: number;
+  private bom = "";
+  private crlf = false;
+
+  private opened(name: string, raw: string) {
+    this.bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+    this.crlf = raw.includes("\r\n") && !/(^|[^\r])\n/.test(raw);
+    const text = raw.slice(this.bom.length);
+    return { name, content: this.crlf ? text.replaceAll("\r\n", "\n") : text };
+  }
+
   private hasNativeFile = false;
   constructor(readonly native = nativeEditor()) {}
 
@@ -51,28 +61,41 @@ export class EditorFiles {
   async open(action: "open" | "openFile" = "open"): Promise<OpenedFile | null> {
     if (this.native) {
       const opened = (await this.native.postMessage({ action })) as OpenedFile | null;
-      if (opened) this.hasNativeFile = true;
-      return opened;
+      if (!opened) return null;
+      this.hasNativeFile = true;
+      return this.opened(opened.name, opened.content);
     }
     const handle = picker.showOpenFilePicker
       ? (await picker.showOpenFilePicker({ types }))[0]
       : undefined;
     const file = handle ? await handle.getFile() : await pickFile();
     if (!file) return null;
-    const content = await file.text();
+    // File.text strips a UTF-8 BOM and silently replaces malformed bytes.
+    const bytes = file.arrayBuffer ? await file.arrayBuffer() : null;
+    let content: string;
+    try {
+      content = bytes
+        ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+        : await file.text();
+    } catch {
+      throw new Error("打开失败，请选择 UTF-8 Markdown 文件。");
+    }
     this.handle = handle;
     this.lastModified = file.lastModified;
-    return { name: file.name, content };
+    return this.opened(file.name, content);
   }
 
   async clear() {
     await this.native?.postMessage({ action: "new" });
     this.handle = undefined;
     this.lastModified = undefined;
+    this.bom = "";
+    this.crlf = false;
     this.hasNativeFile = false;
   }
 
   async save(name: string, content: string, saveAs: boolean): Promise<string | null> {
+    content = this.bom + (this.crlf ? content.replace(/\r?\n/g, "\r\n") : content);
     if (this.native) {
       const saved = (await this.native.postMessage({
         action: saveAs ? "saveAs" : "save",
@@ -92,10 +115,22 @@ export class EditorFiles {
     }
     if (handle && (await handle.getFile()).lastModified !== this.lastModified)
       throw new Error("文件已在外部修改，请另存为。");
-    handle ??= await picker.showSaveFilePicker!({ types, suggestedName: name });
+    const suggestedName = saveAs ? name.replace(/(\.md|\.markdown)$/i, " 副本$1") : name;
+    handle ??= await picker.showSaveFilePicker!({ types, suggestedName });
+    if (
+      saveAs &&
+      this.handle &&
+      (handle === this.handle || (await handle.isSameEntry?.(this.handle)))
+    )
+      throw new Error("请选择其他文件保存副本。");
     const writer = await handle.createWritable();
-    await writer.write(content);
-    await writer.close();
+    try {
+      await writer.write(content);
+      await writer.close();
+    } catch (error) {
+      await writer.abort().catch(() => {});
+      throw error;
+    }
     this.lastModified = (await handle.getFile()).lastModified;
     this.handle = handle;
     return handle.name;

@@ -72,3 +72,18 @@ it("原生宿主在打开或保存文件后启用自动保存，新建时关闭"
   await files.save("未命名.md", "新内容", true);
   expect(files.canAutoSave).toBe(true);
 });
+
+it("打开并编辑带 BOM 的 CRLF 文件后保留编码和换行，另存不能覆盖原件", async () => {
+  const original = file("讲义.md");
+  const bytes = new TextEncoder().encode("\uFEFF# 标题\r\n\r\n正文\r\n");
+  Object.assign(original.data, { arrayBuffer: async () => bytes.buffer });
+  vi.stubGlobal("showOpenFilePicker", async () => [original.handle]);
+  vi.stubGlobal("showSaveFilePicker", async () => original.handle);
+  const files = new EditorFiles();
+  const opened = await files.open();
+  expect(opened?.content).toBe("# 标题\n\n正文\n");
+  await expect(files.save("讲义.md", "本地内容", true)).rejects.toThrow("其他文件");
+  await files.save("讲义.md", opened!.content + "新增", false);
+  expect(original.writer.write).toHaveBeenCalledWith("\uFEFF# 标题\r\n\r\n正文\r\n新增");
+  expect(original.writer.write).toHaveBeenCalledTimes(1);
+});

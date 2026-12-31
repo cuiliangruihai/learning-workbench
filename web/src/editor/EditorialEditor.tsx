@@ -1,4 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { EditorToolbar } from "./EditorToolbar";
+import { EditorSearch, searchExtension } from "./EditorSearch";
+import { applyFormat } from "./formatting";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { HeadingEntry, NoteDocument } from "@/contracts/types";
@@ -38,6 +42,7 @@ export interface EditorialEditorProps {
   localMapSlot?: React.ReactNode;
   saveDebounceMs?: number;
   showRail?: boolean;
+  toolbarHost?: HTMLElement | null;
   className?: string;
 }
 
@@ -86,6 +91,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   localMapSlot,
   saveDebounceMs = 500,
   showRail = true,
+  toolbarHost,
   className,
 }) {
   // Support controlled `mode` while also allowing standalone ⌘E toggle if `onModeChange` is omitted.
@@ -94,6 +100,39 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     setUncontrolledMode(mode);
   }, [mode]);
   const activeMode = onModeChange ? mode : uncontrolledMode;
+
+  const shell = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(!showRail);
+  const [railPinned, setRailPinned] = useState(
+    () =>
+      showRail &&
+      Boolean(
+        noteDoc.meta.headings.length ||
+        noteDoc.content.startsWith("---") ||
+        honeycombSlot ||
+        localMapSlot,
+      ),
+  );
+  const [railOverlay, setRailOverlay] = useState(false);
+  const railOpen = compact ? railOverlay : railPinned;
+  const [finding, setFinding] = useState(false);
+  useEffect(() => {
+    const el = shell.current;
+    if (!el) return;
+    const measure = () => {
+      const narrow = !showRail || (el.clientWidth > 0 && el.clientWidth < 840);
+      setCompact(narrow);
+      if (!narrow) setRailOverlay(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [showRail]);
+  useEffect(() => {
+    setFinding(false);
+    setRailOverlay(false);
+  }, [activeMode, noteDoc.path]);
 
   const cmHostRef = useRef<HTMLDivElement | null>(null);
   const cmViewRef = useRef<EditorView | null>(null);
@@ -133,12 +172,11 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   const [frontmatterProps, setFrontmatterProps] = useState<Record<string, FrontmatterValue>>(
     () => initialFm.properties,
   );
+  const [reservedKeys, setReservedKeys] = useState(initialFm.reservedKeys);
   const rawYamlRef = useRef<string | null>(initialFm.rawYaml);
 
   const [headings, setHeadings] = useState<HeadingEntry[]>(() =>
-    noteDoc.meta.headings.length > 0
-      ? noteDoc.meta.headings
-      : extractHeadingsFromMarkdown(noteDoc.content),
+    extractHeadingsFromMarkdown(noteDoc.content, initialFm),
   );
   const headingSigRef = useRef<string>(headingSignature(headings));
 
@@ -177,8 +215,9 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     if (fm.rawYaml !== rawYamlRef.current) {
       rawYamlRef.current = fm.rawYaml;
       setFrontmatterProps(fm.properties);
+      setReservedKeys(fm.reservedKeys);
     }
-    const nextHeadings = extractHeadingsFromMarkdown(content);
+    const nextHeadings = extractHeadingsFromMarkdown(content, fm);
     const nextSig = headingSignature(nextHeadings);
     if (nextSig !== headingSigRef.current) {
       headingSigRef.current = nextSig;
@@ -216,11 +255,9 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       const fm = splitFrontmatter(noteDoc.content);
       rawYamlRef.current = fm.rawYaml;
       setFrontmatterProps(fm.properties);
+      setReservedKeys(fm.reservedKeys);
 
-      const nextHeadings =
-        noteDoc.meta.headings.length > 0
-          ? noteDoc.meta.headings
-          : extractHeadingsFromMarkdown(noteDoc.content);
+      const nextHeadings = extractHeadingsFromMarkdown(noteDoc.content, fm);
       headingSigRef.current = headingSignature(nextHeadings);
       setHeadings(nextHeadings);
       setRailSpy({ activeHeadingIndex: nextHeadings.length > 0 ? 0 : -1, progress: 0 });
@@ -299,24 +336,9 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     const host = cmHostRef.current;
     if (!host) return;
 
-    const toggleHighlightSelection = (view: EditorView) => {
-      const { from, to } = view.state.selection.main;
-      const selected = view.state.sliceDoc(from, to);
-      if (selected.startsWith("==") && selected.endsWith("==") && selected.length >= 4) {
-        view.dispatch({
-          changes: { from, to, insert: selected.slice(2, -2) },
-          selection: { anchor: from, head: to - 4 },
-        });
-      } else {
-        view.dispatch({
-          changes: { from, to, insert: `==${selected}==` },
-          selection: { anchor: from + 2, head: to + 2 },
-        });
-      }
-      return true;
-    };
-
     const shortcutKeymap = keymap.of([
+      { key: "Mod-b", run: (view) => applyFormat(view, "bold") },
+      { key: "Mod-i", run: (view) => applyFormat(view, "italic") },
       {
         key: "Mod-e",
         preventDefault: true,
@@ -336,7 +358,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       {
         key: "Alt-Shift-l",
         preventDefault: true,
-        run: toggleHighlightSelection,
+        run: (view) => applyFormat(view, "highlight"),
       },
     ]);
 
@@ -350,7 +372,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
           (event.code === "KeyL" || event.key.toLowerCase() === "l")
         ) {
           event.preventDefault();
-          toggleHighlightSelection(view);
+          applyFormat(view, "highlight");
           return true;
         }
         return false;
@@ -393,6 +415,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       },
       extensions: [
         shortcutKeymap,
+        searchExtension,
         macHighlightHandler,
         updateListener,
         ...createEditorialExtensions({
@@ -471,28 +494,42 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   // Interactive Frontmatter property update handler
   const handleFrontmatterChange = useCallback(
     (nextProps: Record<string, FrontmatterValue>) => {
-      setFrontmatterProps(nextProps);
-      const nextContent = updateFrontmatter(latestContentRef.current, nextProps);
-      const fm = splitFrontmatter(nextContent);
-      rawYamlRef.current = fm.rawYaml;
-      latestContentRef.current = nextContent;
-      dirtyRef.current = true;
-
+      const previous = latestContentRef.current;
+      const before = splitFrontmatter(previous);
+      // The editor may have newer YAML than the debounced properties panel.
+      // Apply only the user's actual edit to that latest snapshot.
+      const merged = { ...before.properties };
+      for (const key of Object.keys(frontmatterProps)) {
+        if (!Object.hasOwn(nextProps, key)) delete merged[key];
+      }
+      for (const [key, value] of Object.entries(nextProps)) {
+        if (value !== frontmatterProps[key]) merged[key] = value;
+      }
+      const nextContent = updateFrontmatter(previous, merged);
+      if (previous === nextContent) return;
+      syncDerivedMetadataIfChanged(nextContent);
       const view = cmViewRef.current;
-      if (view && view.state.doc.toString() !== nextContent) {
-        applyingExternalRef.current = true;
+      if (view) {
+        // Replace the header only. Map body selections past the changed prefix
+        // even when the caret was at the very start of a new document.
+        const to = view.state.doc.length - before.body.length;
+        const normalized = nextContent.replace(/\r\n/g, "\n");
+        const insert = normalized.slice(0, normalized.length - before.body.length);
+        const changes = view.state.changes({ from: 0, to, insert });
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextContent },
+          changes,
+          selection: view.state.selection.map(changes, 1),
+          userEvent: "input.property",
         });
-        applyingExternalRef.current = false;
-      }
-      if (activeModeRef.current === "reading") {
+      } else {
+        latestContentRef.current = nextContent;
+        dirtyRef.current = true;
         setReadingSnapshot(nextContent);
+        onChangeRef.current?.(nextContent, docPathRef.current);
+        scheduleSave();
       }
-      onChangeRef.current?.(nextContent, docPathRef.current);
-      scheduleSave();
     },
-    [scheduleSave],
+    [frontmatterProps, scheduleSave, syncDerivedMetadataIfChanged],
   );
 
   // Synchronous asset resolution cache for Reading View (scoped per note path)
@@ -637,7 +674,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
 
   // Scroll-spy & Reading Progress synchronization (40% viewport threshold; skipped when rail is hidden)
   useEffect(() => {
-    if (!showRail) return;
+    if (!railOpen) return;
     const scroller =
       activeMode === "reading"
         ? readingScrollerRef.current
@@ -654,33 +691,24 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
 
     const updateSpy = () => {
       rafId = null;
-      const scrollerRect = scroller.getBoundingClientRect();
-      const offsets: Array<{ index: number; top: number }> = [];
-
-      if (activeMode === "reading") {
-        for (let idx = 0; idx < readingHeadings.length; idx++) {
-          offsets.push({
-            index: idx,
-            top: readingHeadings[idx].getBoundingClientRect().top - scrollerRect.top,
-          });
-        }
-      } else {
-        const view = cmViewRef.current;
-        if (view) {
-          for (let i = 0; i < headings.length; i++) {
-            const ln = Math.max(1, Math.min(view.state.doc.lines, headings[i].line));
-            const lineInfo = view.state.doc.line(ln);
-            const block = view.lineBlockAt(lineInfo.from);
-            offsets.push({ index: i, top: block.top - scroller.scrollTop });
-          }
-        }
-      }
-
+      const view = cmViewRef.current;
+      const scrollTop = scroller.scrollTop;
+      const origin = scroller.getBoundingClientRect().top;
+      const editorTop = view ? view.documentTop - origin : 0;
       const next = computeScrollSpyState({
-        scrollTop: scroller.scrollTop,
+        scrollTop,
         scrollHeight: scroller.scrollHeight,
         clientHeight: scroller.clientHeight,
-        headingOffsets: offsets,
+        headingOffsets: {
+          length: view ? headings.length : readingHeadings.length,
+          at(index) {
+            if (!view)
+              return { index, top: readingHeadings[index].getBoundingClientRect().top - origin };
+            const doc = view.state.doc;
+            const line = doc.line(Math.max(1, Math.min(doc.lines, headings[index].line)));
+            return { index, top: editorTop + view.lineBlockAt(line.from).top };
+          },
+        },
         thresholdRatio: 0.4,
       });
 
@@ -695,17 +723,23 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       if (rafId === null) rafId = window.requestAnimationFrame(updateSpy);
     };
 
+    const observer = new ResizeObserver(scheduleSpy);
+    observer.observe(scroller);
+    const content = readingBodyRef.current ?? cmViewRef.current?.contentDOM;
+    if (content) observer.observe(content);
     scroller.addEventListener("scroll", scheduleSpy, { passive: true });
     scheduleSpy();
 
     return () => {
+      observer.disconnect();
       scroller.removeEventListener("scroll", scheduleSpy);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [activeMode, headings, renderedDoc?.html, showRail]);
+  }, [activeMode, headings, renderedDoc?.html, railOpen]);
 
   // ArticleRail navigation actions
   const handleScrollTop = useCallback(() => {
+    setRailOverlay(false);
     const scroller =
       activeModeRef.current === "reading"
         ? readingScrollerRef.current
@@ -714,6 +748,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   }, []);
 
   const handleSelectHeading = useCallback((heading: HeadingEntry, index: number) => {
+    setRailOverlay(false);
     if (activeModeRef.current === "reading") {
       const scroller = readingScrollerRef.current;
       const body = readingBodyRef.current;
@@ -810,11 +845,12 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       <FrontmatterPanel
         notePath={noteDoc.path}
         properties={frontmatterProps}
+        reservedKeys={reservedKeys}
         allProperties={allProperties}
         onChangeProperties={handleFrontmatterChange}
       />
     ),
-    [noteDoc.path, frontmatterProps, allProperties, handleFrontmatterChange],
+    [noteDoc.path, frontmatterProps, reservedKeys, allProperties, handleFrontmatterChange],
   );
 
   const rootClasses = [
@@ -826,50 +862,121 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     .filter(Boolean)
     .join(" ");
 
+  const closeSearch = () => {
+    setFinding(false);
+    cmViewRef.current?.focus();
+  };
+  const tools = (
+    <EditorToolbar
+      key={activeMode}
+      viewRef={cmViewRef}
+      live={activeMode === "live"}
+      railOpen={railOpen}
+      toggleRail={() => (compact ? setRailOverlay(!railOverlay) : setRailPinned(!railPinned))}
+      searchOpen={finding}
+      toggleSearch={() => {
+        setRailOverlay(false);
+        if (finding) closeSearch();
+        else setFinding(true);
+      }}
+    />
+  );
+
   return (
     <div
-      className={rootClasses}
-      data-testid="editorial-editor"
-      data-editor-mode={activeMode}
-      onKeyDown={handleContainerKeyDown}
+      className="ce-editor-shell"
+      ref={shell}
+      onKeyDownCapture={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        const childHandlesEscape =
+          event.key === "Escape" &&
+          (event.target as HTMLElement).closest(
+            ".ce-tools:has(.ce-formats), .mw-prop-add-wrap, .ce-heading-filter:not(:placeholder-shown)",
+          );
+        if (event.key === "Escape" && (railOverlay || finding) && !childHandlesEscape) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (railOverlay) {
+            setRailOverlay(false);
+            cmViewRef.current?.focus();
+          } else closeSearch();
+        } else if (
+          activeMode === "live" &&
+          (event.metaKey || event.ctrlKey) &&
+          event.key.toLowerCase() === "f"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          setRailOverlay(false);
+          setFinding(true);
+          const search = shell.current?.querySelector<HTMLInputElement>(".ce-find input");
+          search?.focus();
+          search?.select();
+        }
+      }}
     >
-      {showRail && (
-        <ArticleRail
-          title={noteDoc.meta.title}
-          notePath={noteDoc.path}
-          headings={headings}
-          activeHeadingIndex={railSpy.activeHeadingIndex}
-          progress={railSpy.progress}
-          onScrollTop={handleScrollTop}
-          onSelectHeading={handleSelectHeading}
-          onRename={onRename ? handleRename : undefined}
-          honeycombSlot={honeycombSlot}
-          localMapSlot={localMapSlot}
-          metadataSlot={metadataPanel}
-        />
+      {toolbarHost ? createPortal(tools, toolbarHost) : <div className="ce-tools-row">{tools}</div>}
+      {activeMode === "live" && finding && cmViewRef.current && (
+        <EditorSearch view={cmViewRef.current} onClose={closeSearch} />
       )}
-
-      <div className="ce-article-main" ref={articleMainRef}>
-        {activeMode === "live" ? (
-          <div className="mw-cm-host" ref={cmHostRef} data-testid="cm6-host" />
-        ) : (
-          <div className="mw-reading-scroller" ref={readingScrollerRef} data-testid="reading-view">
-            <h1
-              className="mw-article-inline-title"
-              onDoubleClick={onRename ? handleRename : undefined}
-            >
-              {noteDoc.meta.title}
-            </h1>
-            {!showRail && <div className="mw-article-inline-metadata">{metadataPanel}</div>}
-            <article
-              ref={readingBodyRef}
-              className="mw-reading-body"
-              onClick={handleReadingClick}
-              onKeyDown={handleReadingKeyDown}
-              dangerouslySetInnerHTML={{ __html: renderedDoc?.html ?? "" }}
-            />
-          </div>
+      <div
+        className={rootClasses}
+        data-testid="editorial-editor"
+        data-editor-mode={activeMode}
+        onKeyDown={handleContainerKeyDown}
+      >
+        {railOverlay && (
+          <button
+            type="button"
+            aria-label="关闭目录"
+            tabIndex={-1}
+            className="ce-backdrop"
+            onClick={() => setRailOverlay(false)}
+          />
         )}
+        {railOpen && (
+          <ArticleRail
+            className={compact ? "ce-floating" : "ce-pinned"}
+            title={noteDoc.meta.title}
+            notePath={noteDoc.path}
+            headings={headings}
+            activeHeadingIndex={railSpy.activeHeadingIndex}
+            progress={railSpy.progress}
+            onScrollTop={handleScrollTop}
+            onSelectHeading={handleSelectHeading}
+            onRename={onRename ? handleRename : undefined}
+            honeycombSlot={honeycombSlot}
+            localMapSlot={localMapSlot}
+            metadataSlot={metadataPanel}
+          />
+        )}
+
+        <div className="ce-article-main" ref={articleMainRef}>
+          {activeMode === "live" ? (
+            <div className="mw-cm-host" ref={cmHostRef} data-testid="cm6-host" />
+          ) : (
+            <div
+              className="mw-reading-scroller"
+              ref={readingScrollerRef}
+              data-testid="reading-view"
+            >
+              <h1
+                className="mw-article-inline-title"
+                onDoubleClick={onRename ? handleRename : undefined}
+              >
+                {noteDoc.meta.title}
+              </h1>
+
+              <article
+                ref={readingBodyRef}
+                className="mw-reading-body"
+                onClick={handleReadingClick}
+                onKeyDown={handleReadingKeyDown}
+                dangerouslySetInnerHTML={{ __html: renderedDoc?.html ?? "" }}
+              />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

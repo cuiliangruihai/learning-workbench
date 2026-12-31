@@ -1,7 +1,7 @@
 /*
  * MyWorld Workbench — Claude Editorial Content & Layout Styles
  * Native CSS implementation of all vault editorial conventions:
- *   1. Claude Editorial Left Article Rail (@container ce-article >= 900px)
+ *   1. Claude Editorial Left Article Rail
  *   2. Editorial Typography & Math (KaTeX inline/display + auto-fit)
  *   3. @container note-wrap Wrap-Around Images (25%–60%, collapse < 720px)
  *   4. Advanced Multi-Column (%% col-start / col-break / col-end %%)
@@ -17,7 +17,8 @@
    ========================================================================== */
 
 .ce-article {
-  --ce-tree-size: clamp(12px, calc(var(--ce-body-size) * 0.72), 17px);
+  --ce-tree-size: 13px;
+  --ce-body-size: 18px;
   display: flex;
   flex-direction: row;
   width: 100%;
@@ -44,12 +45,14 @@
 }
 
 .ce-rail {
-  display: none;
-  flex: 0 0 var(--ce-rail-width);
+  display: flex;
+  flex: 0 0 clamp(230px, 24cqw, 310px);
+  background: var(--background-primary-alt);
+  border-right: 0.5px solid var(--background-modifier-border);
   flex-direction: column;
   align-self: stretch;
   min-height: 0;
-  padding: 32px 6px 0 32px;
+  padding: 25px 20px 0;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -57,35 +60,8 @@
   box-sizing: border-box;
 }
 
-@container ce-article (max-width: 899px) {
-  .ce-rail {
-    display: none;
-  }
-
-  .ce-article .mw-article-inline-title,
-  .ce-article .mw-article-inline-metadata {
-    display: block;
-  }
-}
-
-@container ce-article (min-width: 900px) {
-  .ce-rail {
-    display: flex;
-  }
-
-  .ce-article .mw-editor-scroller,
-  .ce-article .mw-reading-scroller {
-    padding-inline: var(--ce-column-gap) 32px;
-  }
-
-  .ce-article .mw-reading-body {
-    margin-inline: 0;
-  }
-
-  .ce-article .mw-article-inline-title,
-  .ce-article .mw-article-inline-metadata {
-    display: none;
-  }
+.ce-rail.ce-pinned + .ce-article-main .mw-article-inline-title {
+  display: none;
 }
 
 @container ce-article (max-width: 599px) {
@@ -123,7 +99,7 @@ button.ce-rail-title {
   background: none;
   box-shadow: none;
   color: var(--ce-text-strong);
-  font: 500 clamp(18px, var(--ce-body-size), 24px) / 1.35 var(--inline-title-font);
+  font: 600 15px / 1.4 var(--inline-title-font);
   text-align: start;
   text-wrap: balance;
   white-space: normal;
@@ -177,7 +153,7 @@ button.ce-rail-rename:hover {
   flex-direction: column;
   flex: 0 0 auto;
   min-height: 32px;
-  max-height: min(32vh, 280px);
+  max-height: min(46vh, 580px);
   padding: 3px 4px;
   margin-inline: -4px;
   overflow: auto;
@@ -194,27 +170,25 @@ button.ce-rail-rename:hover {
   align-items: center;
   gap: 2px;
   min-width: 0;
-  padding-inline-start: calc(var(--ce-depth, 0) * 16px);
+  padding-inline-start: calc(var(--ce-depth, 0) * 13px);
 }
 
-.ce-tree-children {
-  display: grid;
-  grid-template-rows: 0fr;
-  visibility: hidden;
-  transition:
-    grid-template-rows 200ms cubic-bezier(0.2, 0.8, 0.24, 1),
-    visibility 200ms;
+.ce-heading-filter {
+  min-width: 0;
+  padding: 4px 0 6px;
+  margin: 0 0 6px;
+  font: 13px var(--font-interface);
+  background: transparent;
+  border: none;
+  border-bottom: 0.5px solid var(--background-modifier-border);
+  color: var(--text-normal);
 }
-
-.ce-tree-group.is-open > .ce-tree-children,
-.ce-tree-children:focus-within {
-  grid-template-rows: 1fr;
-  visibility: visible;
+.ce-heading-filter:focus {
+  outline: none;
+  border-color: var(--text-accent);
 }
-
-.ce-tree-children-inner {
-  min-height: 0;
-  overflow: hidden;
+.ce-rail-tree [role="status"] {
+  font: 13px var(--font-interface);
 }
 
 button.ce-tree-link {
@@ -225,7 +199,7 @@ button.ce-tree-link {
   justify-content: flex-start;
   gap: 6px;
   margin: 0;
-  padding: 3px 0;
+  padding: 5px 0;
   border: 0;
   border-radius: var(--radius-s);
   background: none;
@@ -243,11 +217,8 @@ button.ce-tree-link:is(:hover, .is-active) {
 }
 
 button.ce-tree-link.is-active {
-  font-weight: 500;
-}
-
-button.ce-tree-link.is-active .ce-tree-branch {
-  color: var(--text-normal);
+  color: var(--text-accent);
+  font-weight: 600;
 }
 
 button.ce-tree-toggle {
@@ -288,11 +259,6 @@ button.ce-tree-toggle svg {
   transform: rotate(90deg);
 }
 
-.ce-tree-branch {
-  flex-shrink: 0;
-  color: var(--text-faint);
-}
-
 .ce-tree-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -311,8 +277,23 @@ button.ce-tree-toggle:focus-visible {
 
 .ce-rail-footer {
   flex-shrink: 0;
-  margin-top: 20px;
-  margin-bottom: 18px;
+  margin-block: 12px 20px;
+}
+.ce-rail:not(:has(.ce-rail-tree)) .ce-rail-footer {
+  display: none;
+}
+.ce-rail .ce-progress {
+  height: 3px;
+  background: var(--background-modifier-border);
+}
+.ce-rail .ce-progress::-webkit-progress-bar {
+  background: var(--background-modifier-border);
+}
+.ce-rail .ce-progress::-webkit-progress-value {
+  background: var(--text-accent);
+}
+.ce-rail .ce-progress::-moz-progress-bar {
+  background: var(--text-accent);
 }
 
 .ce-tab-overview-slot {
@@ -334,7 +315,7 @@ button.ce-tree-toggle:focus-visible {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
-  min-height: 140px;
+  min-height: 160px;
   min-width: 0;
   padding-bottom: 24px;
   overflow-y: auto;
@@ -373,7 +354,7 @@ button.ce-tree-toggle:focus-visible {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 52px 32px 84px;
+  padding: 32px max(32px, (100% - 780px) / 2) 72px;
   box-sizing: border-box;
   font-family: var(--font-text-theme);
   font-size: var(--ce-body-size);
@@ -1654,13 +1635,9 @@ button.mw-codeblock-copy.is-copied {
 .mw-cm-host .cm-scroller {
   font-family: inherit;
   line-height: inherit;
-  padding: 52px 32px 84px;
+  padding: 32px max(32px, (100% - 780px) / 2) 72px;
   overflow-y: auto;
-  scroll-behavior: smooth;
-}
-
-.mw-reading-scroller {
-  scroll-behavior: smooth;
+  scroll-behavior: auto;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1669,14 +1646,8 @@ button.mw-codeblock-copy.is-copied {
   }
 }
 
-@container ce-article (min-width: 900px) {
-  .mw-cm-host .cm-scroller {
-    padding-inline: var(--ce-column-gap) 32px;
-  }
-}
-
 .mw-cm-host .cm-content {
-  padding: 8px 0 40vh;
+  padding: 0 0 30vh;
   max-width: var(--file-line-width);
   caret-color: var(--text-accent);
 }
@@ -1699,6 +1670,10 @@ button.mw-codeblock-copy.is-copied {
   color: var(--h1-color);
   padding-top: 0.9em;
   padding-bottom: 0.25em;
+}
+
+.mw-cm-host .cm-line.HyperMD-header-1:first-child {
+  padding-top: 0.25em;
 }
 
 .mw-cm-host .cm-line.HyperMD-header-2 {
@@ -2108,6 +2083,31 @@ button.mw-codeblock-copy.is-copied {
   min-height: 24px;
 }
 
+.ce-rail .mw-prop-row {
+  flex-direction: column;
+  gap: 0;
+}
+.ce-rail .mw-prop-key {
+  flex: none;
+  max-width: 100%;
+}
+.ce-rail .mw-prop-value {
+  flex: none;
+  width: 100%;
+}
+.ce-rail .mw-prop-input {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.ce-rail .mw-prop-chip {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ce-rail input[type="checkbox"] {
+  accent-color: var(--text-accent);
+  margin: 0;
+}
 .mw-prop-value > label {
   min-height: 24px;
   line-height: 24px;

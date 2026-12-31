@@ -66,10 +66,19 @@ final class MarkdownFile {
       DispatchQueue.main.async {
         let panel = NSSavePanel()
         panel.allowedContentTypes = self.types
-        panel.nameFieldStringValue = current?.lastPathComponent ?? "未命名.md"
+        if asCopy, let current {
+          panel.nameFieldStringValue =
+            current.deletingPathExtension().lastPathComponent + " 副本." + current.pathExtension
+        } else {
+          panel.nameFieldStringValue = current?.lastPathComponent ?? "未命名.md"
+        }
         panel.beginSheetModal(for: window) { result in
           guard result == .OK, let url = panel.url else {
             reply(nil, nil)
+            return
+          }
+          if asCopy, let current, current.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() {
+            reply(nil, "请选择其他文件保存副本。")
             return
           }
           self.queue.async { self.write(content, to: url, checkOriginal: false, reply: reply) }

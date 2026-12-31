@@ -3,15 +3,6 @@
   width: 100%;
   height: 100%;
 }
-.md-workspace {
-  flex: 1.4;
-  min-width: 0;
-  border-right: 1px solid var(--background-modifier-border);
-}
-.md-workspace > .mw-app {
-  width: 100%;
-  height: 100%;
-}
 .mw-app.md-tool {
   width: auto;
   height: 100%;
@@ -29,9 +20,8 @@
 }
 .md-header {
   gap: 14px;
-  flex-wrap: wrap;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--background-modifier-border);
+  padding: 9px 16px;
+  border-bottom: 0.5px solid var(--background-modifier-border);
 }
 .md-file {
   gap: 4px;
@@ -66,53 +56,44 @@
 .md-tool .mw-source-editor {
   background: var(--background-primary);
 }
-@container markdown (max-width: 635px) {
+.md-tools-host:empty {
+  display: none;
+}
+.md-tools-host {
+  z-index: 3;
+}
+.md-tool .md-dock:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+@container markdown (max-width: 620px) {
   .md-header {
-    gap: 6px 12px;
-    padding: 7px 12px;
+    gap: 6px;
+    padding: 7px 10px;
   }
-  .md-file {
-    flex-basis: 100%;
+  .md-header .ce-direct {
+    display: none;
+  }
+  .md-header:has(.md-dock) {
+    flex-wrap: wrap;
   }
   .md-dock {
     margin-left: auto;
   }
 }
-@media (max-width: 800px) {
-  .md-layout {
-    flex-direction: column;
-  }
-  .md-workspace {
-    min-height: 0;
-    flex: 1;
-    border: 0;
-    border-bottom: 1px solid var(--background-modifier-border);
-  }
-  .md-tool {
-    min-height: 0;
-  }
-}
-
-.md-tool .ce-progress-row {
-  display: none;
-}
-.md-tool .ce-rail-footer {
-  margin-top: 0;
-}
-.md-tool .ce-rail:has(.ce-rail-tree) .ce-progress-row {
+.md-error {
   display: flex;
+  align-items: center;
+  gap: 16px;
+  background: var(--background-primary-alt);
 }
-.md-tool .ce-progress {
-  height: 3px;
-  border-radius: 3px;
-}
-.md-tool .ce-progress::-webkit-progress-bar {
-  background: var(--mw-switch-track);
-}
-.md-tool .ce-progress::-webkit-progress-value {
-  background: var(--mw-accent);
-}
-.md-tool .md-dock:disabled {
-  opacity: 0.55;
-  cursor: wait;
+.md-error button {
+  margin-left: auto;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-accent);
+  font: 500 13px var(--font-interface);
+  cursor: pointer;
+  white-space: nowrap;
 }

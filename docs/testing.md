@@ -136,12 +136,12 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 
 ### 验证 Markdown 编辑器
 
-1. 运行 `npm run test:web -- src/editor src/shell/QuickOpenModal.test.tsx tests/webVault.test.ts tests/App.integration.test.tsx`。在[快速切换](../web/src/shell/QuickOpenModal.test.tsx)中改词后立即回车，应只打开新结果。将笔记移到废纸篓时，[Web 版](../web/tests/webVault.test.ts)应先复制文件，复制失败时保留原件。[独立编辑器测试](../web/src/editor/__tests__/StandaloneEditor.test.tsx)覆盖取消打开、延迟保存和失焦保存。
-2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`。[浏览器用例](../e2e/markdown.spec.mjs)分别验证两个入口。直接打开独立网页时只有「新建」「打开」，可在实时预览中输入。从工作台拔出笔记再插回时，源码草稿和选区应保留。若先关闭来源工作台，弹窗仍可另存副本。[首页用例](../e2e/home.spec.mjs)检查编辑器按需加载和预览加载失败后的源码编辑。
-3. 在 macOS 运行 `npm run test:markdown`。脚本构建、签名并验证 [Markdown.app](../README.md#单独编辑文件)，再由 [WKWebView 测试程序](../apps/markdown/tests/main.swift)用临时文件检查 Finder 打开请求、实时预览工具栏和自动保存。外部改写文件后再编辑，应出现冲突提示，磁盘内容应保留外部版本。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
+1. 运行 `npm run test:web -- src/editor src/shell/QuickOpenModal.test.tsx tests/webVault.test.ts tests/App.integration.test.tsx`。在[快速切换](../web/src/shell/QuickOpenModal.test.tsx)中改词后立即回车，应只打开新结果。将笔记移到废纸篓时，[Web 版](../web/tests/webVault.test.ts)应先复制文件，复制失败时保留原件。[独立编辑器测试](../web/src/editor/__tests__/StandaloneEditor.test.tsx)覆盖取消打开、延迟保存、失焦保存、保存期间继续输入及冲突另存。[写作测试](../web/src/editor/__tests__/writing.test.tsx)覆盖选区、格式、查找替换、任务框、目录定位及 YAML 属性编辑。
+2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`。[浏览器用例](../e2e/markdown.spec.mjs)分别验证两个入口。直接打开独立网页时，文件操作只显示「新建」「打开」。检查文内查找、替换与撤销、任务勾选和窄屏目录跳转。核对笔记抽屉关闭查找后可继续对选区加粗。从工作台拔出笔记再插回时，源码草稿和选区应保留。若先关闭来源工作台，弹窗仍可另存副本。[首页用例](../e2e/home.spec.mjs)检查编辑器按需加载和预览加载失败后的源码编辑。
+3. 在 macOS 运行 `npm run test:markdown`。脚本构建、签名并验证 [Markdown.app](../README.md#单独编辑文件)，再由 [WKWebView 测试程序](../apps/markdown/tests/main.swift)用临时文件检查 Finder 打开请求、实时预览工具栏和自动保存。外部改写文件后再编辑，应出现冲突提示和「另存副本」，磁盘内容应保留外部版本。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
 4. 手动检查 Markdown.app 的系统文件对话框时，新建一篇临时草稿。输入后应显示未保存标记，且不会自动弹出保存面板。按 `⌘S` 后取消，确认草稿和标记仍在。再次按 `⌘S` 选定新文件，确认标记消失。继续编辑并切换窗口，用另一款编辑器打开该文件核对内容。
 
-排查[原生文件接口](../web/src/editor/files.ts)时，用 `{"action":"open"}` 请求系统选文件，用 `{"action":"save","content":"# 笔记"}` 保存当前文件。网页不传本机路径。
+排查[原生文件接口](../web/src/editor/files.ts)时，用 `{"action":"open"}` 请求系统选文件，用 `{"action":"save","content":"# 笔记"}` 保存当前文件。冲突后「另存副本」发送 `{"action":"saveAs","content":"# 笔记"}`，取消时返回空值，选择另一文件并写入成功后返回新文件名。网页不传本机路径。
 
 ### 验证 QuickInk
 

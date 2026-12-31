@@ -205,6 +205,8 @@ describe("ArticleRail & 40% scroll-spy", () => {
       "false",
     );
 
+    expect(screen.queryByRole("button", { name: "细节" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开「总览」" }));
     // Clicking heading calls onSelectHeading
     fireEvent.click(screen.getByRole("button", { name: "细节" }));
     expect(onSelectHeading).toHaveBeenCalledWith(headings[1], 1);

@@ -16,7 +16,7 @@ export interface ScrollSpyInput {
   scrollHeight: number;
   clientHeight: number;
   /** Heading positions relative to the scroller's top viewport edge (`headingRect.top - scrollerRect.top`). */
-  headingOffsets: ReadonlyArray<{ index: number; top: number }>;
+  headingOffsets: Pick<ReadonlyArray<{ index: number; top: number }>, "length" | "at">;
   /** Viewport threshold ratio (default 0.4 = 40% from top of scroller). */
   thresholdRatio?: number;
 }
@@ -40,24 +40,23 @@ export function computeScrollSpyState(input: ScrollSpyInput): ScrollSpyState {
   }
 
   if (scrollTop < 4) {
-    return { progress, activeIndex: headingOffsets[0].index };
+    return { progress, activeIndex: headingOffsets.at(0)!.index };
   }
 
-  if (maxScroll > 1 && progress === 100) {
-    return { progress, activeIndex: headingOffsets[headingOffsets.length - 1].index };
+  if (maxScroll > 1 && scrollTop >= maxScroll - 1) {
+    return { progress, activeIndex: headingOffsets.at(headingOffsets.length - 1)!.index };
   }
 
   const threshold = clientHeight * thresholdRatio;
-  let activeIndex = headingOffsets[0].index;
-  for (const item of headingOffsets) {
-    if (item.top <= threshold) {
-      activeIndex = item.index;
-    } else {
-      break;
-    }
+  // Lazy offsets keep layout reads logarithmic even for book-length outlines.
+  let lo = 0,
+    hi = headingOffsets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (headingOffsets.at(mid)!.top <= threshold) lo = mid + 1;
+    else hi = mid;
   }
-
-  return { progress, activeIndex };
+  return { progress, activeIndex: headingOffsets.at(Math.max(0, lo - 1))!.index };
 }
 
 /**
@@ -137,6 +136,9 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   className,
 }) {
   const titleId = useId();
+  const nav = useRef<HTMLElement>(null);
+  const [filter, setFilter] = useState("");
+  const query = headings.length > 7 ? filter.trim().toLowerCase() : "";
   const navLabelId = useId();
   const clickTimerRef = useRef<number | null>(null);
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
@@ -144,6 +146,7 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   // Reset manual collapse overrides when switching notes
   useEffect(() => {
     setManualExpanded({});
+    setFilter("");
   }, [notePath, title]);
 
   useEffect(() => {
@@ -156,17 +159,32 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
 
   const tree = useMemo(() => buildTocTree(headings), [headings]);
 
-  const activeAncestorSet = useMemo(() => {
+  const byIndex = useMemo(() => {
     const map = new Map<number, TocTreeNode>();
     collectNodeByIndex(tree, map);
-    const activeNode = map.get(activeHeadingIndex);
+    return map;
+  }, [tree]);
+
+  const activeAncestorSet = useMemo(() => {
+    const activeNode = byIndex.get(activeHeadingIndex);
     const set = new Set<string>();
     if (activeNode) {
       set.add(activeNode.key);
       for (const k of activeNode.ancestorKeys) set.add(k);
     }
     return set;
-  }, [tree, activeHeadingIndex]);
+  }, [byIndex, activeHeadingIndex]);
+
+  useEffect(() => {
+    const list = nav.current;
+    if (!list || query || list.contains(document.activeElement)) return;
+    const link = list.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!link || !link.offsetHeight) return;
+    const row = link.getBoundingClientRect(),
+      bounds = list.getBoundingClientRect();
+    if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+  }, [activeHeadingIndex, query, tree]);
 
   const handleTitleClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -215,57 +233,70 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
 
   const clampedProgress = Math.min(100, Math.max(0, Math.round(progress)));
 
-  const renderNodes = (nodes: readonly TocTreeNode[]): React.ReactNode =>
-    nodes.map((node) => {
-      const hasChildren = node.children.length > 0;
-      const isActive = node.index === activeHeadingIndex;
-      const autoExpanded = activeAncestorSet.has(node.key);
-      const isOpen =
-        hasChildren &&
-        (manualExpanded[node.key] !== undefined ? manualExpanded[node.key] : autoExpanded);
+  const results = useMemo(
+    () =>
+      query
+        ? Array.from(byIndex.values()).filter((node) =>
+            node.heading.text.toLowerCase().includes(query),
+          )
+        : tree,
+    [tree, byIndex, query],
+  );
 
-      return (
-        <div key={node.key} className={`ce-tree-group${isOpen ? " is-open" : ""}`}>
-          <div
-            className="ce-tree-row"
-            style={{ "--ce-depth": String(node.depth) } as React.CSSProperties}
-          >
-            <button
-              type="button"
-              className={`ce-tree-link${isActive ? " is-active" : ""}`}
-              title={node.heading.text}
-              aria-current={isActive ? "location" : undefined}
-              onClick={() => onSelectHeading(node.heading, node.index)}
+  const outline = useMemo(() => {
+    const renderNodes = (nodes: readonly TocTreeNode[]): React.ReactNode =>
+      nodes.map((node) => {
+        const hasChildren = !query && node.children.length > 0;
+        const isActive = node.index === activeHeadingIndex;
+        const autoExpanded = activeAncestorSet.has(node.key);
+        const isOpen =
+          hasChildren &&
+          (manualExpanded[node.key] !== undefined ? manualExpanded[node.key] : autoExpanded);
+
+        return (
+          <div key={node.key} className={`ce-tree-group${isOpen ? " is-open" : ""}`}>
+            <div
+              className="ce-tree-row"
+              style={{ "--ce-depth": String(query ? 0 : node.depth) } as React.CSSProperties}
             >
-              {node.depth > 0 && (
-                <span className="ce-tree-branch" aria-hidden="true">
-                  └
-                </span>
-              )}
-              <span className="ce-tree-text">{node.heading.text}</span>
-            </button>
-            {hasChildren && (
               <button
                 type="button"
-                className="ce-tree-toggle"
-                aria-expanded={isOpen}
-                aria-label={
-                  isOpen ? `折叠「${node.heading.text}」` : `展开「${node.heading.text}」`
-                }
-                onClick={() => toggleNode(node.key, isOpen)}
+                className={`ce-tree-link${isActive ? " is-active" : ""}`}
+                title={node.heading.text}
+                aria-current={isActive ? "location" : undefined}
+                onClick={() => onSelectHeading(node.heading, node.index)}
               >
-                <ChevronRight size={13} aria-hidden="true" />
+                <span className="ce-tree-text">{node.heading.text}</span>
               </button>
-            )}
-          </div>
-          {hasChildren && (
-            <div className="ce-tree-children">
-              <div className="ce-tree-children-inner">{renderNodes(node.children)}</div>
+              {hasChildren && (
+                <button
+                  type="button"
+                  className="ce-tree-toggle"
+                  aria-expanded={isOpen}
+                  aria-label={
+                    isOpen ? `折叠「${node.heading.text}」` : `展开「${node.heading.text}」`
+                  }
+                  onClick={() => toggleNode(node.key, isOpen)}
+                >
+                  <ChevronRight size={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
-          )}
-        </div>
-      );
-    });
+            {isOpen && <div className="ce-tree-children">{renderNodes(node.children)}</div>}
+          </div>
+        );
+      });
+
+    return renderNodes(results);
+  }, [
+    results,
+    query,
+    activeHeadingIndex,
+    activeAncestorSet,
+    manualExpanded,
+    onSelectHeading,
+    toggleNode,
+  ]);
 
   return (
     <aside
@@ -278,7 +309,7 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
           id={titleId}
           type="button"
           className="ce-rail-title"
-          title={`${title}（点击返回顶部，双击重命名）`}
+          title={onRename ? `${title}（点击返回顶部，双击重命名）` : "返回顶部"}
           onClick={handleTitleClick}
           onDoubleClick={handleTitleDoubleClick}
         >
@@ -302,8 +333,30 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
           <div id={navLabelId} className="ce-rail-label">
             目录
           </div>
-          <nav className="ce-rail-tree" aria-labelledby={navLabelId}>
-            {renderNodes(tree)}
+          {headings.length > 7 && (
+            <input
+              type="search"
+              className="ce-heading-filter"
+              value={filter}
+              placeholder="筛选标题"
+              aria-label="筛选标题"
+              onChange={(event) => setFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" && results[0]) {
+                  event.preventDefault();
+                  onSelectHeading(results[0].heading, results[0].index);
+                } else if (event.key === "Escape" && filter) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setFilter("");
+                }
+              }}
+            />
+          )}
+          <nav ref={nav} className="ce-rail-tree" aria-labelledby={navLabelId}>
+            {outline}
+            {query && !results.length && <span role="status">无匹配标题</span>}
           </nav>
         </>
       )}

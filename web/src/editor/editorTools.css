@@ -1,0 +1,181 @@
+.ce-editor-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container: editor-shell / inline-size;
+  background: var(--background-primary);
+}
+.ce-editor-shell .ce-article {
+  position: relative;
+  flex: 1;
+}
+.ce-tools-row,
+.ce-find {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: 4px 16px;
+  border-bottom: 0.5px solid var(--background-modifier-border);
+}
+.ce-tools,
+.ce-direct,
+.ce-find > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ce-tools {
+  position: relative;
+  z-index: 2;
+}
+.ce-tools i {
+  height: 14px;
+  margin: 0 6px;
+  border-left: 0.5px solid var(--background-modifier-border);
+}
+.ce-tools button,
+.ce-find button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 13px var(--font-interface);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ce-tools button:hover,
+.ce-find button:enabled:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+.ce-tools button:focus-visible,
+.ce-find button:focus-visible {
+  outline: 1px solid var(--text-accent);
+}
+.ce-tools button[aria-expanded="true"],
+.ce-find button[aria-pressed="true"],
+.ce-tools button[aria-pressed="true"] {
+  color: var(--text-accent);
+  background: var(--ce-accent-fill);
+}
+.ce-formats {
+  position: absolute;
+  inset: calc(100% + 5px) 0 auto auto;
+  width: 202px;
+  max-height: min(62vh, 400px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 0.5px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  border-radius: var(--radius-xl);
+  scrollbar-width: thin;
+}
+.ce-formats button {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  justify-content: flex-start;
+  gap: 12px;
+  color: var(--text-normal);
+}
+.ce-formats span {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.ce-formats button:focus-visible {
+  outline: none;
+  background: var(--background-modifier-hover);
+}
+.ce-find {
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-end;
+  font: 13px var(--font-interface);
+  color: var(--text-muted);
+}
+.ce-find > div {
+  width: min(100%, 480px);
+}
+.ce-find input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  color: var(--text-normal);
+  background: transparent;
+  font: inherit;
+  border-bottom: 0.5px solid var(--background-modifier-border);
+}
+.ce-find input:focus {
+  outline: none;
+  border-color: var(--text-accent);
+}
+.ce-find > div + div input {
+  margin-left: 32px;
+}
+.ce-find output {
+  font-size: 12px;
+  min-width: 5ch;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.ce-find button[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.ce-find button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.ce-editor-shell .ce-hit {
+  background: color-mix(in srgb, var(--text-accent) 16%, transparent);
+}
+.ce-editor-shell .ce-hit-current {
+  background: color-mix(in srgb, var(--text-accent) 36%, transparent);
+}
+.ce-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--mw-backdrop);
+  border: 0;
+  z-index: 1;
+}
+.ce-rail.ce-floating {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: min(86%, 304px);
+  z-index: 2;
+}
+@container editor-shell (max-width: 365px) {
+  .ce-direct {
+    display: none;
+  }
+  .ce-find,
+  .ce-tools-row {
+    padding-inline: 6px;
+  }
+  .ce-find button {
+    min-width: 24px;
+    padding-inline: 4px;
+  }
+}
+.mw-cm-host .ce-task {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin: 0 2px 0 0;
+  vertical-align: -0.06em;
+  font: inherit;
+  accent-color: var(--text-accent);
+  cursor: pointer;
+}

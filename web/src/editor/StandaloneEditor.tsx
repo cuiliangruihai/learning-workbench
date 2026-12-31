@@ -19,6 +19,7 @@ type Action = "openFile" | "new" | "open" | "save" | "saveAs" | "dock";
 type Props = { session?: WindowSession | null; files?: EditorFiles };
 
 export function StandaloneEditor({ session, files: injected }: Props) {
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [files] = useState(() => injected ?? new EditorFiles());
   const [doc, setDoc] = useState(() => session?.doc ?? note(blank));
   const [dirty, setDirty] = useState(session?.dirty ?? false);
@@ -27,6 +28,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   const [revision, setRevision] = useState(0);
   const cursor = useRef(session?.cursor ?? { path: "", anchor: 0, head: 0 });
   const draft = useRef(session?.text ?? doc.content);
+  const saved = useRef(doc.content);
   const docPathRef = useRef(doc.path);
   docPathRef.current = doc.path;
   const dirtyRef = useRef(dirty);
@@ -58,24 +60,24 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   }
   async function persist(asCopy: boolean, silent: boolean) {
     const content = draft.current;
-    let updated: NoteDocument;
     if (parentAlive()) {
-      updated = await session!.save(content);
+      const updated = await session!.save(content);
       session!.doc = updated;
+      setDoc(updated);
     } else {
       const name = await files.save(docPathRef.current.split("/").pop()!, content, asCopy);
       if (!name) return;
-      updated = note({ name, content });
+      if (!silent || name !== docPathRef.current) {
+        cursor.current.path = name;
+        docPathRef.current = name;
+        setDoc(note({ name, content }));
+      }
     }
-    cursor.current.path = updated.path;
-    if (!silent || updated.path !== docPathRef.current) {
-      docPathRef.current = updated.path;
-      setDoc(updated);
-    }
+    saved.current = content;
     setError("");
     autoSavePaused.current = false;
     markDirty(content !== draft.current);
-    if (silent && draft.current !== content) {
+    if (draft.current !== content) {
       scheduleAutoSave();
     }
   }
@@ -112,15 +114,20 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     draft.current = content;
     if (session) session.text = content;
     autoSavePaused.current = false;
-    markDirty(true);
-    scheduleAutoSave();
+    markDirty(pending.current || content !== saved.current);
+    if (dirtyRef.current) scheduleAutoSave();
+    else {
+      clearAutoSave();
+      setError("");
+    }
   }
   function replace(file: OpenedFile) {
     clearAutoSave();
     autoSavePaused.current = false;
     autoSaveQueued.current = false;
     cursor.current = { path: "", anchor: 0, head: 0 };
-    draft.current = file.content;
+    draft.current = saved.current = file.content;
+    setError("");
     docPathRef.current = file.name;
     setDoc(note(file));
     setRevision((n) => n + 1);
@@ -138,7 +145,6 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     autoSaveQueued.current = false;
     pending.current = true;
     setBusy(action);
-    setError("");
     try {
       if (action === "dock") {
         if (parentAlive()) release();
@@ -157,13 +163,18 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         await persist(action === "saveAs", false);
       }
     } catch (e) {
-      if ((e as Error)?.name !== "AbortError") setError(e instanceof Error ? e.message : String(e));
+      if ((e as Error)?.name !== "AbortError") {
+        if (action === "save" || action === "saveAs") autoSavePaused.current = true;
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       pending.current = false;
       setBusy(null);
       if (autoSaveQueued.current) {
         autoSaveQueued.current = false;
         if (!autoSavePaused.current) void flushAutoSave();
+      } else if (dirtyRef.current && action !== "dock") {
+        scheduleAutoSave();
       }
     }
   }
@@ -173,7 +184,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   const autoFlushRef = useRef(flushAutoSave);
   autoFlushRef.current = flushAutoSave;
   useEffect(() => {
-    document.title = (dirty ? "• " : "") + doc.path + " · Markdown";
+    document.title = (dirty ? "• " : "") + doc.path + " — Markdown";
   }, [doc.path, dirty]);
   useEffect(() => {
     function command(e: KeyboardEvent) {
@@ -274,6 +285,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
             </span>
             {dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
           </div>
+          <div className="md-tools-host" ref={setToolbarHost} />
           {linked && (
             <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
               <ExternalLink size={15} /> 插回工作台
@@ -282,7 +294,12 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         </header>
         {error && (
           <div role="alert" className="md-error">
-            {error}
+            <span>{error}</span>
+            {dirty && !linked && (
+              <button type="button" disabled={!!busy} onClick={() => void run("saveAs")}>
+                另存副本
+              </button>
+            )}
           </div>
         )}
         <div
@@ -291,6 +308,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         >
           <EditorSurface
             autoFocus
+            toolbarHost={toolbarHost}
             key={revision}
             document={draft.current === doc.content ? doc : { ...doc, content: draft.current }}
             cursor={cursor.current}

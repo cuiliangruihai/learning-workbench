@@ -3,252 +3,8 @@ import "katex/dist/katex.min.css";
 import "@/design-system/editorial-content.css";
 import type { HeadingEntry } from "@/contracts/types";
 
-/* ==========================================================================
-   1. Frontmatter Splitting, YAML Serialization & Knowledge Property Suggestions
-   ========================================================================== */
-
-export type FrontmatterValue = string | number | boolean | null | string[];
-
-export interface FrontmatterSplit {
-  hasFrontmatter: boolean;
-  rawYaml: string | null;
-  properties: Record<string, FrontmatterValue>;
-  body: string;
-  /** 0-based count of lines before `body` begins (for mapping body lines -> 1-indexed doc lines). */
-  lineOffset: number;
-}
-
-export const KNOWLEDGE_CORE_PROPERTIES = [
-  "tags",
-  "human_reviewed",
-  "aliases",
-  "cssclasses",
-] as const;
-
-export interface PropertySuggestionOptions {
-  notePath: string;
-  existingKeys: readonly string[];
-  query: string;
-  allProperties: readonly string[];
-}
-
-export function isKnowledgeRootNote(notePath: string): boolean {
-  const normalized = notePath.replace(/\\/g, "/").replace(/^\/+/, "");
-  return /^knowledge\/[^/]+\.md$/i.test(normalized);
-}
-
-/**
- * Computes frontmatter property key suggestions:
- * - In `knowledge/` root notes with an empty query, suggests ONLY unused core properties
- *   from `["tags", "human_reviewed", "aliases", "cssclasses"]`.
- * - When typing a non-empty query (or outside `knowledge/` root), searches `allProperties`.
- */
-export function getPropertySuggestions(options: PropertySuggestionOptions): string[] {
-  const existing = new Set(options.existingKeys.map((k) => k.trim().toLowerCase()));
-  const q = options.query.trim().toLowerCase();
-
-  if (!q && isKnowledgeRootNote(options.notePath)) {
-    return KNOWLEDGE_CORE_PROPERTIES.filter((key) => !existing.has(key));
-  }
-
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of options.allProperties) {
-    const key = raw.trim();
-    if (!key) continue;
-    const lower = key.toLowerCase();
-    if (existing.has(lower) || seen.has(lower)) continue;
-    seen.add(lower);
-    unique.push(key);
-  }
-
-  if (!q) {
-    return unique.sort((a, b) => a.localeCompare(b));
-  }
-
-  return unique
-    .filter((k) => k.toLowerCase().includes(q))
-    .sort((a, b) => {
-      const aStarts = a.toLowerCase().startsWith(q) ? 0 : 1;
-      const bStarts = b.toLowerCase().startsWith(q) ? 0 : 1;
-      if (aStarts !== bStarts) return aStarts - bStarts;
-      return a.localeCompare(b);
-    });
-}
-
-function unquoteYamlScalar(raw: string): string {
-  const s = raw.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    return s.slice(1, -1).replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-  }
-  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
-    return s.slice(1, -1).replace(/''/g, "'");
-  }
-  return s;
-}
-
-function parseYamlScalar(raw: string): FrontmatterValue {
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed === "null" || trimmed === "~") return null;
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
-    const num = Number(trimmed);
-    if (Number.isFinite(num)) return num;
-  }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const inner = trimmed.slice(1, -1).trim();
-    if (!inner) return [];
-    return splitYamlInlineList(inner).map((item) => unquoteYamlScalar(item));
-  }
-  return unquoteYamlScalar(trimmed);
-}
-
-function splitYamlInlineList(inner: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i];
-    if (quote) {
-      cur += ch;
-      if (ch === "\\" && quote === '"' && i + 1 < inner.length) {
-        cur += inner[++i];
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-    } else if (ch === ",") {
-      if (cur.trim()) out.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
-
-export function splitFrontmatter(markdown: string): FrontmatterSplit {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  if (lines.length === 0 || !/^---\s*$/.test(lines[0])) {
-    return {
-      hasFrontmatter: false,
-      rawYaml: null,
-      properties: {},
-      body: normalized,
-      lineOffset: 0,
-    };
-  }
-
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(?:---|\.\.\.)\s*$/.test(lines[i])) {
-      endIdx = i;
-      break;
-    }
-  }
-
-  if (endIdx === -1) {
-    return {
-      hasFrontmatter: false,
-      rawYaml: null,
-      properties: {},
-      body: normalized,
-      lineOffset: 0,
-    };
-  }
-
-  const yamlLines = lines.slice(1, endIdx);
-  const rawYaml = yamlLines.join("\n");
-  const properties: Record<string, FrontmatterValue> = {};
-  let activeListKey: string | null = null;
-
-  for (const rawLine of yamlLines) {
-    if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
-    const listItem = rawLine.match(/^\s+-\s*(.*)$/);
-    if (listItem && activeListKey) {
-      const existing = properties[activeListKey];
-      const arr = Array.isArray(existing) ? existing : [];
-      arr.push(unquoteYamlScalar(listItem[1]));
-      properties[activeListKey] = arr;
-      continue;
-    }
-    activeListKey = null;
-    const kv = rawLine.match(/^([^:#\n]+?):\s*(.*)$/);
-    if (!kv) continue;
-    const key = kv[1].trim();
-    const valRaw = kv[2].trim();
-    if (valRaw === "") {
-      activeListKey = key;
-      properties[key] = [];
-    } else {
-      properties[key] = parseYamlScalar(valRaw);
-    }
-  }
-
-  const bodyLines = lines.slice(endIdx + 1);
-  return {
-    hasFrontmatter: true,
-    rawYaml,
-    properties,
-    body: bodyLines.join("\n"),
-    lineOffset: endIdx + 1,
-  };
-}
-
-function formatYamlString(value: string): string {
-  const needsQuotes =
-    value === "" ||
-    /^\s|\s$/.test(value) ||
-    /^(?:true|false|null|~|-?(?:0|[1-9]\d*)(?:\.\d+)?)$/i.test(value) ||
-    /[:#[\]{},&*!|>'"%@`\n]/.test(value) ||
-    value.startsWith("-");
-  if (!needsQuotes) return value;
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
-}
-
-export function serializeFrontmatter(properties: Record<string, FrontmatterValue>): string {
-  const entries = Object.entries(properties);
-  if (entries.length === 0) return "";
-
-  const lines: string[] = ["---"];
-  for (const [key, value] of entries) {
-    if (Array.isArray(value)) {
-      if (value.length === 0) {
-        lines.push(`${key}: []`);
-      } else {
-        lines.push(`${key}:`);
-        for (const item of value) {
-          lines.push(`  - ${formatYamlString(String(item))}`);
-        }
-      }
-    } else if (value === null) {
-      lines.push(`${key}:`);
-    } else if (typeof value === "boolean" || typeof value === "number") {
-      lines.push(`${key}: ${String(value)}`);
-    } else {
-      lines.push(`${key}: ${formatYamlString(value)}`);
-    }
-  }
-  lines.push("---");
-  return `${lines.join("\n")}\n`;
-}
-
-export function updateFrontmatter(
-  markdown: string,
-  properties: Record<string, FrontmatterValue>,
-): string {
-  const split = splitFrontmatter(markdown);
-  const serialized = serializeFrontmatter(properties);
-  if (!serialized) return split.body;
-  return `${serialized}${split.body}`;
-}
+import { splitFrontmatter, type FrontmatterSplit } from "./frontmatter";
+export * from "./frontmatter";
 
 /* ==========================================================================
    2. Codeblock 6-Step Rainbow Indent Guides & Language Labels
@@ -2337,16 +2093,19 @@ function renderListBlock(
   return { html: `<${tag}>${items.join("")}</${tag}>`, endLine: i };
 }
 
-export function extractHeadingsFromMarkdown(markdown: string): HeadingEntry[] {
-  const split = splitFrontmatter(markdown);
+export function extractHeadingsFromMarkdown(
+  markdown: string,
+  split = splitFrontmatter(markdown),
+): HeadingEntry[] {
   const lines = split.body.split("\n");
   const codeBlocks = parseFencedCodeBlocks(lines);
-  const inCodeLine = (idx: number) =>
-    codeBlocks.some((b) => idx >= b.openLine && idx <= b.closeLine);
-
+  let block = 0;
   const headings: HeadingEntry[] = [];
   for (let i = 0; i < lines.length; i++) {
-    if (inCodeLine(i)) continue;
+    if (codeBlocks[block]?.openLine === i) {
+      i = codeBlocks[block++].closeLine;
+      continue;
+    }
     const m = /^(#{1,6})\s+(.+?)\s*#*$/.exec(lines[i]);
     if (m) {
       const text = m[2].trim();

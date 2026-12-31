@@ -148,3 +148,74 @@ test('实时预览在工作台弹窗保存后关闭，原处保留新内容', as
   await expect(drawer.locator('.cm-content')).toContainText('一段新增文字');
   await expect(drawer.getByLabel('未保存')).toHaveCount(0);
 });
+
+test('独立编辑器可查找、替换、撤销和勾选任务，窄屏可跳到筛选出的章节', async ({
+  page,
+  connectEnglish,
+}) => {
+  await connectEnglish();
+  await page.goto(new URL('/editor.html', page.url()).href);
+  const body = page.locator('.cm-content');
+  await expect(body).toBeEditable();
+  await expect(page.getByTestId('article-rail')).toBeHidden();
+  await body.click();
+  await page.keyboard.insertText('# 开始\n- [ ] 整理草稿\n\n草稿');
+  await body.press('Control+f');
+  const input = page.getByLabel('查找内容');
+  await expect(input).toBeFocused();
+  await input.fill('草稿');
+  await expect(page.getByText('1 / 2')).toBeVisible();
+  await input.press('Enter');
+  await expect(page.getByText('2 / 2')).toBeVisible();
+  await page.getByRole('button', { name: '展开替换' }).click();
+  await page.getByLabel('替换为').fill('笔记');
+  await page.getByRole('button', { name: '全部替换' }).click();
+  await expect(body).toContainText('整理笔记');
+  await page.keyboard.press('Escape');
+  await expect(body).toBeFocused();
+  await body.press('ControlOrMeta+z');
+  await expect(body).toContainText('整理草稿');
+  await page.getByRole('checkbox', { name: '整理草稿' }).check();
+  await expect(page.getByRole('checkbox', { name: '整理草稿' })).toBeChecked();
+  await body.press('ControlOrMeta+a');
+  await page.keyboard.insertText(
+    Array.from({ length: 10 }, (_, i) => `## 章节 ${i}\n\n正文\n\n`).join(''),
+  );
+  await page.setViewportSize({ width: 390, height: 620 });
+  await page.getByRole('button', { name: '目录和属性' }).click();
+  const filter = page.getByLabel('筛选标题');
+  await filter.fill('章节 3');
+  await filter.press('Enter');
+  await expect(body).toBeFocused();
+  await expect(page.getByTestId('article-rail')).toBeHidden();
+  await page.keyboard.insertText('前缀');
+  await expect(body).toContainText('前缀## 章节 3');
+  await page.getByRole('button', { name: '格式与插入' }).click();
+  await page.getByRole('button', { name: '表格', exact: true }).click();
+  await expect(body).toContainText('列一');
+  expect(
+    await page.locator('html').evaluate((el) => el.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+
+test('笔记抽屉关闭查找后保留选区，格式操作能在源码中看到', async ({
+  page,
+  connectEnglish,
+}) => {
+  await connectEnglish();
+  await page.getByTestId('open-md-editor-icon').click();
+  const drawer = page.getByTestId('note-drawer');
+  const body = drawer.locator('.cm-content');
+  await body.click();
+  await page.keyboard.insertText('独特的词');
+  await body.press('Control+f');
+  const input = drawer.getByLabel('查找内容');
+  await input.fill('独特的词');
+  await input.press('Escape');
+  await expect(body).toBeFocused();
+  await body.press('ControlOrMeta+b');
+  await drawer.getByRole('button', { name: '源码' }).click();
+  await expect(drawer.getByTestId('source-editor')).toHaveValue(
+    /\*\*独特的词\*\*/,
+  );
+});

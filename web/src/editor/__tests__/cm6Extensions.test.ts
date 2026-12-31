@@ -76,6 +76,19 @@ describe("CodeMirror 6 Live Preview extensions", () => {
     }
   });
 
+  it("空公式块首次输入后移开光标即可预览", () => {
+    const { view, parent, cleanup } = mountEditor("正文\n$$\n\n$$\n尾行");
+    try {
+      expect(parent.querySelector(".mw-cm-math-widget")).toBeNull();
+      const from = view.state.doc.line(3).from;
+      view.dispatch({ changes: { from, insert: "x+1" }, selection: { anchor: from + 3 } });
+      view.dispatch({ selection: { anchor: 0 } });
+      expect(parent.querySelector(".mw-cm-math-widget")).toHaveTextContent("x");
+    } finally {
+      cleanup();
+    }
+  });
+
   it("applies callout line decorations including dashed metadata opt-out", () => {
     const doc = [
       "> [!warning] 注意边界",
@@ -298,4 +311,25 @@ describe("CodeMirror 6 Live Preview extensions", () => {
       cleanup();
     }
   });
+});
+
+it("单行输入后公式、表格和提示框仍对应原文，跨行公式内部和结构变化会重新解析", () => {
+  const { view, parent, cleanup } = mountEditor(
+    "正文\n$$\nx+1\n$$\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n> [!tip] 提示",
+  );
+  try {
+    view.dispatch({ changes: { from: 1, insert: "新的正文" } });
+    expect(parent.querySelector(".mw-cm-math-widget")).toBeTruthy();
+    expect(parent.querySelector(".mw-cm-table-widget")).toHaveTextContent("A");
+    expect(parent.querySelector(".mw-cm-callout-header")).toBeTruthy();
+    view.dispatch({ changes: { from: view.state.doc.line(3).from, insert: "y+" } });
+    expect(parent.querySelector(".mw-cm-math-widget")).toHaveTextContent("y");
+    view.dispatch({ selection: { anchor: view.state.doc.line(7).from } });
+    expect(parent.querySelector(".mw-cm-table-widget")).toBeNull();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.line(1).to, insert: "```" } });
+    expect(parent.querySelector(".mw-cm-math-widget")).toBeNull();
+    expect(parent.querySelector(".mw-cm-callout-header")).toBeNull();
+  } finally {
+    cleanup();
+  }
 });

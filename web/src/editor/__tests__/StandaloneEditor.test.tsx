@@ -212,3 +212,75 @@ describe("独立窗口", () => {
     }
   });
 });
+
+it("首次保存时继续输入，拿到写权限后自动补写最新稿", async () => {
+  vi.useFakeTimers();
+  let finish!: (name: string) => void;
+  const selected = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const postMessage = vi.fn<NativeEditor["postMessage"]>(async ({ action }) =>
+    action === "save" ? selected : null,
+  );
+  render(<StandaloneEditor files={new EditorFiles({ postMessage })} />);
+  const surface = screen.getByTestId("live-surface");
+  fireEvent.change(surface, { target: { value: "第一版" } });
+  command("save");
+  fireEvent.change(surface, { target: { value: "第二版" } });
+  await act(async () => {
+    finish("草稿.md");
+  });
+  expect(screen.getByLabelText("未保存")).toBeVisible();
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(postMessage).toHaveBeenCalledWith({ action: "save", content: "第二版" });
+  expect(screen.queryByLabelText("未保存")).toBeNull();
+});
+
+it("外部冲突后可取消另存再重试，成功后自动保存指向副本", async () => {
+  vi.useFakeTimers();
+  let copied = false,
+    cancelled = true;
+  const postMessage = vi.fn<NativeEditor["postMessage"]>(async (msg) => {
+    if (msg.action === "openFile") return { name: "原稿.md", content: "初稿" };
+    if (msg.action === "saveAs") {
+      if (cancelled) return null;
+      copied = true;
+      return "副本.md";
+    }
+    if (msg.action === "save") {
+      if (!copied) throw new Error("文件已在外部修改");
+      return "副本.md";
+    }
+    return null;
+  });
+  render(<StandaloneEditor files={new EditorFiles({ postMessage })} />);
+  await act(async () => {
+    command("openFile");
+  });
+  const surface = screen.getByTestId("live-surface");
+  fireEvent.change(surface, { target: { value: "本地稿" } });
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  await act(async () => {
+    fireEvent.click(button("另存副本"));
+  });
+  expect(surface).toHaveValue("本地稿");
+  expect(screen.getByRole("alert")).toHaveTextContent("外部修改");
+  expect(screen.getByLabelText("未保存")).toBeVisible();
+  cancelled = false;
+  await act(async () => {
+    fireEvent.click(button("另存副本"));
+  });
+  expect(postMessage).toHaveBeenCalledWith({ action: "saveAs", content: "本地稿" });
+  expect(screen.getByText("副本.md")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(surface, { target: { value: "继续编辑副本" } });
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(postMessage).toHaveBeenCalledWith({ action: "save", content: "继续编辑副本" });
+  expect(screen.queryByLabelText("未保存")).toBeNull();
+});

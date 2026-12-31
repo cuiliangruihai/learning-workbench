@@ -1,11 +1,16 @@
 import React, { useMemo, useState } from "react";
-import { getPropertySuggestions, type FrontmatterValue } from "./markdownSyntax";
+import { getPropertySuggestions, type FrontmatterValue } from "./frontmatter";
 
 export interface FrontmatterPanelProps {
   notePath: string;
   properties: Record<string, FrontmatterValue>;
   allProperties: readonly string[];
+  reservedKeys?: readonly string[];
   onChangeProperties: (next: Record<string, FrontmatterValue>) => void;
+}
+
+function listItems(value: FrontmatterValue) {
+  return Array.isArray(value) ? value : typeof value === "string" && value ? [value] : [];
 }
 
 const LIST_KEYS = new Set(["tags", "aliases", "cssclasses"]);
@@ -17,12 +22,22 @@ function defaultValueForKey(key: string): FrontmatterValue {
 }
 
 export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
-  function FrontmatterPanel({ notePath, properties, allProperties, onChangeProperties }) {
+  function FrontmatterPanel({
+    notePath,
+    properties,
+    allProperties,
+    reservedKeys,
+    onChangeProperties,
+  }) {
     const [addingKey, setAddingKey] = useState(false);
     const [keyQuery, setKeyQuery] = useState("");
     const [draftListInputs, setDraftListInputs] = useState<Record<string, string>>({});
 
-    const existingKeys = useMemo(() => Object.keys(properties), [properties]);
+    const existingKeys = useMemo(
+      () => [...Object.keys(properties), ...(reservedKeys ?? [])],
+      [properties, reservedKeys],
+    );
+    const invalidKey = /[:#]/.test(keyQuery) || Boolean(reservedKeys?.includes(keyQuery.trim()));
 
     const suggestions = useMemo(
       () =>
@@ -37,7 +52,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
 
     const handleAddProperty = (rawKey: string) => {
       const key = rawKey.trim();
-      if (!key) return;
+      if (!key || /[:#]/.test(key) || reservedKeys?.includes(key)) return;
       if (Object.prototype.hasOwnProperty.call(properties, key)) {
         setAddingKey(false);
         setKeyQuery("");
@@ -60,7 +75,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
     };
 
     const handleRemoveListItem = (key: string, idx: number) => {
-      const current = Array.isArray(properties[key]) ? properties[key] : [];
+      const current = listItems(properties[key]);
       const next = current.filter((_, i) => i !== idx);
       onChangeProperties({ ...properties, [key]: next });
     };
@@ -69,7 +84,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
       const raw = (draftListInputs[key] ?? "").trim();
       if (!raw) return;
       const cleaned = key === "tags" ? raw.replace(/^#/, "") : raw;
-      const current = Array.isArray(properties[key]) ? properties[key] : [];
+      const current = listItems(properties[key]);
       if (!current.includes(cleaned)) {
         onChangeProperties({ ...properties, [key]: [...current, cleaned] });
       }
@@ -108,7 +123,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                     </label>
                   ) : isList ? (
                     <>
-                      {(Array.isArray(value) ? value : []).map((item, idx) => (
+                      {listItems(value).map((item, idx) => (
                         <span key={`${item}-${idx}`} className="mw-prop-chip">
                           {item}
                           <button
@@ -131,7 +146,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                           setDraftListInputs((prev) => ({ ...prev, [key]: ev.target.value }))
                         }
                         onKeyDown={(ev) => {
-                          if (ev.key === "Enter") {
+                          if (ev.key === "Enter" && !ev.nativeEvent.isComposing) {
                             ev.preventDefault();
                             handleAddListItem(key);
                           }
@@ -182,18 +197,22 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                 className="mw-prop-input"
                 placeholder="属性名…"
                 aria-label="新属性名"
+                aria-invalid={invalidKey}
                 value={keyQuery}
                 onChange={(ev) => setKeyQuery(ev.target.value)}
                 onKeyDown={(ev) => {
+                  if (ev.nativeEvent.isComposing) return;
                   if (ev.key === "Enter") {
                     ev.preventDefault();
                     handleAddProperty(keyQuery || suggestions[0] || "");
                   } else if (ev.key === "Escape") {
+                    ev.stopPropagation();
                     setAddingKey(false);
                     setKeyQuery("");
                   }
                 }}
               />
+              {invalidKey && <span role="alert">请换一个属性名</span>}
               {suggestions.length > 0 && (
                 <ul className="mw-prop-suggestions" role="listbox" aria-label="属性建议">
                   {suggestions.map((suggestion) => (
