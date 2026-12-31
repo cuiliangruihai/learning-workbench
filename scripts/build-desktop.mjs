@@ -39,7 +39,15 @@ export function buildDesktopBinary(
       'custom-protocol',
       '--locked',
     ],
-    { cwd: root, stdio: 'inherit' },
+    {
+      cwd: root,
+      stdio: 'inherit',
+      // Mirror tauri.macos.conf.json when bypassing the CLI. All grants are static.
+      env: {
+        ...process.env,
+        REMOVE_UNUSED_COMMANDS: path.resolve(root, 'src-tauri'),
+      },
+    },
   );
   const builtBin = path.join(root, 'target', profile, BIN_NAME);
   if (!fs.existsSync(builtBin)) {

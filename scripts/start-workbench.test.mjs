@@ -226,9 +226,13 @@ test('桌面端复用前端产物时仍检查类型，安装程序取自选定�
   const binary = 'myworld-workbench';
   for (const profile of ['desktop', 'release']) {
     const calls = [];
-    function run(command, args, { cwd }) {
+    function run(command, args, { cwd, env }) {
       calls.push([command, args, cwd]);
-      if (command === 'cargo') write(`target/${profile}/${binary}`, 'app');
+      if (command === 'cargo') {
+        assert.equal(env.REMOVE_UNUSED_COMMANDS, path.join(root, 'src-tauri'));
+        assert.equal(env.PATH, process.env.PATH);
+        write(`target/${profile}/${binary}`, 'app');
+      }
     }
     const built = buildDesktopBinary(root, {
       run,
