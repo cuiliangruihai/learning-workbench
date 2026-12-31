@@ -111,7 +111,8 @@ export interface ArticleRailProps {
   notePath?: string;
   headings: readonly HeadingEntry[];
   activeHeadingIndex: number;
-  progress: number;
+  progress: number | null;
+  minimal?: boolean;
   onScrollTop: () => void;
   onSelectHeading: (heading: HeadingEntry, index: number) => void;
   onRename?: () => void;
@@ -127,6 +128,7 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   headings,
   activeHeadingIndex,
   progress,
+  minimal,
   onScrollTop,
   onSelectHeading,
   onRename,
@@ -138,7 +140,8 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   const titleId = useId();
   const nav = useRef<HTMLElement>(null);
   const [filter, setFilter] = useState("");
-  const query = headings.length > 7 ? filter.trim().toLowerCase() : "";
+  const filterable = !minimal && headings.length > 7;
+  const query = filterable ? filter.trim().toLowerCase() : "";
   const navLabelId = useId();
   const clickTimerRef = useRef<number | null>(null);
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
@@ -231,7 +234,8 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
     setManualExpanded((prev) => ({ ...prev, [key]: !currentExpanded }));
   }, []);
 
-  const clampedProgress = Math.min(100, Math.max(0, Math.round(progress)));
+  const clampedProgress =
+    progress === null ? null : Math.min(100, Math.max(0, Math.round(progress)));
 
   const results = useMemo(
     () =>
@@ -301,39 +305,41 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   return (
     <aside
       className={className ? `ce-rail ${className}` : "ce-rail"}
-      aria-labelledby={titleId}
+      aria-labelledby={title ? titleId : undefined}
       data-testid="article-rail"
     >
-      <div className="ce-rail-title-row">
-        <button
-          id={titleId}
-          type="button"
-          className="ce-rail-title"
-          title={onRename ? `${title}（点击返回顶部，双击重命名）` : "返回顶部"}
-          onClick={handleTitleClick}
-          onDoubleClick={handleTitleDoubleClick}
-        >
-          {title}
-        </button>
-        {onRename && (
+      {title && (
+        <div className="ce-rail-title-row">
           <button
+            id={titleId}
             type="button"
-            className="ce-rail-rename"
-            aria-label="重命名笔记"
-            title="重命名笔记"
-            onClick={handleRenameClick}
+            className="ce-rail-title"
+            title={onRename ? `${title}（点击返回顶部，双击重命名）` : "返回顶部"}
+            onClick={handleTitleClick}
+            onDoubleClick={handleTitleDoubleClick}
           >
-            <Pencil size={14} aria-hidden="true" />
+            {title}
           </button>
-        )}
-      </div>
+          {onRename && (
+            <button
+              type="button"
+              className="ce-rail-rename"
+              aria-label="重命名笔记"
+              title="重命名笔记"
+              onClick={handleRenameClick}
+            >
+              <Pencil size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
 
       {headings.length > 0 && (
         <>
           <div id={navLabelId} className="ce-rail-label">
             目录
           </div>
-          {headings.length > 7 && (
+          {filterable && (
             <input
               type="search"
               className="ce-heading-filter"
@@ -361,19 +367,21 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
         </>
       )}
 
-      <div className="ce-rail-footer">
-        <div className="ce-progress-row">
-          <progress
-            className="ce-progress"
-            max={100}
-            value={clampedProgress}
-            aria-label="阅读进度"
-          />
-          <span className="ce-progress-value" aria-hidden="true">
-            {clampedProgress}%
-          </span>
+      {clampedProgress !== null && (
+        <div className="ce-rail-footer">
+          <div className="ce-progress-row">
+            <progress
+              className="ce-progress"
+              max={100}
+              value={clampedProgress}
+              aria-label="阅读进度"
+            />
+            <span className="ce-progress-value" aria-hidden="true">
+              {clampedProgress}%
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {honeycombSlot ? <div className="ce-tab-overview-slot">{honeycombSlot}</div> : null}
 

@@ -7,8 +7,9 @@ import { EditorFiles, type OpenedFile } from "./files";
 import type { WindowSession } from "./windowSession";
 import "./standalone.css";
 
-function note({ name, content }: OpenedFile): NoteDocument {
+function note({ name, content }: OpenedFile, untitled = false): NoteDocument {
   const meta = buildNoteRecord(name, content, Date.now());
+  if (untitled) meta.title = "";
   return { path: name, content, mtimeMs: meta.mtimeMs, size: meta.size, meta };
 }
 
@@ -21,7 +22,7 @@ type Props = { session?: WindowSession | null; files?: EditorFiles };
 export function StandaloneEditor({ session, files: injected }: Props) {
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [files] = useState(() => injected ?? new EditorFiles());
-  const [doc, setDoc] = useState(() => session?.doc ?? note(blank));
+  const [doc, setDoc] = useState(() => session?.doc ?? note(blank, Boolean(files.native)));
   const [dirty, setDirty] = useState(session?.dirty ?? false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Action | null>(null);
@@ -129,7 +130,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     draft.current = saved.current = file.content;
     setError("");
     docPathRef.current = file.name;
-    setDoc(note(file));
+    setDoc(note(file, Boolean(native && file === blank)));
     setRevision((n) => n + 1);
     markDirty(false);
   }
@@ -265,33 +266,35 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         ] as const);
   return (
     <div className="md-layout">
-      <main className="mw-app md-tool">
-        <header className="md-header">
-          <div className="md-file">
-            {actions.map(([action, text, Icon]) => (
-              <button
-                key={action}
-                className="mw-icon-btn"
-                disabled={!!busy}
-                aria-label={text}
-                title={text}
-                onClick={() => void run(action)}
-              >
-                <Icon size={16} />
+      <main className="mw-app md-tool" data-native={native ? "" : undefined}>
+        {!native && (
+          <header className="md-header">
+            <div className="md-file">
+              {actions.map(([action, text, Icon]) => (
+                <button
+                  key={action}
+                  className="mw-icon-btn"
+                  disabled={!!busy}
+                  aria-label={text}
+                  title={text}
+                  onClick={() => void run(action)}
+                >
+                  <Icon size={16} />
+                </button>
+              ))}
+              <span className="md-filename" title={doc.path}>
+                {doc.path.split("/").pop()}
+              </span>
+              {dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
+            </div>
+            <div className="md-tools-host" ref={setToolbarHost} />
+            {linked && (
+              <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
+                <ExternalLink size={15} /> 插回工作台
               </button>
-            ))}
-            <span className="md-filename" title={doc.path}>
-              {doc.path.split("/").pop()}
-            </span>
-            {dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
-          </div>
-          <div className="md-tools-host" ref={setToolbarHost} />
-          {linked && (
-            <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
-              <ExternalLink size={15} /> 插回工作台
-            </button>
-          )}
-        </header>
+            )}
+          </header>
+        )}
         {error && (
           <div role="alert" className="md-error">
             <span>{error}</span>
@@ -308,6 +311,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         >
           <EditorSurface
             autoFocus
+            minimal={Boolean(native)}
             toolbarHost={toolbarHost}
             key={revision}
             document={draft.current === doc.content ? doc : { ...doc, content: draft.current }}

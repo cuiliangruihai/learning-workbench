@@ -397,3 +397,38 @@ describe("EditorialEditor integration", () => {
     expect(onSave).toHaveBeenCalledWith(expect.stringContaining("human_reviewed: false"), doc.path);
   });
 });
+
+it("简洁模式只显示文档已有的目录和属性，保留按需查找，停用格式操作", async () => {
+  const editor = (content: string) => (
+    <EditorialEditor minimal document={makeSampleNote({ content })} mode="live" />
+  );
+  const { container, rerender } = render(editor("随记"));
+  expect(screen.queryByTestId("article-rail")).toBeNull();
+  expect(container.querySelector(".ce-tools-row, .ce-tools, .ce-find")).toBeNull();
+  const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+  act(() => view.dispatch({ selection: { anchor: 0, head: 2 } }));
+  fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: "b" });
+  fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: "i" });
+  fireEvent.keyDown(view.contentDOM, { altKey: true, shiftKey: true, key: "L", code: "KeyL" });
+  expect(view.state.doc.toString()).toBe("随记");
+  fireEvent.keyDown(view.contentDOM, { metaKey: true, key: "f" });
+  expect(screen.getByLabelText("查找内容")).toHaveValue("随记");
+  fireEvent.keyDown(screen.getByLabelText("查找内容"), { key: "Escape" });
+  expect(screen.queryByRole("search")).toBeNull();
+
+  const sections = Array.from({ length: 9 }, (_, i) => "## 第" + i + "节").join("\n");
+  act(() => view.dispatch({ changes: { from: 0, to: 2, insert: sections } }));
+  expect(await screen.findByRole("navigation")).toBeVisible();
+  expect(screen.queryByTestId("frontmatter-panel")).toBeNull();
+  expect(screen.queryByLabelText("筛选标题")).toBeNull();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  rerender(editor("---\ntags: [笔记]\n---\n正文"));
+  expect(screen.queryByRole("navigation")).toBeNull();
+  expect(screen.getByTestId("frontmatter-panel")).toHaveTextContent("笔记");
+  expect(screen.queryByText("+ 添加属性")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "笔记属性" }));
+  expect(view.state.selection.main.head).toBe(0);
+  expect(view.contentDOM).toHaveTextContent("tags:");
+  rerender(editor("正文"));
+  expect(screen.queryByTestId("article-rail")).toBeNull();
+});

@@ -25,21 +25,48 @@ func fail(_ message: String) -> Never {
 }
 
 @MainActor func runTest() async throws {
-  try "# 测试".write(to: sample, atomically: true, encoding: .utf8)
+  let longNote = "---\ntags: [复习]\n---\n## 题目\n" + String(repeating: "段落\n", count: 60) + "## 方法"
+  try longNote.write(to: sample, atomically: true, encoding: .utf8)
   guard delegate.application(app, openFile: sample.path) else { fail("Finder open rejected") }
   try await wait("bridge") { delegate.ready }
   let editor = delegate.editor!
   func js(_ script: String) async throws -> Bool {
     try await editor.evaluateJavaScript(script) as? Bool == true
   }
-  try await wait("CodeMirror") {
-    try await js("document.querySelector('.cm-content')?.textContent.includes('测试')")
+  let noToolbar = """
+    !document.querySelector('.md-header, .ce-tools-row, .ce-tools, .ce-find, .md-dock, .ce-heading-filter, .mw-prop-add-wrap')
+    """
+  try await wait("outline and document properties") {
+    try await js("""
+      document.querySelectorAll('.ce-tree-link').length === 2 &&
+      document.querySelector('.ce-rail-title')?.textContent === 'sample' &&
+      document.querySelector('.mw-prop-chip')?.textContent.includes('复习') &&
+      !!document.querySelector('.ce-progress')
+      """)
   }
-  guard
-    try await js(
-      "!document.querySelector('[title=实时预览]') && !document.querySelector('[title=阅读模式]') && !document.querySelector('[title=纯源码模式]') && !document.querySelector('.md-dock') && !document.querySelector('[aria-label=保存]') && !document.querySelector('[aria-label=另存为]')"
-    )
-  else { fail("Removed toolbar controls are still visible") }
+  guard try await js(noToolbar), editor.window?.titleVisibility == .hidden else {
+    fail("Unexpected title or toolbar")
+  }
+  let originalSize = editor.frame.size
+  editor.window?.setContentSize(NSSize(width: 390, height: 500))
+  try await wait("narrow window") {
+    try await js("!document.querySelector('.ce-rail') && !!document.querySelector('.cm-content')")
+  }
+  editor.window?.setContentSize(originalSize)
+  try await wait("restore outline") { try await js("!!document.querySelector('.ce-rail')") }
+  _ = try await editor.evaluateJavaScript(
+    "window.dispatchEvent(new CustomEvent('markdown-command',{detail:'new'}))")
+  try await wait("empty draft") {
+    try await js("document.querySelector('.cm-content')?.textContent === '' && !document.querySelector('.ce-rail, .md-header, .ce-tools-row, .ce-tools, .ce-find')")
+  }
+  try "# 测试".write(to: sample, atomically: true, encoding: .utf8)
+  guard delegate.application(app, openFile: sample.path) else { fail("Finder reopen rejected") }
+  try await wait("short note") {
+    try await js("""
+      document.querySelector('.cm-content')?.textContent.includes('测试') &&
+      !!document.querySelector('.ce-rail-tree') && !document.querySelector('.mw-properties, .ce-progress')
+      """)
+  }
   _ = try await editor.evaluateJavaScript(
     """
     (() => {
@@ -82,7 +109,7 @@ func fail(_ message: String) -> Never {
     fail("Overwrote external edit")
   }
   print(
-    "Markdown WKWebView passed: Finder, live-only toolbar, auto-save, external conflict"
+    "Markdown WKWebView passed: Finder, minimal layout, adaptive outline, auto-save, external conflict"
   )
 }
 

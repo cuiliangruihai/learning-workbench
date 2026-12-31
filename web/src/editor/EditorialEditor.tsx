@@ -43,6 +43,7 @@ export interface EditorialEditorProps {
   saveDebounceMs?: number;
   showRail?: boolean;
   toolbarHost?: HTMLElement | null;
+  minimal?: boolean;
   className?: string;
 }
 
@@ -92,6 +93,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   saveDebounceMs = 500,
   showRail = true,
   toolbarHost,
+  minimal = false,
   className,
 }) {
   // Support controlled `mode` while also allowing standalone ⌘E toggle if `onModeChange` is omitted.
@@ -114,7 +116,6 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       ),
   );
   const [railOverlay, setRailOverlay] = useState(false);
-  const railOpen = compact ? railOverlay : railPinned;
   const [finding, setFinding] = useState(false);
   useEffect(() => {
     const el = shell.current;
@@ -180,9 +181,15 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   );
   const headingSigRef = useRef<string>(headingSignature(headings));
 
-  const [railSpy, setRailSpy] = useState<{ activeHeadingIndex: number; progress: number }>({
+  const hasProperties = Object.keys(frontmatterProps).length > 0;
+  const railOpen = minimal
+    ? !compact && (headings.length > 0 || hasProperties)
+    : compact
+      ? railOverlay
+      : railPinned;
+  const [railSpy, setRailSpy] = useState<{ activeHeadingIndex: number; progress: number | null }>({
     activeHeadingIndex: headings.length > 0 ? 0 : -1,
-    progress: 0,
+    progress: minimal ? null : 0,
   });
 
   const flushSave = useCallback(() => {
@@ -260,7 +267,10 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       const nextHeadings = extractHeadingsFromMarkdown(noteDoc.content, fm);
       headingSigRef.current = headingSignature(nextHeadings);
       setHeadings(nextHeadings);
-      setRailSpy({ activeHeadingIndex: nextHeadings.length > 0 ? 0 : -1, progress: 0 });
+      setRailSpy({
+        activeHeadingIndex: nextHeadings.length > 0 ? 0 : -1,
+        progress: minimal ? null : 0,
+      });
 
       const view = cmViewRef.current;
       if (view) {
@@ -291,7 +301,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         }
       }
     }
-  }, [noteDoc.path, noteDoc.content, noteDoc.meta.headings, flushSave]);
+  }, [noteDoc.path, noteDoc.content, noteDoc.meta.headings, flushSave, minimal]);
 
   // Keep Reading View snapshot fresh whenever entering reading mode
   useEffect(() => {
@@ -336,9 +346,17 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     const host = cmHostRef.current;
     if (!host) return;
 
-    const shortcutKeymap = keymap.of([
+    const formatKeymap = keymap.of([
       { key: "Mod-b", run: (view) => applyFormat(view, "bold") },
       { key: "Mod-i", run: (view) => applyFormat(view, "italic") },
+      {
+        key: "Alt-Shift-l",
+        preventDefault: true,
+        run: (view) => applyFormat(view, "highlight"),
+      },
+    ]);
+
+    const shortcutKeymap = keymap.of([
       {
         key: "Mod-e",
         preventDefault: true,
@@ -354,11 +372,6 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
           flushSave();
           return true;
         },
-      },
-      {
-        key: "Alt-Shift-l",
-        preventDefault: true,
-        run: (view) => applyFormat(view, "highlight"),
       },
     ]);
 
@@ -416,7 +429,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       extensions: [
         shortcutKeymap,
         searchExtension,
-        macHighlightHandler,
+        ...(minimal ? [] : [formatKeymap, macHighlightHandler]),
         updateListener,
         ...createEditorialExtensions({
           onOpenLink: (target, heading, ev) => onOpenLinkRef.current?.(target, heading, ev),
@@ -450,6 +463,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     activeMode,
     autoFocus,
     cursor,
+    minimal,
     flushSave,
     scheduleSave,
     syncDerivedMetadataIfChanged,
@@ -712,10 +726,12 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         thresholdRatio: 0.4,
       });
 
+      const progress =
+        minimal && scroller.scrollHeight <= scroller.clientHeight + 1 ? null : next.progress;
       setRailSpy((prev) =>
-        prev.activeHeadingIndex === next.activeIndex && prev.progress === next.progress
+        prev.activeHeadingIndex === next.activeIndex && prev.progress === progress
           ? prev
-          : { activeHeadingIndex: next.activeIndex, progress: next.progress },
+          : { activeHeadingIndex: next.activeIndex, progress },
       );
     };
 
@@ -728,14 +744,16 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     const content = readingBodyRef.current ?? cmViewRef.current?.contentDOM;
     if (content) observer.observe(content);
     scroller.addEventListener("scroll", scheduleSpy, { passive: true });
-    scheduleSpy();
+    // A background WebView can suspend animation frames until it becomes visible.
+    if (minimal) updateSpy();
+    else scheduleSpy();
 
     return () => {
       observer.disconnect();
       scroller.removeEventListener("scroll", scheduleSpy);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [activeMode, headings, renderedDoc?.html, railOpen]);
+  }, [activeMode, headings, renderedDoc?.html, railOpen, minimal]);
 
   // ArticleRail navigation actions
   const handleScrollTop = useCallback(() => {
@@ -840,17 +858,33 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     [frontmatterProps, noteDoc.meta.cssclasses],
   );
 
+  const editYaml = useCallback(() => {
+    const view = cmViewRef.current;
+    if (!view) return;
+    view.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
+    view.focus();
+  }, []);
+
   const metadataPanel = useMemo(
     () => (
       <FrontmatterPanel
         notePath={noteDoc.path}
         properties={frontmatterProps}
         reservedKeys={reservedKeys}
+        onEditSource={minimal ? editYaml : undefined}
         allProperties={allProperties}
         onChangeProperties={handleFrontmatterChange}
       />
     ),
-    [noteDoc.path, frontmatterProps, reservedKeys, allProperties, handleFrontmatterChange],
+    [
+      noteDoc.path,
+      frontmatterProps,
+      reservedKeys,
+      allProperties,
+      handleFrontmatterChange,
+      minimal,
+      editYaml,
+    ],
   );
 
   const rootClasses = [
@@ -915,7 +949,12 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         }
       }}
     >
-      {toolbarHost ? createPortal(tools, toolbarHost) : <div className="ce-tools-row">{tools}</div>}
+      {!minimal &&
+        (toolbarHost ? (
+          createPortal(tools, toolbarHost)
+        ) : (
+          <div className="ce-tools-row">{tools}</div>
+        ))}
       {activeMode === "live" && finding && cmViewRef.current && (
         <EditorSearch view={cmViewRef.current} onClose={closeSearch} />
       )}
@@ -937,17 +976,18 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         {railOpen && (
           <ArticleRail
             className={compact ? "ce-floating" : "ce-pinned"}
+            minimal={minimal}
             title={noteDoc.meta.title}
             notePath={noteDoc.path}
             headings={headings}
             activeHeadingIndex={railSpy.activeHeadingIndex}
-            progress={railSpy.progress}
+            progress={minimal && !headings.length ? null : railSpy.progress}
             onScrollTop={handleScrollTop}
             onSelectHeading={handleSelectHeading}
             onRename={onRename ? handleRename : undefined}
             honeycombSlot={honeycombSlot}
             localMapSlot={localMapSlot}
-            metadataSlot={metadataPanel}
+            metadataSlot={!minimal || hasProperties ? metadataPanel : null}
           />
         )}
 

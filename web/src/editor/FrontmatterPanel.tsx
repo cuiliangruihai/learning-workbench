@@ -6,6 +6,7 @@ export interface FrontmatterPanelProps {
   properties: Record<string, FrontmatterValue>;
   allProperties: readonly string[];
   reservedKeys?: readonly string[];
+  onEditSource?: () => void;
   onChangeProperties: (next: Record<string, FrontmatterValue>) => void;
 }
 
@@ -27,6 +28,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
     properties,
     allProperties,
     reservedKeys,
+    onEditSource,
     onChangeProperties,
   }) {
     const [addingKey, setAddingKey] = useState(false);
@@ -99,7 +101,18 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
 
     return (
       <section className="mw-properties" aria-label="笔记属性" data-testid="frontmatter-panel">
-        <div className="mw-properties-header">属性</div>
+        {onEditSource ? (
+          <button
+            type="button"
+            className="mw-properties-header"
+            title="编辑 YAML"
+            onClick={onEditSource}
+          >
+            笔记属性
+          </button>
+        ) : (
+          <div className="mw-properties-header">属性</div>
+        )}
         <div className="mw-prop-list">
           {Object.entries(properties).map(([key, value]) => {
             const isList = Array.isArray(value) || LIST_KEYS.has(key);
@@ -119,7 +132,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                         aria-label={key}
                         onChange={(ev) => handleBooleanChange(key, ev.target.checked)}
                       />
-                      <span>{value === true ? "true" : "false"}</span>
+                      {!onEditSource && <span>{value === true ? "true" : "false"}</span>}
                     </label>
                   ) : isList ? (
                     <>
@@ -139,7 +152,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                       <input
                         type="text"
                         className="mw-prop-input"
-                        placeholder="添加…"
+                        placeholder={onEditSource ? undefined : "添加…"}
                         aria-label={`向 ${key} 添加项`}
                         value={draftListInputs[key] ?? ""}
                         onChange={(ev) =>
@@ -177,63 +190,65 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
           })}
         </div>
 
-        <div className="mw-prop-add-wrap">
-          {!addingKey ? (
-            <button
-              type="button"
-              className="mw-prop-add-btn"
-              onClick={() => {
-                setAddingKey(true);
-                setKeyQuery("");
-              }}
-            >
-              + 添加属性
-            </button>
-          ) : (
-            <div>
-              <input
-                type="text"
-                autoFocus
-                className="mw-prop-input"
-                placeholder="属性名…"
-                aria-label="新属性名"
-                aria-invalid={invalidKey}
-                value={keyQuery}
-                onChange={(ev) => setKeyQuery(ev.target.value)}
-                onKeyDown={(ev) => {
-                  if (ev.nativeEvent.isComposing) return;
-                  if (ev.key === "Enter") {
-                    ev.preventDefault();
-                    handleAddProperty(keyQuery || suggestions[0] || "");
-                  } else if (ev.key === "Escape") {
-                    ev.stopPropagation();
-                    setAddingKey(false);
-                    setKeyQuery("");
-                  }
+        {!onEditSource && (
+          <div className="mw-prop-add-wrap">
+            {!addingKey ? (
+              <button
+                type="button"
+                className="mw-prop-add-btn"
+                onClick={() => {
+                  setAddingKey(true);
+                  setKeyQuery("");
                 }}
-              />
-              {invalidKey && <span role="alert">请换一个属性名</span>}
-              {suggestions.length > 0 && (
-                <ul className="mw-prop-suggestions" role="listbox" aria-label="属性建议">
-                  {suggestions.map((suggestion) => (
-                    <li key={suggestion} role="option" aria-selected={false}>
-                      <button
-                        type="button"
-                        className="mw-prop-suggestion-item"
-                        onMouseDown={(ev) => {
-                          ev.preventDefault();
-                          handleAddProperty(suggestion);
-                        }}
-                      >
-                        {suggestion}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </div>
+              >
+                + 添加属性
+              </button>
+            ) : (
+              <div>
+                <input
+                  type="text"
+                  autoFocus
+                  className="mw-prop-input"
+                  placeholder="属性名…"
+                  aria-label="新属性名"
+                  aria-invalid={invalidKey}
+                  value={keyQuery}
+                  onChange={(ev) => setKeyQuery(ev.target.value)}
+                  onKeyDown={(ev) => {
+                    if (ev.nativeEvent.isComposing) return;
+                    if (ev.key === "Enter") {
+                      ev.preventDefault();
+                      handleAddProperty(keyQuery || suggestions[0] || "");
+                    } else if (ev.key === "Escape") {
+                      ev.stopPropagation();
+                      setAddingKey(false);
+                      setKeyQuery("");
+                    }
+                  }}
+                />
+                {invalidKey && <span role="alert">请换一个属性名</span>}
+                {suggestions.length > 0 && (
+                  <ul className="mw-prop-suggestions" role="listbox" aria-label="属性建议">
+                    {suggestions.map((suggestion) => (
+                      <li key={suggestion} role="option" aria-selected={false}>
+                        <button
+                          type="button"
+                          className="mw-prop-suggestion-item"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            handleAddProperty(suggestion);
+                          }}
+                        >
+                          {suggestion}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </section>
     );
   },

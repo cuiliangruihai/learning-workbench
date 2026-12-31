@@ -42,6 +42,7 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     w.title = title
     w.minSize = NSSize(width: 390, height: 310)
     if matchEditorSurface {
+      w.titleVisibility = .hidden
       w.titlebarAppearsTransparent = true
       w.titlebarSeparatorStyle = .none
     }

@@ -97,3 +97,101 @@
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* Markdown.app uses the system file menu and the window's edited indicator. */
+.md-tool[data-native] .ce-article {
+  --ce-body-size: clamp(18px, 1.8cqw, 23px);
+  --ce-tree-size: 13px;
+  --line-height-normal: 1.95;
+}
+.md-tool[data-native] .ce-rail {
+  flex-basis: clamp(220px, 26.2cqw, 350px);
+  padding: 24px 12px 0 24px;
+  background: transparent;
+  border: none;
+}
+.md-tool[data-native] .ce-rail-title-row {
+  margin-bottom: 18px;
+}
+.md-tool[data-native] .ce-rail-title {
+  font-size: 19px;
+}
+.md-tool[data-native] :is(.ce-tree-link, .ce-tree-toggle) {
+  transition: none;
+}
+.md-tool[data-native] .ce-tree-link {
+  padding-block: 2px;
+}
+.md-tool[data-native] .ce-tree-link.is-active {
+  color: var(--ce-text-strong);
+}
+.md-tool[data-native] .ce-rail-footer {
+  margin-block: 18px 20px;
+}
+.md-tool[data-native] .ce-progress {
+  height: 10px;
+}
+.md-tool[data-native] .ce-progress,
+.md-tool[data-native] .ce-progress::-webkit-progress-bar {
+  background: repeating-conic-gradient(var(--text-faint) 0% 25%, transparent 0% 50%) 0 / 3px 3px;
+}
+.md-tool[data-native] .ce-rail-tree + .ce-rail-lower {
+  margin-top: 18px;
+}
+.md-tool[data-native] .ce-rail-tree ~ .ce-rail-lower {
+  border-top: 0.5px solid var(--background-modifier-border);
+  padding-top: 14px;
+}
+.md-tool[data-native] .mw-properties-header {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-normal);
+  font: 600 12px var(--font-interface);
+  cursor: pointer;
+}
+.md-tool[data-native] .mw-properties-header:hover {
+  color: var(--text-accent);
+}
+.md-tool[data-native] .ce-rail .mw-prop-row {
+  flex-direction: row;
+}
+.md-tool[data-native] .ce-rail .mw-prop-key {
+  flex: 0 0 34%;
+}
+.md-tool[data-native] .ce-rail .mw-prop-value {
+  flex: 1;
+  width: auto;
+}
+.md-tool[data-native] .ce-rail .mw-prop-input {
+  flex: 1;
+  width: 0;
+}
+.md-tool[data-native] .ce-rail:has(.mw-properties) + .ce-article-main .mw-cm-frontmatter-pill {
+  display: none;
+}
+.md-tool[data-native] .mw-cm-host .cm-scroller {
+  padding: 24px max(24px, (100% - 900px) / 2) 48px;
+}
+.md-tool[data-native] .mw-cm-host .cm-content {
+  padding-bottom: 0;
+}
+.md-tool[data-native] .mw-cm-host .cm-line.HyperMD-header-2:first-child {
+  padding-top: 0.25em;
+}
+
+.md-tool[data-native] .mw-cm-host .cm-line:not(.mw-codeblock-line) {
+  --code-tag: var(--list-marker-color);
+}
+.md-tool[data-native] .mw-cm-host .mw-codeblock-line {
+  --code-function: var(--code-normal);
+  --code-punctuation: var(--code-normal);
+  --code-tag: var(--code-normal);
+}
+.md-tool[data-native]
+  .mw-cm-host
+  .mw-cm-frontmatter-pill
+  + .cm-line:has(> br:only-child)
+  + .HyperMD-header {
+  padding-top: 0;
+}
