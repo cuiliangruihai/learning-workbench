@@ -4,7 +4,7 @@
 
 [启动](#启动) · [今日时间轴](#今日时间轴) · [统一练习](#统一练习) · [用笔记制作卡片](#用笔记制作卡片) · [学习路线图](#学习路线图) · [英语练习](#英语练习)
 
-[互动图解](#互动图解) · [桌面终端](#桌面终端) · [Markdown 编辑器](#markdown-编辑器) · [QuickInk 画板](#quickink-画板)
+[互动图解](#互动图解) · [MyWorld 桌面版](#myworld-桌面版) · [桌面终端](#桌面终端) · [Markdown 编辑器](#markdown-编辑器) · [QuickInk 画板](#quickink-画板)
 
 [连接三个项目](#连接三个项目) · [今日完成数](#今日完成数) · [数据保存位置](#数据保存位置) · [开发与检查](#开发与检查) · [测试指南](docs/testing.md)
 
@@ -19,7 +19,17 @@ npm start
 
 构建完成后打开 <http://127.0.0.1:5188/>。首次使用默认选中模拟演练库。在首页点击「开始练习」→「体验 6 题」即可试做，无需连接外部项目或授权笔记目录。已有题目可直接[指定真实题库](#使用真实题库)，也可以[用笔记制作卡片](#用笔记制作卡片)。
 
-默认只监听 `127.0.0.1`。端口被占用时，用 `WORKBENCH_PORT=5189 npm start` 换端口（1024–65535）。更换端口后，浏览器会单独保存[手动待办、时间轴排程和题库选择](#数据保存位置)。回到原地址即可查看之前的待办。
+默认只监听 `127.0.0.1`。如果提示端口被占用，先打开[健康检查](http://127.0.0.1:5188/api/health)。返回 `{"ok":true,"app":"learning-workbench"}` 表示工作台服务已在运行，可以直接打开首页。
+
+只用网页版时，可用 `WORKBENCH_PORT=5189 npm start` 换端口（1024–65535）。更换端口后，浏览器会单独保存[手动待办、时间轴排程和题库选择](#数据保存位置)。回到原地址即可查看之前的待办。
+
+### MyWorld 桌面版
+
+在 macOS 上，先按上面的步骤启动服务，再打开「应用程序」里的 MyWorld。首次安装或更新见[桌面版打包与更新](docs/testing.md#打包与更新-myworld)。
+
+**打包版固定连接 `127.0.0.1:5188`。** 如果能打开本地笔记和[终端](#桌面终端)，却无法加载练习、英语任务或互动图解，先查看[服务状态](http://127.0.0.1:5188/api/health)。若服务开在其他端口，停掉该服务，确认 `5188` 可用后运行 `WORKBENCH_PORT=5188 npm start`，再回到练习页点「重试连接」。
+
+修改外部项目地址时，在「学习项目」旁点「前往工作台设置」，再到网页的[连接设置](#连接三个项目)保存。回到桌面版点「刷新项目状态」查看结果。
 
 ### 局域网访问
 
@@ -107,7 +117,7 @@ node scripts/workbench-mcp.mjs --example process
 - 在首页拖动「横坐标增量 h」，观察割线斜率从两侧趋近 2。在 h 为 0 时，两点重合，图中只保留切线。
 - 在「练习」中选择「模拟演练库」，点击「体验 6 题」，切到第 5 题。完成进程状态选择题后，切换「读盘完成」和「切换进程」，对照就绪队列和 CPU 的占用情况。
 
-点击图解标题可收起。相同位置已有图解时，示例会保留原图并提示版本冲突。让 Codex、Antigravity 等外部 Agent 自行编排图解，见[接入和更新步骤](docs/agents/illustrations.md)。工具默认只开放模拟题库，图解仅在本机显示。
+点击图解标题可收起。相同位置已有图解时，示例会保留原图并提示版本冲突。外部 Agent 可[编排和更新图解](docs/agents/illustrations.md)，也可[跳到指定关口](docs/agents/illustrations.md#切换学习视图远程聚焦)。工具默认只开放模拟题库，图解仅在本机显示。
 
 ## 桌面终端
 
@@ -272,7 +282,7 @@ open work/quick-ink/QuickInk.app
 - 解析单个文件时，先从[文件头和标签](server/practice/markdown/document.mjs)确定学科与题组，再识别[卡片与表格](server/practice/markdown/cards.mjs)。只有整份文件都没找到这两类题目时，才按[原题与变式](server/practice/markdown/archive.mjs)解析。调整[题型识别顺序](server/practice/adapters/index.mjs)或题干清理规则后，用[解析回归测试](server/practice-parser.test.mjs)核对题目编号，避免已有进度失去关联。
 - [路线图存储](server/practice/roadmaps.mjs)校验并保存路线图和关口。导入格式、关联题目匹配和出题提示见[前端路线图逻辑](web/src/practice/roadmap.ts)。
 
-桌面端的文件读写、索引和复习调度位于 [crates/](crates/)，应用壳位于 [src-tauri/](src-tauri/)。macOS 配好 Rust 和 Tauri CLI 后，确保 `1420` 空闲，运行 `cargo tauri dev`。macOS 打包版固定通过 `http://127.0.0.1:5188` 读取项目状态、读写统一练习数据和访问英语代理，需要在该端口启动工作台服务。点击「前往工作台设置」在浏览器中修改连接。
+桌面端的文件读写、索引和复习调度位于 [crates/](crates/)，应用壳位于 [src-tauri/](src-tauri/)。在 macOS 上配好 Rust 和 Tauri 的 Cargo CLI 后，运行 `cargo tauri dev`。[开发配置](src-tauri/tauri.conf.json)会自动启动 `1420` 端口的 Vite 服务，启动前请留出该端口。使用已安装的应用时按 [MyWorld 桌面版](#myworld-桌面版)连接服务。
 
 ### 相关文档
 

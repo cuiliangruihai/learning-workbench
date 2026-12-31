@@ -248,9 +248,31 @@ npm run test:visual
 
 ## 桌面端测试
 
-在 macOS 上运行 `node scripts/build-desktop.mjs` 可只编译并保留当前应用。运行 `npm run install:desktop` 会更新并签名现有的 `/Applications/MyWorld.app`，若应用正在运行会重启。两条命令都检查前端类型，复用与 `npm start` 相同的前端缓存。需要重新打包前端时，在命令前加 `WORKBENCH_FORCE_BUILD=1`。
+### 打包与更新 MyWorld
 
-日常安装使用 [Cargo 的 desktop 配置](../Cargo.toml)，首次编译会在 `target/desktop/` 单独构建依赖。之后只改前端时，Cargo 只需重新嵌入资源并链接可执行文件。此配置启用增量编译，关闭跨包链接时优化，生成的程序稍大。需要更小的程序时运行 `npm run install:desktop -- --release`，沿用原有的 release 配置和 `target/release/` 缓存。
+在 macOS 上准备好 Rust、Xcode 命令行工具和[工作区依赖](../README.md#启动)。**先检查「应用程序」里是否已有 MyWorld。** [更新脚本](../scripts/build-desktop.mjs)只替换现有应用包中的主程序。
+
+首次安装或遇到「未找到现有 /Applications/MyWorld.app」时，在仓库根目录运行以下命令。npm 会按需下载 Tauri 2 命令行工具。
+
+```sh
+npm exec --package=@tauri-apps/cli@2 -- tauri build --bundles app
+```
+
+构建成功后，将 `target/release/bundle/macos/MyWorld.app` 复制到「应用程序」。已有应用时，按目的选择下表中的命令。
+
+**更新前请保存草稿和需要保留的终端输出，等内嵌终端里的任务结束。** 脚本会关闭正在运行的 MyWorld，签名校验通过后自动重启。
+
+| 目的           | 在仓库根目录运行                       | 结果                                                                    |
+| -------------- | -------------------------------------- | ----------------------------------------------------------------------- |
+| 只验证编译     | `node scripts/build-desktop.mjs`       | 生成 `target/desktop/myworld-workbench`，保留已安装的应用和运行中的会话 |
+| 更新现有应用   | `npm run install:desktop`              | 替换主程序并重新签名。原来未运行时保持关闭，追加 `-- --open` 可主动打开 |
+| 减小主程序体积 | `npm run install:desktop -- --release` | 使用 `target/release/` 下的产物更新，沿用 release 构建缓存              |
+
+以上三条命令都会检查前端类型，复用与 `npm start` 相同的[前端缓存](#选择检查范围)。要强制重建前端，在命令前加 `WORKBENCH_FORCE_BUILD=1`。默认的 [desktop 配置](../Cargo.toml)在 `target/desktop/` 单独编译依赖，启用增量编译，关闭跨包链接时优化。
+
+看到「已更新并校验」后，按 [MyWorld 桌面版](../README.md#myworld-桌面版)检查本机服务。验证构建缓存和 Cargo 参数可运行 `node --test scripts/start-workbench.test.mjs`。[这组测试](../scripts/start-workbench.test.mjs)使用临时目录并模拟 Cargo 调用，不会替换已安装的应用。
+
+### 验证 Rust 模块与桌面命令
 
 只改 Rust 笔记卡片解析或复习算法时，可先在仓库根目录运行 `cargo test --locked -p mw-learn`，跳过桌面壳和 SQLite 索引的编译。只检查类型时用 `cargo check --locked -p mw-learn --tests`。修改其他模块时，把包名换成 `mw-core`、`mw-vault` 或 `mw-index`。单包测试不会验证依赖它的上层模块，提交前再运行完整的 Rust 测试。
 

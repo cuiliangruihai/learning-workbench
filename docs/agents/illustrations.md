@@ -76,13 +76,19 @@ JSON
 
 ## 切换学习视图（远程聚焦）
 
-外部 Agent 也可通过 `workbench_navigate`（命令行去掉 `workbench_` 前缀）把已打开的 Web 版或 `/Applications/MyWorld.app` 切到指定视图、题库来源、学科章节或题组，配合 `spacectl` 切换桌面即可把学习者视野直接带到目标内容：
+`workbench_navigate` 会向连接同一本机服务的**所有工作台窗口**发送跳转指令，包括后台标签页和 [MyWorld 桌面版](../../README.md#myworld-桌面版)。先确认可以离开当前练习。命令只切换已打开的页面，不会启动应用或把窗口带到前台。
+
+打开工作台首页，用下面的命令试跳到[模拟库的「线性变换」](../../README.md#学习路线图)。这条命令会把练习来源切到模拟库，浏览器会记住这次选择。
 
 ```sh
-WORKBENCH_AGENT_VAULT=1 node scripts/workbench-mcp.mjs --call navigate '{"view":"practice","source":"vault","refresh":true,"roadmapId":"linear-algebra","milestoneId":"m-1-1-mul"}'
+node scripts/workbench-mcp.mjs --call navigate '{"view":"practice","source":"mock","roadmapId":"linear-algebra","milestoneId":"matrix-transform"}'
 ```
 
-返回 `{ "commandId": "...", "viewers": 1 }`；`viewers` 为 `0` 表示当前没有打开的工作台窗口接收该指令。窗口位于后台桌面时同样保持订阅，因此可先翻页再切桌。
+返回的 `viewers` 是服务端成功写入指令的连接数。即使大于 0，也要核对页面标题，确认已打开目标关口。
+
+- 如果 `viewers` **为 0**，打开本机工作台，确认页面和命令使用同一个端口，再重发指令。局域网设备不接收跳转。
+- 如果**只看到学科卡片**，检查题库和 `roadmapId`。如果**停在章节列表**，检查 `milestoneId`。跳转到真实题库时，先核对[授权范围](#数据范围)，再将 `source` 改为 `vault`，按对应[路线图文件](../../README.md#数据保存位置)填写顶层和关口的 `id`。
+- 要**直接开始做题**，可将示例中的两个 ID 换成 `"startDeck":"极限与连续"`。[练习页](../../web/src/practice/PracticeView.tsx)会优先按题组名、学科名或来源标题完整匹配，忽略大小写，跳过路线图定位。没有匹配题目时不会启动新一轮练习。
 
 ## 数据范围
 
