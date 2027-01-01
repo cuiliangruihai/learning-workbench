@@ -2,111 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileRevision, writeRawJsonAtomic } from './atomic-json.mjs';
-import {
-  createInitialFsrsState,
-  isFsrsDue,
-  isFsrsNew,
-  scheduleFsrs,
-} from './fsrs.mjs';
+import { applyAttempt, editAttempt, setFsrsEnabled } from './progress.mjs';
+import { DEFAULT_SETTINGS, sanitizeSettings } from './settings.mjs';
 
-export const DEFAULT_SETTINGS = {
-  autoEnqueueMistakes: true,
-  ratingMode: 'two',
-  showSourceBadge: true,
-  handedness: 'right',
-  penOnlyMode: 'auto',
-  barrelAction: 'eraser',
-  defaultPaper: 'dot',
-  inkStabilizer: 'smooth',
-  inkSheetMode: 'fit',
-  tabletPxPerMm: 0,
-  tabletOrientation: 'landscape',
-  tabletPortraitRotation: 90,
-  otdAutoLock: true,
-  otdOffsetY: 0,
-  inkStemOnPaper: true,
-  splitRatio: 0.32,
-};
+export { DEFAULT_SETTINGS };
+export { buildSubjectSummaries } from './summary.mjs';
 
-const RATING_MODES = new Set(['two', 'four']);
-const HANDEDNESS_VALUES = new Set(['right', 'left']);
-const PEN_ONLY_VALUES = new Set(['auto', 'pen-only', 'all']);
-const BARREL_ACTION_VALUES = new Set(['eraser', 'pan']);
-const PAPER_VALUES = new Set(['dot', 'grid', 'ruled', 'blank']);
-const STABILIZER_VALUES = new Set(['off', 'light', 'smooth']);
-const SHEET_MODE_VALUES = new Set(['fit', 'physical']);
-const ORIENTATION_VALUES = new Set(['portrait', 'landscape']);
-const PORTRAIT_ROTATION_VALUES = new Set([90, 270]);
-
-function sanitizeSettings(patch, base) {
-  const next = { ...base };
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-    return next;
-  }
-  if (typeof patch.autoEnqueueMistakes === 'boolean') {
-    next.autoEnqueueMistakes = patch.autoEnqueueMistakes;
-  }
-  if (RATING_MODES.has(patch.ratingMode)) {
-    next.ratingMode = patch.ratingMode;
-  }
-  if (typeof patch.showSourceBadge === 'boolean') {
-    next.showSourceBadge = patch.showSourceBadge;
-  }
-  if (HANDEDNESS_VALUES.has(patch.handedness)) {
-    next.handedness = patch.handedness;
-  }
-  if (PEN_ONLY_VALUES.has(patch.penOnlyMode)) {
-    next.penOnlyMode = patch.penOnlyMode;
-  }
-  if (BARREL_ACTION_VALUES.has(patch.barrelAction)) {
-    next.barrelAction = patch.barrelAction;
-  }
-  if (PAPER_VALUES.has(patch.defaultPaper)) {
-    next.defaultPaper = patch.defaultPaper;
-  }
-  if (STABILIZER_VALUES.has(patch.inkStabilizer)) {
-    next.inkStabilizer = patch.inkStabilizer;
-  }
-  if (SHEET_MODE_VALUES.has(patch.inkSheetMode)) {
-    next.inkSheetMode = patch.inkSheetMode;
-  }
-  if (ORIENTATION_VALUES.has(patch.tabletOrientation)) {
-    next.tabletOrientation = patch.tabletOrientation;
-  }
-  if (PORTRAIT_ROTATION_VALUES.has(patch.tabletPortraitRotation)) {
-    next.tabletPortraitRotation = patch.tabletPortraitRotation;
-  }
-  if (patch.tabletPxPerMm === 0 || patch.tabletPxPerMm === null) {
-    next.tabletPxPerMm = 0;
-  } else if (
-    typeof patch.tabletPxPerMm === 'number' &&
-    Number.isFinite(patch.tabletPxPerMm) &&
-    patch.tabletPxPerMm > 0
-  ) {
-    const clampedPx = Math.min(7, Math.max(3, patch.tabletPxPerMm));
-    next.tabletPxPerMm = Math.round(clampedPx * 100) / 100;
-  }
-  if (typeof patch.otdAutoLock === 'boolean') {
-    next.otdAutoLock = patch.otdAutoLock;
-  }
-  if (
-    typeof patch.otdOffsetY === 'number' &&
-    Number.isFinite(patch.otdOffsetY)
-  ) {
-    next.otdOffsetY = Math.round(Math.min(80, Math.max(-80, patch.otdOffsetY)));
-  }
-  if (typeof patch.inkStemOnPaper === 'boolean') {
-    next.inkStemOnPaper = patch.inkStemOnPaper;
-  }
-  if (
-    typeof patch.splitRatio === 'number' &&
-    Number.isFinite(patch.splitRatio)
-  ) {
-    const clamped = Math.min(0.6, Math.max(0.22, patch.splitRatio));
-    next.splitRatio = Math.round(clamped * 1000) / 1000;
-  }
-  return next;
-}
+const SESSION_LIMIT = 100;
 
 export function createEmptyState() {
   return {
@@ -140,13 +42,12 @@ function parseState(raw) {
   return {
     ...state,
     updatedAt: state.updatedAt || new Date().toISOString(),
-    settings: sanitizeSettings(state.settings, DEFAULT_SETTINGS),
+    settings: sanitizeSettings(state.settings),
   };
 }
 
 export class PracticeStore {
-  #state;
-  #revision;
+  #snapshot;
 
   constructor(vaultDir, customStatePath, initialFactory = createEmptyState) {
     this.statePath =
@@ -155,20 +56,20 @@ export class PracticeStore {
     this.ensuredDirs = new Set();
   }
 
-  getState() {
+  #read() {
     try {
       const revision = fileRevision(this.statePath);
-      if (revision === this.#revision) return this.#state;
+      if (revision === this.#snapshot?.revision) return this.#snapshot;
       // A disappearing synced file is not a new library.
-      if (revision === null && this.#state) {
+      if (revision === null && this.#snapshot) {
         throw new Error('原练习进度文件已不在目录中。');
       }
-      this.#state =
+      const state =
         revision === null
           ? this.factory()
           : parseState(fs.readFileSync(this.statePath, 'utf8'));
-      this.#revision = revision;
-      return this.#state;
+      this.#snapshot = { state, revision };
+      return this.#snapshot;
     } catch (cause) {
       throw Object.assign(
         new Error(
@@ -180,34 +81,28 @@ export class PracticeStore {
     }
   }
 
-  #commit(next) {
+  #commit(snapshot, next) {
     const state = { ...next, updatedAt: new Date().toISOString() };
-    this.#revision = writeRawJsonAtomic(
+    const revision = writeRawJsonAtomic(
       this.statePath,
       JSON.stringify(state, null, 2),
       this.ensuredDirs,
-      this.#revision,
+      snapshot.revision,
     );
-    this.#state = state;
+    this.#snapshot = { state, revision };
+    return state;
   }
 
-  #saveProgress(questionId, progress) {
-    // Use the same revision as ensureProgress, even if a sync just finished.
-    const state = this.#state;
-    this.#commit({
-      ...state,
-      progress: { ...state.progress, [questionId]: progress },
-    });
-    return progress;
+  getState() {
+    return this.#read().state;
   }
 
   resetState() {
-    this.getState();
-    this.#commit(this.factory());
-    return this.#state;
+    const snapshot = this.#read();
+    return this.#commit(snapshot, this.factory());
   }
 
-  ensureProgress(questionId) {
+  #readProgress(questionId) {
     if (
       typeof questionId !== 'string' ||
       !questionId ||
@@ -217,139 +112,82 @@ export class PracticeStore {
     ) {
       throw Object.assign(new Error('无效的题目 ID。'), { status: 400 });
     }
-    const { progress } = this.getState();
-    return Object.hasOwn(progress, questionId)
-      ? { ...progress[questionId] }
+    const snapshot = this.#read();
+    const { progress } = snapshot.state;
+    const current = Object.hasOwn(progress, questionId)
+      ? progress[questionId]
       : { attempts: [] };
+    return { snapshot, current };
+  }
+
+  ensureProgress(questionId) {
+    return { ...this.#readProgress(questionId).current };
+  }
+
+  #updateProgress(questionId, update) {
+    // Derive the change and check the write against the same file revision.
+    const { snapshot, current } = this.#readProgress(questionId);
+    const { state } = snapshot;
+    const next = update(current, state.settings);
+    if (next === current) return { ...current };
+
+    this.#commit(snapshot, {
+      ...state,
+      progress: { ...state.progress, [questionId]: next },
+    });
+    return next;
   }
 
   recordAttempt(input) {
     const now = new Date();
-    const prog = this.ensureProgress(input.questionId);
-    const attempt = {
-      id: `att_${crypto.randomBytes(6).toString('hex')}`,
-      timestamp: now.toISOString(),
-      mode: input.mode,
-      outcome: input.outcome,
-      userAnswer: input.userAnswer,
-      sketchDataUrl: input.sketchDataUrl,
-      inkSnapshotId:
-        typeof input.inkSnapshotId === 'string' && input.inkSnapshotId
-          ? input.inkSnapshotId
-          : undefined,
-      usedHint: input.usedHint,
-      mistakeReasons: input.mistakeReasons?.length
-        ? input.mistakeReasons
-        : undefined,
-      note: input.note?.trim() || undefined,
-      durationMs: input.durationMs,
-    };
-
-    prog.attempts = [...prog.attempts.slice(-39), attempt];
-
-    const skipFsrs = Boolean(input.skipAutoFsrs);
-    const { autoEnqueueMistakes } = this.#state.settings;
-
-    if (input.outcome === 'wrong' || input.outcome === 'partial') {
-      prog.mistakeActive = true;
-      if (!skipFsrs && autoEnqueueMistakes && !prog.fsrs?.enabled) {
-        prog.fsrs = createInitialFsrsState(now, 'mistake', true);
-      }
-    } else if (input.outcome === 'correct' && !input.usedHint) {
-      prog.mistakeActive = false;
-    }
-
-    if (!skipFsrs) {
-      if (input.fsrsRating) {
-        prog.fsrs = scheduleFsrs(
-          prog.fsrs,
-          input.fsrsRating,
-          now,
-          input.defaultInFsrs ? 'default' : 'mistake',
-        );
-      } else if (input.mode === 'fsrs') {
-        const mapped =
-          input.outcome === 'correct' ? 3 : input.outcome === 'partial' ? 2 : 1;
-        prog.fsrs = scheduleFsrs(
-          prog.fsrs,
-          mapped,
-          now,
-          input.defaultInFsrs ? 'default' : 'mistake',
-        );
-      } else if (
-        (input.outcome === 'wrong' || input.outcome === 'partial') &&
-        autoEnqueueMistakes
-      ) {
-        prog.fsrs = scheduleFsrs(prog.fsrs, 1, now, 'mistake');
-      }
-    }
-
-    return this.#saveProgress(input.questionId, prog);
+    return this.#updateProgress(input.questionId, (progress, settings) =>
+      applyAttempt(progress, input, {
+        id: `att_${crypto.randomBytes(6).toString('hex')}`,
+        now,
+        autoEnqueueMistakes: settings.autoEnqueueMistakes,
+      }),
+    );
   }
 
   saveDraft(questionId, draftText, draftSketch) {
-    const prog = this.ensureProgress(questionId);
-    if (draftText !== undefined) prog.draftText = draftText;
-    if (draftSketch !== undefined) prog.draftSketch = draftSketch;
-    return this.#saveProgress(questionId, prog);
+    return this.#updateProgress(questionId, (progress) => {
+      const next = { ...progress };
+      if (draftText !== undefined) next.draftText = draftText;
+      if (draftSketch !== undefined) next.draftSketch = draftSketch;
+      return next;
+    });
   }
 
   toggleFsrs(questionId, enabled, defaultInFsrs = false) {
-    const prog = this.ensureProgress(questionId);
-    const now = new Date();
-    if (!prog.fsrs) {
-      prog.fsrs = createInitialFsrsState(
-        now,
-        defaultInFsrs ? 'default' : 'manual',
-        enabled,
-      );
-    } else {
-      prog.fsrs = { ...prog.fsrs, enabled };
-      if (enabled && !prog.fsrs.enqueuedReason) {
-        prog.fsrs.enqueuedReason = 'manual';
-      }
-    }
-    return this.#saveProgress(questionId, prog);
+    return this.#updateProgress(questionId, (progress) =>
+      setFsrsEnabled(progress, enabled, defaultInFsrs, new Date()),
+    );
   }
 
   toggleStar(questionId, starred) {
-    const prog = this.ensureProgress(questionId);
-    prog.starred = starred;
-    return this.#saveProgress(questionId, prog);
+    return this.#updateProgress(questionId, (progress) => ({
+      ...progress,
+      starred,
+    }));
   }
 
   resolveMistake(questionId, resolved) {
-    const prog = this.ensureProgress(questionId);
-    prog.mistakeActive = !resolved;
-    return this.#saveProgress(questionId, prog);
+    return this.#updateProgress(questionId, (progress) => ({
+      ...progress,
+      mistakeActive: !resolved,
+    }));
   }
 
   updateAttemptMeta(questionId, attemptId, patch) {
-    const prog = this.ensureProgress(questionId);
-    const index = prog.attempts.findIndex((a) => a.id === attemptId);
-    if (index === -1) return prog;
-
-    const target = { ...prog.attempts[index] };
-    if (patch.mistakeReasons !== undefined) {
-      target.mistakeReasons = patch.mistakeReasons.length
-        ? patch.mistakeReasons
-        : undefined;
-    }
-    if (patch.note !== undefined) {
-      target.note = patch.note.trim() || undefined;
-    }
-    if (patch.outcome !== undefined) {
-      target.outcome = patch.outcome;
-      prog.mistakeActive = patch.outcome !== 'correct';
-    }
-    prog.attempts = prog.attempts.with(index, target);
-    return this.#saveProgress(questionId, prog);
+    return this.#updateProgress(questionId, (progress) =>
+      editAttempt(progress, attemptId, patch),
+    );
   }
 
   updateSettings(patch) {
-    const state = this.getState();
-    const settings = sanitizeSettings(patch, state.settings);
-    this.#commit({ ...state, settings });
+    const snapshot = this.#read();
+    const settings = sanitizeSettings(patch, snapshot.state.settings);
+    this.#commit(snapshot, { ...snapshot.state, settings });
     return settings;
   }
 
@@ -359,83 +197,12 @@ export class PracticeStore {
       id: `sess_${crypto.randomBytes(6).toString('hex')}`,
       timestamp: new Date().toISOString(),
     };
-    const state = this.getState();
-    const sessions = [entry, ...state.sessions.slice(0, 99)];
-    this.#commit({ ...state, sessions });
+    const snapshot = this.#read();
+    const sessions = [
+      entry,
+      ...snapshot.state.sessions.slice(0, SESSION_LIMIT - 1),
+    ];
+    this.#commit(snapshot, { ...snapshot.state, sessions });
     return entry;
   }
-}
-
-export function buildSubjectSummaries(questions, state, now = new Date()) {
-  const subjectMap = new Map();
-  const nowMs = now.getTime();
-
-  for (const q of questions) {
-    let group = subjectMap.get(q.subject);
-    if (!group) {
-      const summary = {
-        subject: q.subject,
-        total: 0,
-        attempted: 0,
-        mistakes: 0,
-        dueFsrs: 0,
-        newFsrs: 0,
-        decks: [],
-      };
-      group = { summary, decksByPath: new Map() };
-      subjectMap.set(q.subject, group);
-    }
-
-    const { summary: subj, decksByPath } = group;
-    let deck = decksByPath.get(q.sourcePath);
-    if (!deck) {
-      deck = {
-        subject: q.subject,
-        deck: q.deck,
-        sourcePath: q.sourcePath,
-        sourceTitle: q.sourceTitle,
-        total: 0,
-        byKind: {},
-        attempted: 0,
-        mistakes: 0,
-        dueFsrs: 0,
-        newFsrs: 0,
-      };
-      decksByPath.set(q.sourcePath, deck);
-      subj.decks.push(deck);
-    }
-
-    const prog = Object.hasOwn(state.progress, q.id)
-      ? state.progress[q.id]
-      : undefined;
-    const attempted = (prog?.attempts?.length || 0) > 0;
-    const mistake = Boolean(prog?.mistakeActive);
-    const due = isFsrsDue(prog?.fsrs, nowMs);
-    const isNew = isFsrsNew(prog?.fsrs, q.defaultInFsrs);
-
-    subj.total++;
-    deck.total++;
-    deck.byKind[q.kind] = (deck.byKind[q.kind] || 0) + 1;
-
-    if (attempted) {
-      subj.attempted++;
-      deck.attempted++;
-    }
-    if (mistake) {
-      subj.mistakes++;
-      deck.mistakes++;
-    }
-    if (due) {
-      subj.dueFsrs++;
-      deck.dueFsrs++;
-    }
-    if (isNew) {
-      subj.newFsrs++;
-      deck.newFsrs++;
-    }
-  }
-
-  return Array.from(subjectMap.values(), (group) => group.summary).sort(
-    (a, b) => b.total - a.total || a.subject.localeCompare(b.subject, 'zh-CN'),
-  );
 }
