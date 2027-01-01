@@ -15,7 +15,8 @@
 - 截图失败时，按[截图排查流程](docs/agents/browser-capture.md)处理。
 - 改埋点时，按[统计与隐私约定](docs/analytics.md#修改埋点)核对事件和字段。
 - 改桌面命令时，按[桌面端测试](docs/testing.md#桌面端测试)同步请求样例和两端断言。
-- 改工作台前端（`web/`）或桌面壳（`src-tauri/` / `crates/`）并通过验证后，在 macOS 上同步运行 `npm run install:desktop` 重新打包更新 `/Applications/MyWorld.app`，保证 Web 版与桌面版保持一致（桌面版保留 `tauri://localhost` 原生 IPC，同时连接 `http://127.0.0.1:5188` 练习与实时服务）。
+- 改工作台前端（`web/`）或桌面壳（`src-tauri/` / `crates/`）并通过验证后，在 macOS 上同步运行 `npm run install:desktop` 重新打包更新 `/Applications/MyWorld.app`，保证 Web 版与桌面版保持一致（桌面版保留 `tauri://localhost` 原生 IPC，同时连接 `http://127.0.0.1:5188` 练习与实时服务）；若旧版 `MyWorld.app` 仍在运行，直接退出并重开。
+- 改后端（`server/`）或启动脚本（`scripts/start-workbench.mjs`）并通过验证后，若本机 `127.0.0.1:5188` 已在运行旧进程（早于本次改动或未启用 `--watch-path`），直接重启 `npm start` 并请求 `/api/health` 与受影响接口确认新代码生效。
 - 改文档、导航或项目技能时，按[文档维护指南](docs/agents/documentation.md)选择更新位置，运行 `npm run check:docs`。
 - 同步本地改动到云端、处理依赖 PR 或排查 CI 时，按[云端维护流程](docs/agents/cloud-maintenance.md)执行。
 
