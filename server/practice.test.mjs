@@ -391,15 +391,11 @@ subject: "操作系统"
   );
 });
 
-test('PracticeStore persists attempts, FSRS state, mistakes, drafts, stars, sessions, and corrupt recovery', (t) => {
+test('PracticeStore persists attempts, FSRS state, mistakes, drafts, stars, and sessions', (t) => {
   const dir = makeTempDir(t, 'pw-store-');
   const statePath = path.join(dir, 'state.json');
 
-  // Corrupt JSON triggers fresh fallback
-  fs.writeFileSync(statePath, '{not-valid-json', 'utf8');
-  const report = t.mock.method(console, 'error', () => {}, { times: 1 });
   const store = new PracticeStore(dir, statePath);
-  assert.ok(report.mock.calls[0]?.arguments[1] instanceof SyntaxError);
   assert.equal(store.getState().version, 1);
 
   const q = {
@@ -469,6 +465,151 @@ test('PracticeStore persists attempts, FSRS state, mistakes, drafts, stars, sess
   assert.equal(summaries[0].attempted, 1);
 });
 
+test('练习进度版本或结构不受支持时，保存设置也不能覆盖原件', (t) => {
+  const dir = makeTempDir(t, 'pw-state-format-');
+  const statePath = path.join(dir, 'state.json');
+  const state = new PracticeStore(dir, statePath).getState();
+  for (const patch of [
+    { version: 2 },
+    { progress: null },
+    { progress: [] },
+    { progress: { q1: { attempts: null } } },
+    { sessions: {} },
+    { settings: [] },
+  ]) {
+    const original = JSON.stringify({ ...state, ...patch });
+    fs.writeFileSync(statePath, original);
+    const store = new PracticeStore(dir, statePath);
+    assert.throws(() => store.updateSettings({ ratingMode: 'four' }), {
+      status: 503,
+    });
+    assert.equal(fs.readFileSync(statePath, 'utf8'), original);
+  }
+});
+
+test('服务启动后才同步到的进度和后来替换的进度都不会被旧缓存覆盖', (t) => {
+  const dir = makeTempDir(t, 'pw-state-sync-');
+  const current = new PracticeStore(dir);
+  assert.deepEqual(current.getState().progress, {});
+
+  const other = new PracticeStore(dir);
+  other.recordAttempt({ questionId: 'q1', mode: 'fsrs', outcome: 'wrong' });
+  current.toggleStar('q2', true);
+  assert.equal(current.getState().progress.q1?.fsrs.reps, 1);
+  other.saveDraft('q1', '同步的草稿');
+  current.updateSettings({ ratingMode: 'four' });
+
+  const { progress } = new PracticeStore(dir).getState();
+  assert.equal(progress.q1.draftText, '同步的草稿');
+  assert.equal(progress.q2.starred, true);
+});
+
+test('进度写入期间检测到外部更新时返回冲突，重试保留双方记录', (t) => {
+  const dir = makeTempDir(t, 'pw-state-conflict-');
+  const statePath = path.join(dir, 'state.json');
+  const store = new PracticeStore(dir, statePath);
+  const other = new PracticeStore(dir, statePath);
+  store.toggleStar('q1', true);
+
+  const write = fs.writeFileSync;
+  t.mock.method(
+    fs,
+    'writeFileSync',
+    (...args) => {
+      write(...args);
+      other.saveDraft('q1', '刚同步的草稿');
+    },
+    { times: 1 },
+  );
+  const answer = { questionId: 'q1', mode: 'fsrs', outcome: 'correct' };
+  assert.throws(() => store.recordAttempt(answer), { status: 409 });
+  assert.deepEqual(fs.readdirSync(dir), ['state.json']);
+  const progress = store.recordAttempt(answer);
+  assert.equal(progress.draftText, '刚同步的草稿');
+  assert.equal(progress.attempts.length, 1);
+});
+
+test('进度文件暂时离线时不重新建库，重新上线后可继续保存', (t) => {
+  const dir = makeTempDir(t, 'pw-store-offline-');
+  const statePath = path.join(dir, 'state.json');
+  const store = new PracticeStore(dir, statePath);
+  store.toggleStar('q1', true);
+  fs.renameSync(statePath, statePath + '.offline');
+  assert.throws(() => store.saveDraft('q1', '草稿'), { status: 503 });
+  assert.equal(fs.existsSync(statePath), false);
+  fs.renameSync(statePath + '.offline', statePath);
+  assert.equal(store.saveDraft('q1', '草稿').starred, true);
+});
+
+function failNextRename(t) {
+  t.mock.method(
+    fs,
+    'renameSync',
+    () => {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    },
+    { times: 1 },
+  );
+}
+
+test('作答未能落盘时保留原进度，重试只记录和排期一次', (t) => {
+  const dir = makeTempDir(t, 'pw-attempt-retry-');
+  const statePath = path.join(dir, 'state.json');
+  const store = new PracticeStore(dir, statePath);
+  const answer = { questionId: 'q1', mode: 'fsrs', outcome: 'wrong' };
+  store.recordAttempt(answer);
+  const before = structuredClone(store.getState());
+
+  failNextRename(t);
+  assert.throws(() => store.recordAttempt(answer), { status: 500 });
+  assert.deepEqual(store.getState(), before);
+  assert.deepEqual(fs.readdirSync(dir), ['state.json']);
+
+  store.recordAttempt(answer);
+  const { q1 } = new PracticeStore(dir, statePath).getState().progress;
+  assert.equal(q1.attempts.length, 2);
+  assert.equal(q1.fsrs.reps, 2);
+  assert.equal(q1.fsrs.lapses, 2);
+});
+
+test('练习保存失败的更改不会混入下一次成功保存', (t) => {
+  const dir = makeTempDir(t, 'pw-store-recovery-');
+  const statePath = path.join(dir, 'state.json');
+  const store = new PracticeStore(dir, statePath);
+  const { attempts } = store.recordAttempt({
+    questionId: 'q1',
+    mode: 'fsrs',
+    outcome: 'wrong',
+  });
+  const before = structuredClone(store.getState());
+  const failure = t.mock.method(fs, 'writeFileSync', () => {
+    throw Object.assign(new Error('read only'), { code: 'EROFS' });
+  });
+  for (const save of [
+    () =>
+      store.updateAttemptMeta('q1', attempts[0].id, {
+        outcome: 'correct',
+        note: '更正',
+      }),
+    () => store.toggleFsrs('q1', false),
+    () => store.resolveMistake('q1', true),
+    () => store.toggleStar('q1', true),
+    () => store.saveDraft('q2', '草稿'),
+    () => store.recordSession({ mode: 'drill' }),
+    () => store.updateSettings({ ratingMode: 'four' }),
+    () => store.resetState(),
+  ]) {
+    assert.throws(save, { status: 500 });
+    assert.deepEqual(store.getState(), before);
+  }
+  failure.mock.restore();
+  store.toggleStar('q3', true);
+  const recovered = new PracticeStore(dir, statePath).getState();
+  assert.equal(recovered.progress.q1.attempts[0].outcome, 'wrong');
+  assert.equal(recovered.progress.q2, undefined);
+  assert.equal(recovered.progress.q3.starred, true);
+});
+
 function makeSampleInkDoc(overrides = {}) {
   return {
     version: 1,
@@ -498,6 +639,61 @@ function makeSampleInkDoc(overrides = {}) {
     ...overrides,
   };
 }
+
+test('手写作答保存进度失败时只清理本次快照，保留之前的作答和墨迹', (t) => {
+  const dir = makeTempDir(t, 'pw-ink-retry-');
+  const library = createPracticeLibrary(dir, {
+    mockStatePath: path.join(dir, 'mock.json'),
+  });
+  t.after(() => library.close());
+  const bank = library.forSource('vault');
+  const answer = {
+    questionId: 'q1',
+    mode: 'drill',
+    outcome: 'correct',
+    inkDocument: makeSampleInkDoc(),
+  };
+  const { progress } = bank.recordAttempt(answer);
+  const id = progress.attempts[0].inkSnapshotId;
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === bank.statePath) throw new Error('disk full');
+    return rename(from, to);
+  });
+  assert.throws(() => bank.recordAttempt(answer), { status: 500 });
+  assert.equal(bank.bootstrap().state.progress.q1.attempts.length, 1);
+  assert.deepEqual(fs.readdirSync(bank.ink.snapshotsDir), [`${id}.json`]);
+  assert.deepEqual(bank.ink.getSnapshot(id), answer.inkDocument);
+});
+
+test('墨迹写入失败会清理临时文件，并允许重试保存草稿', (t) => {
+  const dir = makeTempDir(t, 'pw-draft-retry-');
+  const ink = new PracticeInkStore(path.join(dir, 'state.json'));
+  const draft = makeSampleInkDoc();
+  failNextRename(t);
+  assert.throws(() => ink.saveDraft('q1', draft), { status: 500 });
+  assert.deepEqual(fs.readdirSync(ink.draftsDir), []);
+  ink.saveDraft('q1', draft);
+  assert.deepEqual(ink.getDraft('q1'), draft);
+});
+
+test('模拟进度重置未能落盘时保留原有草稿和路线图', (t) => {
+  const dir = makeTempDir(t, 'pw-reset-retry-');
+  const mockRoadmapsPath = path.join(dir, 'roadmaps.json');
+  const library = createPracticeLibrary(dir, {
+    mockStatePath: path.join(dir, 'mock.json'),
+    mockRoadmapsPath,
+  });
+  t.after(() => library.close());
+  const bank = library.forSource('mock');
+  const draft = makeSampleInkDoc();
+  bank.ink.saveDraft('q1', draft);
+  fs.writeFileSync(mockRoadmapsPath, '[]');
+  failNextRename(t);
+  assert.throws(() => library.resetMock(), { status: 500 });
+  assert.deepEqual(bank.ink.getDraft('q1'), draft);
+  assert.equal(fs.readFileSync(mockRoadmapsPath, 'utf8'), '[]');
+});
 
 test('PracticeInkStore handles drafts, immutable snapshots, validation, sanitization, and path-traversal rejection', (t) => {
   const dir = makeTempDir(t, 'pw-ink-store-');

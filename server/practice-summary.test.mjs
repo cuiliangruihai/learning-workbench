@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startWorkbench } from './testing/http.mjs';
@@ -25,6 +25,55 @@ async function change(
   assert.equal(response.status, status, result.error);
   return result;
 }
+
+test('真实进度文件损坏时拒绝覆盖，不影响模拟库，恢复原件后可直接重试', async (t) => {
+  const { base, vaultDir, restart } = await startWorkbench(t);
+  const path = join(vaultDir, '.myworld', 'practice-state.json');
+  const star = { questionId: 'q1', starred: true };
+  await change(base, 'star?source=vault', star);
+  const saved = await readFile(path, 'utf8');
+  const truncated = saved.slice(0, -1);
+  await writeFile(path, truncated);
+  const origin = await restart();
+
+  const failure = await change(
+    origin,
+    'star?source=vault',
+    { questionId: 'q2', starred: true },
+    { status: 503 },
+  );
+  assert.match(failure.error, /practice-state\.json/);
+  assert.equal(await readFile(path, 'utf8'), truncated);
+  const summary = await fetch(
+    origin + '/api/practice/bootstrap?source=vault&summary=1',
+  );
+  assert.equal(summary.status, 503);
+  assert.ok((await bootstrap(origin, 'source=mock')).questions.length);
+
+  await change(
+    origin,
+    'questions',
+    {
+      subject: '算术',
+      deck: '加法',
+      kind: 'fill',
+      stem: '1 + 2',
+      correctAnswer: '3',
+    },
+    { status: 503 },
+  );
+  await writeFile(path, saved);
+  const { state, questions } = await bootstrap(
+    origin,
+    'source=vault&refresh=1',
+  );
+  assert.deepEqual(questions, []);
+  assert.equal(state.progress.q1.starred, true);
+  assert.equal(state.progress.q2, undefined);
+  await change(origin, 'star?source=vault', { ...star, starred: false });
+  const reloaded = await bootstrap(await restart(), 'source=vault');
+  assert.equal(reloaded.state.progress.q1.starred, false);
+});
 
 test('首页摘要按题组文件计数，刷新后只返回学科统计', async (t) => {
   const { base, vaultDir } = await startWorkbench(t);

@@ -116,6 +116,7 @@ function createBank(source, store, ink, readCatalog) {
     recordAttempt(input) {
       let inkSnapshotId;
       if (input.inkDocument != null) {
+        store.getState();
         try {
           inkSnapshotId = ink.saveSnapshot(input.inkDocument, {
             skipEmpty: true,
@@ -125,13 +126,18 @@ function createBank(source, store, ink, readCatalog) {
           throw error;
         }
       }
-      return withSubjects(
-        store.recordAttempt({
+      let progress;
+      try {
+        progress = store.recordAttempt({
           ...input,
           inkSnapshotId,
           defaultInFsrs: defaultInFsrs(input.questionId),
-        }),
-      );
+        });
+      } catch (error) {
+        if (inkSnapshotId) ink.discardSnapshot(inkSnapshotId);
+        throw error;
+      }
+      return withSubjects(progress);
     },
     updateAttemptMeta(input) {
       return withSubjects(
@@ -231,6 +237,7 @@ export function createPracticeLibrary(vaultDir, options) {
       files?.close();
     },
     resetMock() {
+      mockStore.resetState();
       illustrations.clear('mock');
       mockInk.resetAll();
       if (roadmapsStore) {
@@ -238,11 +245,12 @@ export function createPracticeLibrary(vaultDir, options) {
       } else if (fs.existsSync(mockRoadmapsPath)) {
         fs.unlinkSync(mockRoadmapsPath);
       }
-      mockStore.resetState();
       return mock;
     },
     createQuestion(input) {
       const vault = getVault();
+      // Bootstrap needs progress. Fail before appending a question the user might retry.
+      vaultStore.getState();
       const sourcePath = appendCustomQuestion(vaultDir, input);
       const { questions } = files.read(true);
       if (input.addToFsrs) {

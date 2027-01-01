@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileRevision, writeRawJsonAtomic } from './atomic-json.mjs';
 import {
   createInitialFsrsState,
   isFsrsDue,
@@ -117,57 +118,93 @@ export function createEmptyState() {
   };
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseState(raw) {
+  const state = JSON.parse(raw);
+  if (
+    state?.version !== 1 ||
+    !isRecord(state.progress) ||
+    !Object.values(state.progress).every(
+      (entry) =>
+        Array.isArray(entry?.attempts) && entry.attempts.every(isRecord),
+    ) ||
+    !isRecord(state.settings) ||
+    !Array.isArray(state.sessions) ||
+    !state.sessions.every(isRecord)
+  ) {
+    throw new Error('练习进度文件版本或格式不受支持。');
+  }
+  return {
+    ...state,
+    updatedAt: state.updatedAt || new Date().toISOString(),
+    settings: sanitizeSettings(state.settings, DEFAULT_SETTINGS),
+  };
+}
+
 export class PracticeStore {
+  #state;
+  #revision;
+
   constructor(vaultDir, customStatePath, initialFactory = createEmptyState) {
     this.statePath =
       customStatePath || path.join(vaultDir, '.myworld', 'practice-state.json');
     this.factory = initialFactory;
-    this.dirEnsured = false;
-    this.state = this.loadFromDisk();
-  }
-
-  loadFromDisk() {
-    try {
-      if (!fs.existsSync(this.statePath)) {
-        return this.factory();
-      }
-      const raw = fs.readFileSync(this.statePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      return {
-        version: 1,
-        updatedAt: parsed.updatedAt || new Date().toISOString(),
-        progress:
-          parsed.progress && typeof parsed.progress === 'object'
-            ? parsed.progress
-            : {},
-        settings: sanitizeSettings(parsed.settings, DEFAULT_SETTINGS),
-        sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
-      };
-    } catch (error) {
-      console.error('[store] failed to read state, starting fresh:', error);
-      return createEmptyState();
-    }
-  }
-
-  persist() {
-    this.state.updatedAt = new Date().toISOString();
-    if (!this.dirEnsured) {
-      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
-      this.dirEnsured = true;
-    }
-    const tmp = `${this.statePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.statePath);
+    this.ensuredDirs = new Set();
   }
 
   getState() {
-    return this.state;
+    try {
+      const revision = fileRevision(this.statePath);
+      if (revision === this.#revision) return this.#state;
+      // A disappearing synced file is not a new library.
+      if (revision === null && this.#state) {
+        throw new Error('原练习进度文件已不在目录中。');
+      }
+      this.#state =
+        revision === null
+          ? this.factory()
+          : parseState(fs.readFileSync(this.statePath, 'utf8'));
+      this.#revision = revision;
+      return this.#state;
+    } catch (cause) {
+      throw Object.assign(
+        new Error(
+          `无法读取练习进度。请检查或恢复 ${path.basename(this.statePath)} 后重试。`,
+          { cause },
+        ),
+        { status: 503 },
+      );
+    }
+  }
+
+  #commit(next) {
+    const state = { ...next, updatedAt: new Date().toISOString() };
+    this.#revision = writeRawJsonAtomic(
+      this.statePath,
+      JSON.stringify(state, null, 2),
+      this.ensuredDirs,
+      this.#revision,
+    );
+    this.#state = state;
+  }
+
+  #saveProgress(questionId, progress) {
+    // Use the same revision as ensureProgress, even if a sync just finished.
+    const state = this.#state;
+    this.#commit({
+      ...state,
+      progress: { ...state.progress, [questionId]: progress },
+    });
+    return progress;
   }
 
   resetState() {
-    this.state = this.factory();
-    this.persist();
-    return this.state;
+    this.getState();
+    this.#commit(this.factory());
+    return this.#state;
   }
 
   ensureProgress(questionId) {
@@ -180,10 +217,10 @@ export class PracticeStore {
     ) {
       throw Object.assign(new Error('无效的题目 ID。'), { status: 400 });
     }
-    if (!Object.hasOwn(this.state.progress, questionId)) {
-      this.state.progress[questionId] = { attempts: [] };
-    }
-    return this.state.progress[questionId];
+    const { progress } = this.getState();
+    return Object.hasOwn(progress, questionId)
+      ? { ...progress[questionId] }
+      : { attempts: [] };
   }
 
   recordAttempt(input) {
@@ -208,20 +245,14 @@ export class PracticeStore {
       durationMs: input.durationMs,
     };
 
-    prog.attempts.push(attempt);
-    if (prog.attempts.length > 40) {
-      prog.attempts = prog.attempts.slice(-40);
-    }
+    prog.attempts = [...prog.attempts.slice(-39), attempt];
 
     const skipFsrs = Boolean(input.skipAutoFsrs);
+    const { autoEnqueueMistakes } = this.#state.settings;
 
     if (input.outcome === 'wrong' || input.outcome === 'partial') {
       prog.mistakeActive = true;
-      if (
-        !skipFsrs &&
-        this.state.settings.autoEnqueueMistakes &&
-        !prog.fsrs?.enabled
-      ) {
+      if (!skipFsrs && autoEnqueueMistakes && !prog.fsrs?.enabled) {
         prog.fsrs = createInitialFsrsState(now, 'mistake', true);
       }
     } else if (input.outcome === 'correct' && !input.usedHint) {
@@ -247,22 +278,20 @@ export class PracticeStore {
         );
       } else if (
         (input.outcome === 'wrong' || input.outcome === 'partial') &&
-        this.state.settings.autoEnqueueMistakes
+        autoEnqueueMistakes
       ) {
         prog.fsrs = scheduleFsrs(prog.fsrs, 1, now, 'mistake');
       }
     }
 
-    this.persist();
-    return prog;
+    return this.#saveProgress(input.questionId, prog);
   }
 
   saveDraft(questionId, draftText, draftSketch) {
     const prog = this.ensureProgress(questionId);
     if (draftText !== undefined) prog.draftText = draftText;
     if (draftSketch !== undefined) prog.draftSketch = draftSketch;
-    this.persist();
-    return prog;
+    return this.#saveProgress(questionId, prog);
   }
 
   toggleFsrs(questionId, enabled, defaultInFsrs = false) {
@@ -275,54 +304,53 @@ export class PracticeStore {
         enabled,
       );
     } else {
-      prog.fsrs.enabled = enabled;
+      prog.fsrs = { ...prog.fsrs, enabled };
       if (enabled && !prog.fsrs.enqueuedReason) {
         prog.fsrs.enqueuedReason = 'manual';
       }
     }
-    this.persist();
-    return prog;
+    return this.#saveProgress(questionId, prog);
   }
 
   toggleStar(questionId, starred) {
     const prog = this.ensureProgress(questionId);
     prog.starred = starred;
-    this.persist();
-    return prog;
+    return this.#saveProgress(questionId, prog);
   }
 
   resolveMistake(questionId, resolved) {
     const prog = this.ensureProgress(questionId);
     prog.mistakeActive = !resolved;
-    this.persist();
-    return prog;
+    return this.#saveProgress(questionId, prog);
   }
 
   updateAttemptMeta(questionId, attemptId, patch) {
     const prog = this.ensureProgress(questionId);
-    const target = prog.attempts.find((a) => a.id === attemptId);
-    if (target) {
-      if (patch.mistakeReasons !== undefined) {
-        target.mistakeReasons = patch.mistakeReasons.length
-          ? patch.mistakeReasons
-          : undefined;
-      }
-      if (patch.note !== undefined) {
-        target.note = patch.note.trim() || undefined;
-      }
-      if (patch.outcome !== undefined) {
-        target.outcome = patch.outcome;
-        prog.mistakeActive = patch.outcome !== 'correct';
-      }
-      this.persist();
+    const index = prog.attempts.findIndex((a) => a.id === attemptId);
+    if (index === -1) return prog;
+
+    const target = { ...prog.attempts[index] };
+    if (patch.mistakeReasons !== undefined) {
+      target.mistakeReasons = patch.mistakeReasons.length
+        ? patch.mistakeReasons
+        : undefined;
     }
-    return prog;
+    if (patch.note !== undefined) {
+      target.note = patch.note.trim() || undefined;
+    }
+    if (patch.outcome !== undefined) {
+      target.outcome = patch.outcome;
+      prog.mistakeActive = patch.outcome !== 'correct';
+    }
+    prog.attempts = prog.attempts.with(index, target);
+    return this.#saveProgress(questionId, prog);
   }
 
   updateSettings(patch) {
-    this.state.settings = sanitizeSettings(patch, this.state.settings);
-    this.persist();
-    return this.state.settings;
+    const state = this.getState();
+    const settings = sanitizeSettings(patch, state.settings);
+    this.#commit({ ...state, settings });
+    return settings;
   }
 
   recordSession(summary) {
@@ -331,11 +359,9 @@ export class PracticeStore {
       id: `sess_${crypto.randomBytes(6).toString('hex')}`,
       timestamp: new Date().toISOString(),
     };
-    this.state.sessions.unshift(entry);
-    if (this.state.sessions.length > 100) {
-      this.state.sessions = this.state.sessions.slice(0, 100);
-    }
-    this.persist();
+    const state = this.getState();
+    const sessions = [entry, ...state.sessions.slice(0, 99)];
+    this.#commit({ ...state, sessions });
     return entry;
   }
 }

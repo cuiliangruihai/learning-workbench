@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { discardUncommittedFile, writeRawJsonAtomic } from './atomic-json.mjs';
 
 const VALID_TOOLS = new Set(['pen', 'highlighter']);
 const VALID_COLORS = new Set(['ink', 'blue', 'accent', 'highlight']);
@@ -256,18 +257,6 @@ export function countInkDocumentStrokes(doc) {
   return total;
 }
 
-function writeRawJsonAtomic(filePath, json, ensuredDirs) {
-  const dir = path.dirname(filePath);
-  if (!ensuredDirs?.has(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-    ensuredDirs?.add(dir);
-  }
-  const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
-  const tmp = `${filePath}.${suffix}.tmp`;
-  fs.writeFileSync(tmp, json, 'utf8');
-  fs.renameSync(tmp, filePath);
-}
-
 function readStoredInkDocument(filePath, label) {
   let rawBuf;
   try {
@@ -362,6 +351,10 @@ export class PracticeInkStore {
       this.resolveSnapshotPath(snapshotId),
       'snapshot',
     );
+  }
+
+  discardSnapshot(snapshotId) {
+    discardUncommittedFile(this.resolveSnapshotPath(snapshotId));
   }
 
   resetAll() {
