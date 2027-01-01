@@ -52,11 +52,9 @@ function gitRun(args, { inherit = false } = {}) {
   return result;
 }
 
-function gitPath(name) {
-  return resolve(git('rev-parse', '--git-path', name).trim());
-}
-
 function activeGitOperation() {
+  // These operation markers all belong to the current worktree's Git directory.
+  const gitDir = git('rev-parse', '--absolute-git-dir').trimEnd();
   const checks = [
     ['MERGE_HEAD', '合并（merge）'],
     ['rebase-merge', '变基（rebase）'],
@@ -65,7 +63,7 @@ function activeGitOperation() {
     ['REVERT_HEAD', '回退（revert）'],
   ];
   for (const [entry, label] of checks) {
-    if (existsSync(gitPath(entry))) return label;
+    if (existsSync(resolve(gitDir, entry))) return label;
   }
   return null;
 }
@@ -73,7 +71,14 @@ function activeGitOperation() {
 function headTreeEntries(paths) {
   const entries = new Map();
   if (!paths.length) return entries;
-  const output = git('ls-tree', '-z', 'HEAD', '--', ...paths);
+  const output = git(
+    '--literal-pathspecs',
+    'ls-tree',
+    '-z',
+    'HEAD',
+    '--',
+    ...paths,
+  );
   for (const record of output.split('\0').filter(Boolean)) {
     const tab = record.indexOf('\t');
     if (tab === -1) continue;
@@ -116,28 +121,28 @@ function normalizeSelectedFiles(inputs) {
     if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
       throw new Error(`--file 必须是仓库内路径，收到 ${input}`);
     }
-    const normalized = rel.split(sep).join('/');
-    const stat = lstatSync(normalized, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) {
-      throw new Error(`--file 只接受文件路径，不接受目录：${normalized}`);
-    }
-    if (!stat) {
-      const inHead = headTreeEntries([normalized]).has(normalized);
-      if (!inHead) {
-        throw new Error(
-          `--file 找不到仓库内文件或已删除的受跟踪文件：${input}`,
-        );
-      }
-    }
-    files.add(normalized);
+    files.add(rel.split(sep).join('/'));
   }
   return [...files].sort();
 }
 
-function allWorkingTreeChanges() {
-  const tracked = git('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--')
+function trackedChanges(paths) {
+  return git(
+    '--literal-pathspecs',
+    'diff',
+    '--name-only',
+    '--no-renames',
+    '-z',
+    'HEAD',
+    '--',
+    ...paths,
+  )
     .split('\0')
     .filter(Boolean);
+}
+
+function allWorkingTreeChanges() {
+  const tracked = trackedChanges([]);
   const untracked = git('ls-files', '--others', '--exclude-standard', '-z')
     .split('\0')
     .filter(Boolean);
@@ -151,30 +156,17 @@ function stagedFiles() {
     .sort();
 }
 
-function effectiveChangedFiles(candidates) {
+function effectiveChangedFiles(candidates, head) {
   if (!candidates.length) return [];
-  const head = headTreeEntries(candidates);
-  const changed = [];
-  for (const path of candidates) {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    const headEntry = head.get(path);
-    if (!headEntry) {
-      if (stat) changed.push(path);
-      continue;
-    }
-    if (!stat) {
-      changed.push(path);
-      continue;
-    }
-    const diff = git('diff', '--name-only', '-z', 'HEAD', '--', path);
-    if (diff.trim()) changed.push(path);
-  }
-  return changed;
+  const changed = new Set(trackedChanges(candidates));
+  return candidates.filter((path) =>
+    head.has(path)
+      ? changed.has(path)
+      : lstatSync(path, { throwIfNoEntry: false }),
+  );
 }
 
-function ignoredUntracked(files) {
-  if (!files.length) return [];
-  const head = headTreeEntries(files);
+function ignoredUntracked(files, head) {
   const untracked = files.filter((path) => !head.has(path));
   if (!untracked.length) return [];
   const result = spawnSync('git', ['check-ignore', '-z', '--stdin'], {
@@ -182,6 +174,8 @@ function ignoredUntracked(files) {
     encoding: 'utf8',
   });
   if (result.error) throw result.error;
+  if (result.status !== 0 && result.status !== 1)
+    throw new Error(`无法核对忽略文件：${result.stderr || result.signal}`);
   return (result.stdout ?? '').split('\0').filter(Boolean).sort();
 }
 
@@ -330,6 +324,7 @@ function runSync(values) {
   let mode = 'push-only';
   let candidates = [];
   let mixedFiles = [];
+  let head;
 
   if (values.since !== undefined) {
     mode = 'since';
@@ -337,7 +332,7 @@ function runSync(values) {
     const after = fingerprints();
     candidates = changedPaths(before, after);
     if (candidates.length) {
-      const head = headTreeEntries(candidates);
+      head = headTreeEntries(candidates);
       mixedFiles = candidates.filter(
         (path) => !snapshotMatchesHead(path, before.get(path), head.get(path)),
       );
@@ -365,6 +360,14 @@ function runSync(values) {
   } else if (values.file) {
     mode = 'file';
     candidates = normalizeSelectedFiles(values.file);
+    head = headTreeEntries(candidates);
+    for (const path of candidates) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat?.isDirectory())
+        throw new Error(`--file 只接受文件路径，不接受目录：${path}`);
+      if (!stat && !head.has(path))
+        throw new Error(`--file 找不到仓库内文件或已删除的受跟踪文件：${path}`);
+    }
   } else if (values.all) {
     mode = 'all';
     candidates = allWorkingTreeChanges();
@@ -391,7 +394,8 @@ function runSync(values) {
       return;
     }
 
-    const ignored = ignoredUntracked(candidates);
+    head ??= headTreeEntries(candidates);
+    const ignored = ignoredUntracked(candidates, head);
     if (ignored.length) {
       const message = `以下路径被 .gitignore 忽略，已拒绝同步：${ignored.join(', ')}`;
       emit(
@@ -412,7 +416,10 @@ function runSync(values) {
     }
   }
 
-  const targetFiles = pushOnly ? [] : effectiveChangedFiles(candidates);
+  const targetFiles =
+    pushOnly || mode === 'all'
+      ? candidates
+      : effectiveChangedFiles(candidates, head);
 
   if (!pushOnly) {
     const targetSet = new Set(targetFiles);
@@ -437,10 +444,10 @@ function runSync(values) {
     }
   }
 
-  const refBefore = remoteTrackingRef(remote, expectedBranch);
-  const trackingBefore = aheadBehind(refBefore);
-
   if (dryRun) {
+    const trackingBefore = aheadBehind(
+      remoteTrackingRef(remote, expectedBranch),
+    );
     let status = 'planned';
     let summary;
     if (pushOnly) {
@@ -482,6 +489,9 @@ function runSync(values) {
   }
 
   if (!pushOnly && !targetFiles.length) {
+    const trackingBefore = aheadBehind(
+      remoteTrackingRef(remote, expectedBranch),
+    );
     const summary =
       trackingBefore.ahead > 0
         ? `指定范围内没有可提交的新改动；本地已领先远端 ${trackingBefore.ahead} 个提交，如需仅推送请使用 --push-only。`
@@ -513,41 +523,17 @@ function runSync(values) {
     );
   }
 
-  const refAfterFetch = remoteTrackingRef(remote, expectedBranch);
-  const tracking = aheadBehind(refAfterFetch);
-
-  if (pushOnly) {
-    if (tracking.tracked && tracking.ahead === 0) {
-      const status = tracking.behind > 0 ? 'behind' : 'noop';
-      const summary =
-        tracking.behind > 0
-          ? `本地分支落后 ${remote}/${expectedBranch} ${tracking.behind} 个提交，且没有待推送的本地提交。`
-          : `本地 ${expectedBranch} 与 ${remote}/${expectedBranch} 已同步，无需推送。`;
-      emit(
-        {
-          status,
-          mode,
-          branch: currentBranch,
-          remote,
-          files: [],
-          committed: false,
-          pushed: false,
-          aheadBefore: tracking.ahead,
-          behindBefore: tracking.behind,
-          summary,
-        },
-        json,
-        status === 'behind' ? 1 : 0,
-      );
-      return;
-    }
-  }
-
   let committed = false;
   let commitSha = null;
 
   if (!pushOnly) {
-    const addRes = gitRun(['add', '-A', '--', ...targetFiles]);
+    const addRes = gitRun([
+      '--literal-pathspecs',
+      'add',
+      '-A',
+      '--',
+      ...targetFiles,
+    ]);
     if (addRes.status !== 0) {
       const detail = (addRes.stderr || addRes.stdout || '').trim();
       throw new Error(`暂存文件失败：${detail}`);
@@ -575,7 +561,14 @@ function runSync(values) {
       inherit: !json,
     });
     if (commitRes.status !== 0) {
-      gitRun(['reset', '-q', 'HEAD', '--', ...targetFiles]);
+      gitRun([
+        '--literal-pathspecs',
+        'reset',
+        '-q',
+        'HEAD',
+        '--',
+        ...targetFiles,
+      ]);
       const detail = (commitRes.stderr || commitRes.stdout || '').trim();
       emit(
         {
@@ -598,39 +591,63 @@ function runSync(values) {
     }
     committed = true;
     commitSha = git('rev-parse', 'HEAD').trim();
+
+    // The remote may have advanced during pre-commit. Push-only already fetched.
+    const refreshRes = gitRun(['fetch', remote, expectedBranch]);
+    if (refreshRes.status !== 0) {
+      const detail = (refreshRes.stderr || refreshRes.stdout || '').trim();
+      emit(
+        {
+          status: 'failed',
+          stage: 'fetch',
+          mode,
+          branch: currentBranch,
+          remote,
+          files: targetFiles,
+          committed,
+          pushed: false,
+          commitSha,
+          detail: detail.slice(-2048),
+          summary: `本地提交已创建（${commitSha.slice(0, 7)}），但推送前拉取远端失败；恢复网络后可执行 npm run sync:cloud -- --push-only。`,
+        },
+        json,
+        1,
+      );
+      return;
+    }
   }
 
-  // Re-fetch right before rebase/push in case remote advanced during pre-commit.
-  const refreshRes = gitRun(['fetch', remote, expectedBranch]);
-  if (refreshRes.status !== 0) {
-    const detail = (refreshRes.stderr || refreshRes.stdout || '').trim();
+  const latestRef = remoteTrackingRef(remote, expectedBranch);
+  const tracking = aheadBehind(latestRef);
+
+  if (pushOnly && tracking.tracked && tracking.ahead === 0) {
+    const status = tracking.behind > 0 ? 'behind' : 'noop';
+    const summary =
+      tracking.behind > 0
+        ? `本地分支落后 ${remote}/${expectedBranch} ${tracking.behind} 个提交，且没有待推送的本地提交。`
+        : `本地 ${expectedBranch} 与 ${remote}/${expectedBranch} 已同步，无需推送。`;
     emit(
       {
-        status: 'failed',
-        stage: 'fetch',
+        status,
         mode,
         branch: currentBranch,
         remote,
-        files: targetFiles,
-        committed,
+        files: [],
+        committed: false,
         pushed: false,
-        commitSha,
-        detail: detail.slice(-2048),
-        summary: committed
-          ? `本地提交已创建（${commitSha.slice(0, 7)}），但推送前拉取远端失败；恢复网络后可执行 npm run sync:cloud -- --push-only。`
-          : `推送前拉取远端失败：${detail}`,
+        aheadBefore: tracking.ahead,
+        behindBefore: tracking.behind,
+        summary,
       },
       json,
-      1,
+      status === 'behind' ? 1 : 0,
     );
     return;
   }
 
-  const latestRef = remoteTrackingRef(remote, expectedBranch);
-  const latestTracking = aheadBehind(latestRef);
   let rebased = false;
 
-  if (latestRef && latestTracking.behind > 0) {
+  if (latestRef && tracking.behind > 0) {
     const rebaseRes = gitRun(['rebase', '--autostash', latestRef]);
     if (rebaseRes.status !== 0) {
       gitRun(['rebase', '--abort']);

@@ -1,4 +1,5 @@
 import { globSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { fingerprints } from './changes.mjs';
 import { createReport } from './test-report.mjs';
 
@@ -78,13 +79,18 @@ const inspect = () =>
     ]),
   );
 const current = inspect();
+// Vitest and Playwright already use several workers of their own.
+const concurrency = Math.min(
+  3,
+  Math.max(1, Math.floor(availableParallelism() / 3)),
+);
 const report = await createReport(
   {
     files: [...current.keys()].sort(),
     commands: Object.values(stages),
     skipped: native ? [] : ['蓝牙 Swift 映射与 Vision 识别仅在 macOS 执行'],
   },
-  { current, inspect },
+  { current, inspect, concurrency },
 );
 // Playwright clears its output directory on startup. Preserve the evidence on reruns.
 for (const [i, result] of report.results.entries()) {

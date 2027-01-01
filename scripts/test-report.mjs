@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   closeSync,
   fstatSync,
@@ -18,14 +19,17 @@ function tail(fd) {
   return stripVTControlCharacters(buffer.toString('utf8')).trim();
 }
 
-function check(command, log) {
+async function check(command, log) {
   const [program, ...args] = command;
   const fd = openSync(log, 'wx+', 0o600);
   try {
     const start = performance.now();
-    const { status, signal, error } = spawnSync(program, args, {
+    const child = spawn(program, args, {
       stdio: ['ignore', fd, fd],
     });
+    const [status, signal, error] = await once(child, 'close').catch(
+      (error) => [null, null, error],
+    );
     return {
       command,
       exitCode: status,
@@ -39,26 +43,50 @@ function check(command, log) {
   }
 }
 
-export async function createReport(selection, { dryRun, current, inspect }) {
-  const { commands, files } = selection;
+async function collectReferences(report) {
+  try {
+    report.references = await relatedDocs(report.files);
+  } catch (error) {
+    // Navigation must not prevent checks from diagnosing a broken workspace.
+    report.referenceError = error.message;
+  }
+}
+
+export async function createReport(
+  selection,
+  { dryRun, current, inspect, concurrency = 1 },
+) {
+  const { commands } = selection;
   const report = {
     ...selection,
     references: {},
     status: dryRun ? 'planned' : 'skipped',
     results: [],
   };
-  try {
-    report.references = await relatedDocs(files);
-  } catch (error) {
-    // Navigation must not prevent checks from diagnosing a broken workspace.
-    report.referenceError = error.message;
+  if (dryRun || !commands.length) {
+    await collectReferences(report);
+    return report;
   }
-  if (dryRun || !commands.length) return report;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    throw new Error('并发数需要正整数。');
   mkdirSync('work/agent', { recursive: true });
   const dir = mkdtempSync('work/agent/run-');
-  report.results = commands.map((command, index) =>
-    check(command, dir + '/' + (index + 1) + '.log'),
-  );
+  // Keep stage names and log numbers aligned with the plan, even if a later
+  // command finishes first. Only callers with independent stages opt in.
+  const queue = commands.entries();
+  async function worker() {
+    for (const [index, command] of queue) {
+      report.results[index] = await check(
+        command,
+        dir + '/' + (index + 1) + '.log',
+      );
+    }
+  }
+  const length = Math.min(concurrency, commands.length);
+  await Promise.all([
+    collectReferences(report),
+    ...Array.from({ length }, worker),
+  ]);
   const changed = changedPaths(current, inspect());
   if (changed.length) report.changedDuringRun = changed;
   report.status = report.results.some((result) => result.exitCode !== 0)

@@ -42,11 +42,18 @@ function setupRemoteRepo(t) {
     remoteFiles: () =>
       execFileSync(
         'git',
-        ['--git-dir', bare, 'show', '--name-only', '--pretty=format:', 'main'],
+        [
+          '--git-dir',
+          bare,
+          'show',
+          '--name-only',
+          '-z',
+          '--pretty=format:',
+          'main',
+        ],
         { encoding: 'utf8', env },
       )
-        .trim()
-        .split('\n')
+        .split('\0')
         .filter(Boolean)
         .sort(),
     pushFromPeer(filename, content, message = 'peer update') {
@@ -153,6 +160,29 @@ test('按任务快照只提交本次任务文件，跳过工作区中无关脏�
   assert.equal(repo.read('scratch.txt'), 'wip\n');
 });
 
+test('批量核对文件时区分增删和未改动项，文件名中的通配符不会扩大提交范围', (t) => {
+  const repo = setupRemoteRepo(t);
+  repo.write('draft*.txt', 'original');
+  repo.git('add', 'draft*.txt');
+  repo.git('commit', '-qm', 'literal name');
+  repo.write('draft*.txt', 'edited');
+  repo.write('draft-other.txt', 'keep local');
+  repo.write('新 草稿.txt', 'new');
+  unlinkSync(join(repo.cwd, 'b.txt'));
+  const files = ['a.txt', 'b.txt', 'draft*.txt', '新 草稿.txt'];
+  const result = repo.run(
+    'sync-cloud',
+    '--json',
+    '-m',
+    'batch',
+    ...files.flatMap((file) => ['--file', file]),
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const expected = files.slice(1);
+  assert.deepEqual(JSON.parse(result.stdout).files, expected);
+  assert.deepEqual(repo.remoteFiles(), expected);
+});
+
 test('快照前已有未提交改动的文件被编辑时拒绝混入提交，显式 --allow-mixed 才放行', (t) => {
   const repo = setupRemoteRepo(t);
   repo.write('a.txt', 'dirty before snapshot\n');
@@ -191,6 +221,25 @@ test('快照前已有未提交改动的文件被编辑时拒绝混入提交，�
 
 test('拦截敏感文件、忽略文件、非目标分支与范围外已暂存文件', (t) => {
   const repo = setupRemoteRepo(t);
+  const preview = (path) =>
+    JSON.parse(
+      repo.run(
+        'sync-cloud',
+        '--json',
+        '--dry-run',
+        '-m',
+        'preview',
+        '--file',
+        path,
+      ).stdout,
+    );
+  repo.write('.gitignore', 'work/\n.env\nlocal.txt\n');
+  repo.write('local.txt', 'ignored');
+  assert.equal(preview('local.txt').reason, 'ignored_files');
+  assert.match(preview('missing.txt').summary, /找不到仓库内文件/);
+  repo.write('.git/CHERRY_PICK_HEAD', 'pending');
+  assert.match(preview('a.txt').summary, /cherry-pick/);
+  unlinkSync(join(repo.cwd, '.git/CHERRY_PICK_HEAD'));
 
   // Sensitive file
   repo.write('secret.pem', 'PRIVATE');

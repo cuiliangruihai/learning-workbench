@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { commitFixture, sandbox } from './fixtures/sandbox.mjs';
+import { createReport } from './test-report.mjs';
 
 function taskWorkspace(t) {
   const repo = sandbox(t);
@@ -127,6 +130,61 @@ test('自验报告保留失败命令、有限诊断和日志，继续跑完选�
   assert.equal(passed.tail, undefined);
   assert.ok(passed.durationMs >= 0);
   assert.match(read(passed.log), /good/);
+});
+
+test('并发自验按计划保留日志，启动失败后继续调度并等待所有进程退出', async (t) => {
+  const { cwd } = sandbox(t);
+  const ready = join(cwd, 'ready');
+  const done = join(cwd, 'done');
+  // The first command cannot finish until the third one runs.
+  const commands = [
+    [
+      process.execPath,
+      '--input-type=module',
+      '-e',
+      `import { existsSync, writeFileSync } from 'node:fs';
+       import { setTimeout } from 'node:timers/promises';
+       const deadline = Date.now() + 10000;
+       while (!existsSync(process.argv[1])) {
+         if (Date.now() > deadline) throw Error('waiting for peer');
+         await setTimeout(10);
+       }
+       writeFileSync(process.argv[2], '');
+       console.log('first');`,
+      ready,
+      done,
+    ],
+    [join(cwd, 'missing-command')],
+    [
+      process.execPath,
+      '-e',
+      "require('node:fs').writeFileSync(process.argv[1], ''); console.error('third'); process.exitCode = 2;",
+      ready,
+    ],
+  ];
+  const report = await createReport(
+    { commands, files: [] },
+    {
+      concurrency: 2,
+      current: new Map(),
+      inspect: () => new Map(existsSync(done) ? [['done', '1']] : []),
+    },
+  );
+  const [first, missing, third] = report.results;
+  t.after(() => rmSync(dirname(first.log), { recursive: true, force: true }));
+  assert.equal(report.status, 'failed');
+  assert.deepEqual(report.changedDuringRun, ['done']);
+  assert.deepEqual(
+    report.results.map((r) => r.command),
+    commands,
+  );
+  assert.deepEqual(
+    report.results.map((r) => r.exitCode),
+    [0, null, 2],
+  );
+  assert.match(missing.tail, /ENOENT/);
+  assert.equal(readFileSync(first.log, 'utf8'), 'first\n');
+  assert.equal(third.tail, 'third');
 });
 
 test('自验区分无任务、通过和验证期间工作区又发生变化', (t) => {
