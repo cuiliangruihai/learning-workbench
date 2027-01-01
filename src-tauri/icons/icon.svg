@@ -1,60 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 256 256">
-  <title>MyWorld</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">MyWorld</title>
   <defs>
-    <path id="tile" d="M97 25H159C185 25 198 26 210 34Q223 43 228 60C231 71 231 81 231 97V159C231 185 230 198 222 210Q213 223 196 228C185 231 175 231 159 231H97C71 231 58 230 46 222Q33 213 28 196C25 185 25 175 25 159V97C25 71 26 58 34 46Q43 33 60 28C71 25 81 25 97 25Z"/>
-    <linearGradient id="sky" x2=".28" y2="1">
-      <stop stop-color="#34b691"/>
-      <stop offset=".54" stop-color="#087967"/>
-      <stop offset="1" stop-color="#014339"/>
+    <linearGradient id="bg" x1="128" y1="25" x2="128" y2="231" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#282724"/>
+      <stop offset="100%" stop-color="#171614"/>
     </linearGradient>
-    <linearGradient id="rim" x2="0" y2="1">
-      <stop stop-color="#fff" stop-opacity=".58"/>
-      <stop offset=".48" stop-color="#fff" stop-opacity=".04"/>
-      <stop offset="1" stop-color="#002e23" stop-opacity=".52"/>
+    <linearGradient id="rim" x1="128" y1="25" x2="128" y2="231" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
     </linearGradient>
-    <radialGradient id="light">
-      <stop stop-color="#ffed8b" stop-opacity=".62"/>
-      <stop offset="1" stop-color="#ffea79" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="sun" x2="0" y2="1">
-      <stop stop-color="#fff9b8"/>
-      <stop offset=".4" stop-color="#ffdc65"/>
-      <stop offset="1" stop-color="#ff8e28"/>
-    </linearGradient>
-    <linearGradient id="cover" x2="0" y2="1">
-      <stop stop-color="#92ffe2"/>
-      <stop offset="1" stop-color="#40c6a7"/>
-    </linearGradient>
-    <linearGradient id="paper" x2="1" y2=".15">
-      <stop stop-color="#fffee8"/>
-      <stop offset=".33" stop-color="#fffffa"/>
-      <stop offset=".8" stop-color="#f8f7de"/>
-      <stop offset="1" stop-color="#b1d3ba"/>
-    </linearGradient>
-    <linearGradient id="leaf" x2="1" y2=".3">
-      <stop stop-color="#c2ffdb"/>
-      <stop offset="1" stop-color="#5bd0a5"/>
-    </linearGradient>
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="180%">
-      <feGaussianBlur stdDeviation="4"/>
-    </filter>
-    <path id="binding" d="M47 112Q47 107 53 107Q98 106 128 140Q158 106 203 107Q209 107 209 112V177Q209 184 202 184Q162 182 135 199Q128 204 121 199Q94 182 54 184Q47 184 47 177Z"/>
-    <g id="page">
-      <path d="M63 114V92Q63 87 68 88Q104 94 128 136V176Z" fill="url(#leaf)"/>
-      <path d="M63 97Q104 101 128 140V166L63 116Z" fill="#147c64" opacity=".4"/>
-      <path d="M55 109Q55 104 61 104Q97 105 128 137V194Q98 173 55 175Z" fill="#0b745f"/>
-      <path d="M55 104Q55 99 61 99Q98 100 128 134V187Q101 166 55 167Z" fill="url(#paper)"/>
-      <path d="M57 101Q93 100 128 134" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
-    </g>
   </defs>
-  <use xlink:href="#tile" y="4" fill="#082a21" opacity=".28" filter="url(#soft)"/>
-  <use xlink:href="#tile" fill="url(#sky)" stroke="url(#rim)" stroke-width="2"/>
-  <circle cx="128" cy="101" r="74" fill="url(#light)"/>
-  <circle cx="128" cy="99" r="40" fill="url(#sun)"/>
-  <path d="M83 111L103 96Q106 94 109 97L123 111L147 84Q150 81 154 85L178 112L128 159Z" fill="#3bb48a"/>
-  <path d="M94 133Q113 116 131 112T166 96L169 152L114 163Z" fill="#137d66"/>
-  <use xlink:href="#binding" y="5" fill="#00221f" opacity=".65" filter="url(#soft)"/>
-  <use xlink:href="#binding" fill="url(#cover)"/>
-  <use xlink:href="#page"/>
-  <use xlink:href="#page" transform="translate(256) scale(-1 1)"/>
+  <path id="tile" d="M97 25H159C185 25 198 26 210 34Q223 43 228 60C231 71 231 81 231 97V159C231 185 230 198 222 210Q213 223 196 228C185 231 175 231 159 231H97C71 231 58 230 46 222Q33 213 28 196C25 185 25 175 25 159V97C25 71 26 58 34 46Q43 33 60 28C71 25 81 25 97 25Z" fill="url(#bg)"/>
+  <path d="M97 26.25H159C184.5 26.25 197.4 27.2 209.2 35Q221.8 43.8 226.8 60.4C229.75 71.2 229.75 81.1 229.75 97V159C229.75 184.5 228.8 197.4 221 209.2Q212.2 221.8 195.6 226.8C184.8 229.75 174.9 229.75 159 229.75H97C71.5 229.75 58.6 228.8 46.8 221Q34.2 212.2 29.2 195.6C26.25 184.8 26.25 174.9 26.25 159V97C26.25 71.5 27.2 58.6 35 46.8Q43.8 34.2 60.4 29.2C71.2 26.25 81.1 26.25 97 26.25Z" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+  <g id="symbol" transform="translate(48.64 48.64) scale(0.62)">
+    <path d="M32.1 48 L63.1 48 L87.8 140 L103.8 80.4 L119.3 138.4 L100.7 208 L75 208 Z" fill="#EA7652"/>
+    <path d="M112.5 48 L143.5 48 L168.2 140 L192.9 48 L223.9 48 L181 208 L155.3 208 Z" fill="#F5F2EB"/>
+  </g>
 </svg>

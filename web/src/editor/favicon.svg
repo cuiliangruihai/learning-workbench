@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Markdown</title>
+  <rect width="256" height="256" rx="56" fill="#1E1D1A"/>
+  <g id="symbol" transform="translate(34.78 31.78) scale(0.74)">
+    <path d="M34 38 H64 L110 117.7 L156 38 H186 V176 H156 V88 L110 167.7 L64 88 V194 H34 Z" fill="#F5F2EB"/>
+    <path d="M125 174 H217 L171 220 Z" fill="#E5B454"/>
+  </g>
+</svg>
