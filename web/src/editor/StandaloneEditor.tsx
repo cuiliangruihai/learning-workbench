@@ -219,8 +219,11 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     }
     function onVisibilityChange() {
       if (document.visibilityState === "hidden") void autoFlushRef.current();
+      else checkOwner();
     }
     function returnNote() {
+      // A closed popup may never unmount React. Remove its listener from the owner now.
+      ownerWatch?.abort();
       if (parentAlive()) session!.release();
     }
     function checkOwner() {
@@ -236,8 +239,18 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     window.addEventListener("pagehide", returnNote);
     window.addEventListener("blur", flushOnLeave);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("focus", checkOwner);
-    const timer = session ? window.setInterval(checkOwner, 750) : undefined;
+    // The same-origin workbench disconnects the session on pagehide. A focus
+    // or visibility change also catches a window that exited without that event.
+    const ownerWatch = session ? new AbortController() : null;
+    if (ownerWatch) {
+      window.addEventListener("focus", checkOwner, { signal: ownerWatch.signal });
+      if (parentAlive()) {
+        window.opener.addEventListener("pagehide", checkOwner, {
+          once: true,
+          signal: ownerWatch.signal,
+        });
+      } else checkOwner();
+    }
     window.addEventListener("markdown-command", nativeAction);
     void native?.postMessage({ action: "ready" });
     return () => {
@@ -247,8 +260,7 @@ export function StandaloneEditor({ session, files: injected }: Props) {
       window.removeEventListener("pagehide", returnNote);
       window.removeEventListener("blur", flushOnLeave);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("focus", checkOwner);
-      window.clearInterval(timer);
+      ownerWatch?.abort();
       window.removeEventListener("markdown-command", nativeAction);
     };
   }, [native, session]);

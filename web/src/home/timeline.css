@@ -339,13 +339,6 @@
   stroke: var(--text-accent);
   stroke-width: 1.75;
   stroke-dasharray: 5 4;
-  animation: mwAtlasDashFlow 0.7s linear infinite;
-}
-
-@keyframes mwAtlasDashFlow {
-  to {
-    stroke-dashoffset: -18;
-  }
 }
 
 .mw-atlas-drop-guide {

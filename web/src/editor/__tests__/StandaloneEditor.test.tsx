@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StandaloneEditor } from "../StandaloneEditor";
+import { buildNoteRecord } from "@/contracts/noteRecord";
 import { EditorFiles, type NativeEditor } from "../files";
 import { openEditorWindow, takeNote } from "../windowSession";
 
@@ -185,6 +186,35 @@ describe("独立 Markdown", () => {
 });
 
 describe("独立窗口", () => {
+  it("通过来源窗口关闭事件切换到另存，不轮询或丢弃草稿", () => {
+    vi.useFakeTimers();
+    const owner = Object.assign(new EventTarget(), { closed: false });
+    vi.stubGlobal("opener", owner);
+    const path = "草稿.md";
+    const meta = buildNoteRecord(path, "原稿", 0);
+    const session = {
+      doc: { path, content: "原稿", meta, mtimeMs: 0, size: meta.size },
+      text: "未保存的草稿",
+      cursor: { path, anchor: 0, head: 0 },
+      mode: "source" as const,
+      connected: true,
+      dirty: true,
+      save: vi.fn(),
+      release: vi.fn(),
+    };
+    render(<StandaloneEditor session={session} />);
+    expect(button("插回工作台")).toBeVisible();
+    expect(vi.getTimerCount()).toBe(0);
+    session.connected = false;
+    act(() => {
+      owner.dispatchEvent(new Event("pagehide"));
+    });
+    expect(button("另存为")).toBeVisible();
+    expect(screen.getByTestId("live-surface")).toHaveValue("未保存的草稿");
+    expect(session.release).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("弹窗被拦截或超时不拿走原稿", () => {
     vi.useFakeTimers();
     const claim = vi.fn();

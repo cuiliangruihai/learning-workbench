@@ -62,6 +62,17 @@ describe("timelineLayout", () => {
     expect(posListen.trackY).toBe(MAIN_TRACK_Y + BRANCH_ROW_PITCH * 2);
     expect(layout.connectors.filter((c) => c.kind === "branch")).toHaveLength(2);
     expect(layout.connectors.filter((c) => c.kind === "main")).toHaveLength(1);
+    const bottom = MAIN_TRACK_Y + BRANCH_ROW_PITCH * 4;
+    const branchX = posA.x + 70;
+    expect(computeDropTarget(branchX, bottom, layout, posRead.node.id, 1)).toMatchObject({
+      mode: "branch",
+      branchOrder: 1,
+    });
+    expect(computeDropTarget(branchX, bottom, layout, posB.node.id, 1)).toMatchObject({
+      mode: "branch",
+      branchOrder: 2,
+    });
+    expect(computeDropTarget(posB.x + 70, bottom, layout, posA.node.id, 1).mode).toBe("main");
   });
 
   it("detects main-track time slots and branch drops below an existing main node", () => {
@@ -181,6 +192,58 @@ function HomeHarness({
 }
 
 describe("HomeView TimelineAtlas interaction", () => {
+  it("stops requesting frames when a drag rests and resumes scrolling only at the edge", () => {
+    vi.useFakeTimers();
+    const frames = vi.spyOn(window, "requestAnimationFrame");
+    render(<HomeHarness />);
+    const viewport = screen.getByTestId("timeline-viewport");
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 400));
+    viewport.scrollLeft = 0;
+    const chip = screen.getByRole("button", { name: /阅读/ });
+    fireEvent.pointerDown(chip, { button: 0, pointerId: 1, clientX: 50, clientY: 450 });
+    const move = (clientX: number) =>
+      fireEvent.pointerMove(window, { pointerId: 1, clientX, clientY: 100 });
+    const expectRest = () => {
+      act(() => vi.advanceTimersByTime(2000));
+      frames.mockClear();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(frames).not.toHaveBeenCalled();
+    };
+    move(400);
+    expectRest();
+    move(890);
+    act(() => vi.advanceTimersByTime(64));
+    expect(viewport.scrollLeft).toBeGreaterThan(9);
+    move(450);
+    const left = viewport.scrollLeft;
+    expectRest();
+    expect(viewport.scrollLeft).toBe(left);
+    // At the scroll limit the browser clamps writes, even with the pointer at the edge.
+    Object.defineProperty(viewport, "scrollLeft", { get: () => left, set: () => {} });
+    move(890);
+    expectRest();
+    fireEvent.pointerCancel(window, { pointerId: 1 });
+  });
+
+  it("pauses the time marker when hidden and updates immediately on return", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 1, 12, 0));
+    render(<HomeHarness />);
+    const hidden = vi.spyOn(document, "hidden", "get");
+    const viewport = screen.getByTestId("timeline-viewport");
+    const now = () => viewport.querySelector(".mw-atlas-now line")?.getAttribute("x1");
+    expect(now()).toBe(String(minuteToX(720)));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(now()).toBe(String(minuteToX(721)));
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(now()).toBe(String(minuteToX(721)));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(now()).toBe(String(minuteToX(722)));
+  });
+
   it("drags a manual todo onto the main track, hangs an English skill as a branch, and syncs completion", () => {
     const onOpenEnglish = vi.fn();
     render(<HomeHarness onOpenEnglish={onOpenEnglish} />);

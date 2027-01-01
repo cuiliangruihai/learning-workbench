@@ -29,6 +29,7 @@ export interface PositionedTimelineNode {
   anchorX: number;
   isBranch: boolean;
   branchDepth: number;
+  branchCount: number;
 }
 
 export interface TimelineConnector {
@@ -160,7 +161,6 @@ export function buildBranchPath(
 export function computeTimelineLayout(nodes: readonly TimelineNode[]): TimelineLayout {
   const mainNodes = nodes
     .filter((n) => n.parentId === null)
-    .slice()
     .sort((a, b) => a.minuteOfDay - b.minuteOfDay || a.id.localeCompare(b.id));
 
   const mainIds = new Set(mainNodes.map((n) => n.id));
@@ -206,6 +206,7 @@ export function computeTimelineLayout(nodes: readonly TimelineNode[]): TimelineL
       anchorX,
       isBranch: false,
       branchDepth: 0,
+      branchCount: branches.length,
     };
     positioned.push(item);
     nodeById.set(main.id, item);
@@ -231,6 +232,7 @@ export function computeTimelineLayout(nodes: readonly TimelineNode[]): TimelineL
           anchorX: trunkX,
           isBranch: true,
           branchDepth: index + 1,
+          branchCount: 0,
         };
         positioned.push(bItem);
         nodeById.set(branch.id, bItem);
@@ -286,12 +288,8 @@ export function computeDropTarget(
   draggedNodeId: string | null,
   zoom: number,
 ): TimelineDropTarget {
-  const draggedHasBranches =
-    draggedNodeId !== null &&
-    layout.nodes.some((n) => n.isBranch && n.node.parentId === draggedNodeId);
-
-  // Check if dropping in branch zone below an existing main node (when dragged node itself has no branches)
-  if (!draggedHasBranches && worldY > MAIN_TRACK_Y + 26) {
+  const dragged = draggedNodeId !== null ? layout.nodeById.get(draggedNodeId) : undefined;
+  if (!dragged?.branchCount && worldY > MAIN_TRACK_Y + 26) {
     let bestParent: PositionedTimelineNode | null = null;
     let bestDist = Infinity;
 
@@ -310,11 +308,10 @@ export function computeDropTarget(
     }
 
     if (bestParent) {
-      const siblings = layout.nodes.filter(
-        (n) => n.isBranch && n.node.parentId === bestParent.node.id && n.node.id !== draggedNodeId,
-      );
+      const siblings =
+        bestParent.branchCount - (dragged?.node.parentId === bestParent.node.id ? 1 : 0);
       const rawOrder = Math.round((worldY - (MAIN_TRACK_Y + BRANCH_ROW_PITCH)) / BRANCH_ROW_PITCH);
-      const branchOrder = Math.max(0, Math.min(siblings.length, rawOrder));
+      const branchOrder = Math.max(0, Math.min(siblings, rawOrder));
       const trackY = MAIN_TRACK_Y + BRANCH_ROW_PITCH * (branchOrder + 1);
       const trunkX = bestParent.x + BRANCH_TRUNK_OFFSET_X;
       const x = bestParent.x + BRANCH_CARD_OFFSET_X;

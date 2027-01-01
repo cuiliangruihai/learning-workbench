@@ -8,6 +8,41 @@ import {
 } from "../svgTheme";
 
 describe("svgTheme", () => {
+  it("shares in-flight SVG reads and leaves static images at their original URL", async () => {
+    const url = "asset://localhost/static.svg";
+    const read = vi.fn(async () => new Response("<svg><path/></svg>"));
+    vi.stubGlobal("fetch", read);
+    const images = [new Image(), new Image()];
+    await Promise.all(
+      images.map((img) => {
+        img.src = url;
+        return applyThemeReactiveSvg(img, url, false);
+      }),
+    );
+    applyThemeReactiveSvg(images[0], url, true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(images[0].src).toBe(url);
+  });
+
+  it("evicts older large drawings and retries failed SVG reads", async () => {
+    const dark = "<svg><style>@media (prefers-color-scheme: dark){path{fill:white}";
+    const svg = dark + " ".repeat(600_000) + "}</style></svg>";
+    const read = vi.fn(async () => new Response(svg)).mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", read);
+    const load = async (name: string) => {
+      const img = new Image();
+      await applyThemeReactiveSvg(img, "asset://localhost/" + name, false);
+      return img.hasAttribute("src");
+    };
+    expect(await load("large-a.svg")).toBe(false);
+    expect(await load("large-a.svg")).toBe(true);
+    expect(await load("large-b.svg")).toBe(true);
+    expect(await load("large-b.svg")).toBe(true);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(await load("large-a.svg")).toBe(true);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
   it("strips or unwraps prefers-color-scheme: dark media blocks including nested braces", () => {
     const svg =
       "<svg><style>:root{--fg:#111}@media (prefers-color-scheme: dark){:root{--fg:#eee}.a{fill:#fff}}</style><path/></svg>";

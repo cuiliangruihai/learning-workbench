@@ -1,4 +1,4 @@
-import { Profiler } from "react";
+import { Profiler, StrictMode } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { HeadingEntry, NoteDocument } from "@/contracts/types";
@@ -214,6 +214,57 @@ describe("ArticleRail & 40% scroll-spy", () => {
 });
 
 describe("EditorialEditor integration", () => {
+  it("resolves repeated media once without replacing the reading body when the URL arrives", async () => {
+    const doc = makeSampleNote({ content: "## 标题\n\n![图](plot.png)\n\n![[plot.png]]" });
+    const resolveAssetUrl = vi.fn(async () => "blob:plot");
+    render(
+      <StrictMode>
+        <EditorialEditor document={doc} mode="reading" resolveAssetUrl={resolveAssetUrl} />
+      </StrictMode>,
+    );
+    const reading = screen.getByTestId("reading-view");
+    const heading = reading.querySelector("h2");
+    const images = reading.querySelectorAll("img");
+    expect(images).toHaveLength(2);
+    expect(images[0]).not.toHaveAttribute("src");
+    await waitFor(() => expect(images[0]).toHaveAttribute("src", "blob:plot"));
+    expect(resolveAssetUrl).toHaveBeenCalledTimes(1);
+    expect(resolveAssetUrl).toHaveBeenCalledWith("plot.png", doc.path);
+    expect(reading.querySelector("h2")).toBe(heading);
+    for (const img of images) expect(img).toHaveAttribute("src", "blob:plot");
+  });
+
+  it("preserves video fragments, falls back on failure and ignores late URLs after switching notes", async () => {
+    const content = "![[demo.mp4]]\n\n![[clip.mp3]]";
+    let finish!: (url: string) => void;
+    const slow = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+    const resolveAssetUrl = (asset: string, path?: string) => {
+      if (asset === "clip.mp3") return Promise.reject(new Error("Missing file"));
+      if (path === "first.md") return slow;
+      return path === "second.md" ? "blob:demo" : "blob:demo#t=5";
+    };
+    const editor = (path: string) => (
+      <EditorialEditor
+        document={makeSampleNote({ path, content })}
+        mode="reading"
+        resolveAssetUrl={resolveAssetUrl}
+      />
+    );
+    const { container, rerender } = render(editor("first.md"));
+    await waitFor(() =>
+      expect(container.querySelector("audio")).toHaveAttribute("src", "clip.mp3"),
+    );
+    rerender(editor("second.md"));
+    await waitFor(() =>
+      expect(container.querySelector("video")).toHaveAttribute("src", "blob:demo#t=0.1"),
+    );
+    rerender(editor("third.md"));
+    await act(async () => finish("blob:stale"));
+    expect(container.querySelector("video")).toHaveAttribute("src", "blob:demo#t=5");
+  });
+
   it("renders Reading View with structural tables, wrap images, collapsible callouts, wikilinks, cssclasses, and async assets", async () => {
     const onOpenLink = vi.fn();
     const resolveAssetUrl = vi.fn(async (rel: string) => `asset://vault/${rel}`);

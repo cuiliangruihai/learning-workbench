@@ -1212,7 +1212,8 @@ export function fitDisplayMath(root: HTMLElement | null): number {
    ========================================================================== */
 
 export interface RenderMarkdownOptions {
-  resolveAssetUrl?: (vaultRelPath: string) => string;
+  // Return null to defer the src attribute until the vault resolves it.
+  resolveAssetUrl?: (vaultRelPath: string) => string | null;
   notePath?: string;
   stripFrontmatter?: boolean;
   knownNoteTitles?: ReadonlySet<string>;
@@ -1429,6 +1430,10 @@ export function renderCodeBlockHtml(code: string, rawLang: string): string {
   return `<div class="${cls}"${langAttr}>${headerHtml}<pre><code${codeClass}>${renderedLines.join("\n")}</code></pre></div>`;
 }
 
+export function videoPreviewUrl(url: string): string {
+  return url.includes("#") ? url : `${url}#t=0.1`;
+}
+
 function renderMediaFigureHtml(
   srcRaw: string,
   alt: string,
@@ -1441,17 +1446,20 @@ function renderMediaFigureHtml(
 ): string {
   ctx.assets.push(srcRaw);
   const resolved = ctx.resolveAssetUrl ? ctx.resolveAssetUrl(srcRaw) : srcRaw;
+  const src =
+    resolved === null
+      ? ""
+      : ` src="${escapeAttr(kind === "video" ? videoPreviewUrl(resolved) : resolved)}"`;
 
   if (kind === "video") {
-    const videoSrc = resolved.includes("#") ? resolved : `${resolved}#t=0.1`;
-    return `<figure class="mw-media-embed mw-video-embed"><video controls preload="metadata" src="${escapeAttr(videoSrc)}" data-asset-src="${escapeAttr(srcRaw)}"></video></figure>`;
+    return `<figure class="mw-media-embed mw-video-embed"><video controls preload="metadata"${src} data-asset-src="${escapeAttr(srcRaw)}"></video></figure>`;
   }
   if (kind === "audio") {
-    return `<figure class="mw-media-embed mw-audio-embed"><audio controls preload="metadata" src="${escapeAttr(resolved)}" data-asset-src="${escapeAttr(srcRaw)}"></audio></figure>`;
+    return `<figure class="mw-media-embed mw-audio-embed"><audio controls preload="metadata"${src} data-asset-src="${escapeAttr(srcRaw)}"></audio></figure>`;
   }
 
   const widthStyle = pixelWidth ? ` style="width:${pixelWidth}px"` : "";
-  const imgTag = `<img src="${escapeAttr(resolved)}" alt="${escapeAttr(alt)}" data-asset-src="${escapeAttr(srcRaw)}"${kind === "svg" ? ' data-asset-kind="svg"' : ""}${widthStyle} loading="lazy" />`;
+  const imgTag = `<img${src} alt="${escapeAttr(alt)}" data-asset-src="${escapeAttr(srcRaw)}"${kind === "svg" ? ' data-asset-kind="svg"' : ""}${widthStyle} loading="lazy" />`;
 
   if (wrapAlign && wrapWidthPercent) {
     return `<span class="mw-wrap-figure image-embed" alt="${escapeAttr(rawAlt)}" data-wrap-align="${wrapAlign}" data-wrap-width="${wrapWidthPercent}" style="--mw-wrap-width:${wrapWidthPercent}%">${imgTag}</span>`;
@@ -1461,7 +1469,7 @@ function renderMediaFigureHtml(
 }
 
 interface RenderContext {
-  resolveAssetUrl?: (vaultRelPath: string) => string;
+  resolveAssetUrl?: RenderMarkdownOptions["resolveAssetUrl"];
   knownNoteTitles?: ReadonlySet<string>;
   assets: string[];
   headings: HeadingEntry[];

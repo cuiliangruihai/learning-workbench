@@ -16,6 +16,7 @@ import {
   renderMarkdownToHtml,
   splitFrontmatter,
   updateFrontmatter,
+  videoPreviewUrl,
   type FrontmatterValue,
 } from "./markdownSyntax";
 
@@ -546,120 +547,102 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     [frontmatterProps, scheduleSave, syncDerivedMetadataIfChanged],
   );
 
-  // Synchronous asset resolution cache for Reading View (scoped per note path)
-  const [resolvedAssets, setResolvedAssets] = useState<Record<string, string>>({});
-
-  const syncResolveAsset = useCallback(
-    (rawPath: string): string => {
-      const cacheKey = `${noteDoc.path}::${rawPath}`;
-      if (resolvedAssets[cacheKey]) return resolvedAssets[cacheKey];
-      if (!resolveAssetUrl) return rawPath;
-      const result = resolveAssetUrl(rawPath, noteDoc.path);
-      return typeof result === "string" ? result : rawPath;
-    },
-    [resolvedAssets, resolveAssetUrl, noteDoc.path],
-  );
-
+  const deferMedia = Boolean(resolveAssetUrl);
   const renderedDoc = useMemo(() => {
     if (activeMode !== "reading") return null;
     return renderMarkdownToHtml(readingSnapshot, {
       notePath: noteDoc.path,
-      resolveAssetUrl: syncResolveAsset,
+      resolveAssetUrl: deferMedia ? () => null : undefined,
     });
-  }, [activeMode, readingSnapshot, noteDoc.path, syncResolveAsset]);
+  }, [activeMode, readingSnapshot, noteDoc.path, deferMedia]);
 
-  // Resolve async asset URLs (e.g. Tauri convertFileSrc) cleanly
+  // Resolve each path once after commit. Keep the article, selection and media
+  // players mounted when an individual asset becomes available.
   useEffect(() => {
-    if (
-      activeMode !== "reading" ||
-      !renderedDoc ||
-      !resolveAssetUrl ||
-      renderedDoc.assets.length === 0
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const pending = renderedDoc.assets.filter((a) => !resolvedAssets[`${noteDoc.path}::${a}`]);
-    if (pending.length === 0) return;
+    const body = readingBodyRef.current;
+    if (!body || !renderedDoc?.assets.length || !resolveAssetUrl) return;
 
-    Promise.all(
-      pending.map(async (assetPath) => {
-        try {
-          const url = await resolveAssetUrl(assetPath, noteDoc.path);
-          return [`${noteDoc.path}::${assetPath}`, url] as const;
-        } catch {
-          return [`${noteDoc.path}::${assetPath}`, assetPath] as const;
-        }
-      }),
-    ).then((pairs) => {
+    type Media = HTMLImageElement | HTMLVideoElement | HTMLAudioElement;
+    const byPath = new Map<string, Media[]>();
+    for (const el of body.querySelectorAll<Media>("[data-asset-src]")) {
+      const path = el.dataset.assetSrc!;
+      const elements = byPath.get(path);
+      if (elements) elements.push(el);
+      else byPath.set(path, [el]);
+    }
+
+    let cancelled = false;
+    const load = async (path: string, elements: Media[]) => {
+      let url: string;
+      try {
+        url = await resolveAssetUrl(path, noteDoc.path);
+      } catch {
+        url = path;
+      }
       if (cancelled) return;
-      setResolvedAssets((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [k, v] of pairs) {
-          if (next[k] !== v) {
-            next[k] = v;
-            changed = true;
+      for (const el of elements) {
+        el.src = el instanceof HTMLVideoElement ? videoPreviewUrl(url) : url;
+        if (el instanceof HTMLImageElement && el.dataset.assetKind === "svg") {
+          applyThemeReactiveSvg(el, url, isDarkRootTheme(), () => cancelled);
+        }
+      }
+    };
+    // Don't start file reads for a discarded commit (including StrictMode replay).
+    queueMicrotask(() => {
+      if (cancelled) return;
+      for (const [path, elements] of byPath) void load(path, elements);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [renderedDoc, resolveAssetUrl, noteDoc.path]);
+
+  useEffect(() => {
+    if (!renderedDoc?.assets.length) return;
+    const videos = readingBodyRef.current?.querySelectorAll("video");
+    if (!videos) return;
+    for (const v of videos) {
+      const onLoaded = () => {
+        if (v.currentTime === 0 && Number.isFinite(v.duration) && v.duration > 0.2) {
+          try {
+            v.currentTime = 0.1;
+          } catch {
+            // Ignore seek errors before the buffer is ready.
           }
         }
-        return changed ? next : prev;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeMode, renderedDoc, resolveAssetUrl, noteDoc.path, resolvedAssets]);
-
-  // Keep inline/asset SVG diagrams synced with the active app theme (ignoring OS appearance)
-  const [domThemeIsDark, setDomThemeIsDark] = useState<boolean>(() => isDarkRootTheme());
-  useEffect(() => {
-    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
-    const sync = () => setDomThemeIsDark(isDarkRootTheme());
-    sync();
-    const obs = new MutationObserver(sync);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => obs.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const containerEl = activeMode === "reading" ? readingBodyRef.current : cmHostRef.current;
-    if (!containerEl) return;
-
-    if (activeMode === "reading") {
-      const videos = Array.from(containerEl.querySelectorAll<HTMLVideoElement>("video"));
-      for (const v of videos) {
-        const onLoaded = () => {
-          if (v.currentTime === 0 && Number.isFinite(v.duration) && v.duration > 0.2) {
-            try {
-              v.currentTime = 0.1;
-            } catch {
-              // ignore seek error before buffer ready
-            }
-          }
-        };
-        if (v.readyState >= 1) onLoaded();
-        else v.addEventListener("loadedmetadata", onLoaded, { once: true });
-      }
+      };
+      if (v.readyState >= 1) onLoaded();
+      else v.addEventListener("loadedmetadata", onLoaded, { once: true });
     }
+  }, [renderedDoc]);
 
-    const svgImgs = Array.from(
-      containerEl.querySelectorAll<HTMLImageElement>('img[data-asset-kind="svg"]'),
-    );
-    if (svgImgs.length === 0) return;
-
+  // Live widgets and resolved media apply the initial theme on load.
+  useEffect(() => {
+    const container = activeMode === "reading" ? readingBodyRef.current : cmHostRef.current;
+    if (!container) return;
+    let dark = isDarkRootTheme();
     let cancelled = false;
-    for (const img of svgImgs) {
-      const origSrc = img.dataset.svgOrigSrc || img.getAttribute("src") || "";
-      if (origSrc) {
-        applyThemeReactiveSvg(img, origSrc, domThemeIsDark, () => cancelled);
+    const applyTheme = () => {
+      for (const img of container.querySelectorAll<HTMLImageElement>(
+        'img[data-asset-kind="svg"]',
+      )) {
+        const src = img.dataset.svgOrigSrc || img.getAttribute("src");
+        if (src) applyThemeReactiveSvg(img, src, dark, () => cancelled);
       }
-    }
-
+    };
+    if (activeMode === "reading" && !deferMedia) applyTheme();
+    const observer = new MutationObserver(() => {
+      const next = isDarkRootTheme();
+      if (next === dark) return;
+      dark = next;
+      applyTheme();
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => {
       cancelled = true;
+      observer.disconnect();
     };
-  }, [activeMode, renderedDoc?.html, domThemeIsDark]);
+  }, [activeMode, renderedDoc, deferMedia]);
 
   // Auto-fit display math on mount, content change, and resize
   useEffect(() => {

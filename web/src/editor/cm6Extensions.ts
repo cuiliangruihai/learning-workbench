@@ -33,6 +33,7 @@ import {
   renderMarkdownToHtml,
   renderMath,
   splitIndentGuides,
+  videoPreviewUrl,
   type FencedCodeBlockInfo,
 } from "./markdownSyntax";
 import { applyThemeReactiveSvg, isDarkRootTheme } from "./svgTheme";
@@ -1072,7 +1073,7 @@ class LiveMediaWidget extends WidgetType {
       if (isVideo) {
         const video = wrap.querySelector("video");
         if (video) {
-          video.src = url.includes("#") ? url : `${url}#t=0.1`;
+          video.src = videoPreviewUrl(url);
         }
       } else {
         const img = wrap.querySelector("img");

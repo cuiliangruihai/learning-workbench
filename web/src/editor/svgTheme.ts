@@ -1,4 +1,39 @@
-const SVG_RAW_CACHE = new Map<string, string>();
+// Bound both small static-image markers and the total retained UTF-16 source.
+const MAX_SVG_ENTRIES = 64;
+const MAX_SVG_CHARS = 1024 * 1024;
+const svgSources = new Map<string, string>();
+const pendingReads = new Map<string, Promise<string | null>>();
+let cachedChars = 0;
+
+function rememberSvg(url: string, source: string) {
+  const size = url.length + source.length;
+  if (size > MAX_SVG_CHARS) return;
+  while (svgSources.size >= MAX_SVG_ENTRIES || cachedChars + size > MAX_SVG_CHARS) {
+    const oldest = svgSources.entries().next().value;
+    if (!oldest) break;
+    svgSources.delete(oldest[0]);
+    cachedChars -= oldest[0].length + oldest[1].length;
+  }
+  svgSources.set(url, source);
+  cachedChars += size;
+}
+
+function readSvg(url: string) {
+  const pending = pendingReads.get(url);
+  if (pending) return pending;
+  const read = fetch(url)
+    .then((res) => (res.ok ? res.text() : null))
+    .then((text) => {
+      if (!text?.includes("<svg")) return null;
+      // A static drawing only needs a marker. Leave its original src alone.
+      const source = /@media\s*\(\s*prefers-color-scheme\s*:\s*dark/i.test(text) ? text : "";
+      rememberSvg(url, source);
+      return source;
+    })
+    .finally(() => pendingReads.delete(url));
+  pendingReads.set(url, read);
+  return read;
+}
 
 export function adaptSvgForTheme(svgText: string, isDark: boolean): string {
   const re = /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/gi;
@@ -45,31 +80,25 @@ export function isLocalAssetUrl(url: string): boolean {
   );
 }
 
-/**
- * Fetches an SVG asset URL once, caches raw text, and applies the adapted theme data URL
- * to `img` whenever the root theme toggles between light and dark.
- */
 export function applyThemeReactiveSvg(
   img: HTMLImageElement,
   origSrc: string,
   isDark: boolean,
   isCancelled?: () => boolean,
-): void {
+): void | Promise<void> {
   if (!origSrc || !isLocalAssetUrl(origSrc)) return;
   img.dataset.svgOrigSrc = origSrc;
-  const cached = SVG_RAW_CACHE.get(origSrc);
-  if (cached) {
-    img.src = svgToDataUrl(cached, isDark);
+  const cached = svgSources.get(origSrc);
+  if (cached !== undefined) {
+    svgSources.delete(origSrc);
+    svgSources.set(origSrc, cached);
+    if (cached && !isCancelled?.()) img.src = svgToDataUrl(cached, isDark);
     return;
   }
-  fetch(origSrc)
-    .then((res) => (res.ok ? res.text() : null))
+  return readSvg(origSrc)
     .then((text) => {
-      if (isCancelled?.() || !text || !text.includes("<svg")) return;
-      SVG_RAW_CACHE.set(origSrc, text);
-      if (/@media\s*\(\s*prefers-color-scheme\s*:\s*dark/i.test(text)) {
-        img.src = svgToDataUrl(text, isDarkRootTheme());
-      }
+      if (!text || isCancelled?.() || img.dataset.svgOrigSrc !== origSrc) return;
+      img.src = svgToDataUrl(text, isDarkRootTheme());
     })
     .catch(() => {});
 }

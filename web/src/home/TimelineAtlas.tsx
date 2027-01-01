@@ -234,6 +234,21 @@ export function currentMinuteOfDay(): number {
   return now.getHours() * 60 + now.getMinutes();
 }
 
+const TimeMarker = React.memo(function TimeMarker({ height }: { height: number }) {
+  const [minute, setMinute] = useState(currentMinuteOfDay);
+  useEffect(() => watchVisibleMinute(() => setMinute(currentMinuteOfDay())), []);
+  if (minute < TIMELINE_START_MINUTE || minute > TIMELINE_END_MINUTE) return null;
+  const x = minuteToX(minute);
+  return (
+    <g className="mw-atlas-now">
+      <line x1={x} y1={26} x2={x} y2={height - 16} />
+      <polygon
+        points={`${x},${MAIN_TRACK_Y - 4.5} ${x + 4.5},${MAIN_TRACK_Y} ${x},${MAIN_TRACK_Y + 4.5} ${x - 4.5},${MAIN_TRACK_Y}`}
+      />
+    </g>
+  );
+});
+
 function clampZoom(value: number): number {
   return Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value)) * 100) / 100;
 }
@@ -268,7 +283,6 @@ export const TimelineAtlas = React.memo(
   ) {
     const [hoveredId, setHoveredId] = useState<string | null>(null);
     const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
-    const [nowMinute, setNowMinute] = useState<number>(() => currentMinuteOfDay());
     const [isPanning, setIsPanning] = useState(false);
     const focusTimerRef = useRef<number | null>(null);
     const panStateRef = useRef<{
@@ -347,8 +361,6 @@ export const TimelineAtlas = React.memo(
         }
       };
     }, [stopInertia]);
-
-    useEffect(() => watchVisibleMinute(() => setNowMinute(currentMinuteOfDay())), []);
 
     const applyAnchoredZoom = useCallback(
       (nextZoom: number, offsetX?: number, offsetY?: number) => {
@@ -608,9 +620,6 @@ export const TimelineAtlas = React.memo(
       [],
     );
 
-    const nowVisible = nowMinute >= TIMELINE_START_MINUTE && nowMinute <= TIMELINE_END_MINUTE;
-    const nowX = minuteToX(nowMinute);
-
     const highlightedParentId = useMemo(() => {
       if (dropTarget?.mode === "branch") return dropTarget.parentId;
       if (!hoveredId) return null;
@@ -681,14 +690,7 @@ export const TimelineAtlas = React.memo(
 
                 {HOUR_TICK_ELEMENTS}
 
-                {nowVisible && (
-                  <g className="mw-atlas-now">
-                    <line x1={nowX} y1={26} x2={nowX} y2={layout.height - 16} />
-                    <polygon
-                      points={`${nowX},${MAIN_TRACK_Y - 4.5} ${nowX + 4.5},${MAIN_TRACK_Y} ${nowX},${MAIN_TRACK_Y + 4.5} ${nowX - 4.5},${MAIN_TRACK_Y}`}
-                    />
-                  </g>
-                )}
+                <TimeMarker height={layout.height} />
 
                 {layout.connectors.map((conn) => {
                   const active =
@@ -703,22 +705,19 @@ export const TimelineAtlas = React.memo(
                   );
                 })}
 
-                {layout.nodes
-                  .filter((n) => !n.isBranch)
-                  .map((main) => {
-                    const hasBranch = layout.connectors.some((c) => c.parentId === main.node.id);
-                    if (!hasBranch) return null;
-                    const trunkX = main.x + BRANCH_TRUNK_OFFSET_X;
-                    return (
-                      <circle
-                        key={`junc:${main.node.id}`}
-                        className={`mw-atlas-junction${highlightedParentId === main.node.id ? " is-active" : ""}`}
-                        cx={trunkX}
-                        cy={MAIN_TRACK_Y}
-                        r={3}
-                      />
-                    );
-                  })}
+                {layout.nodes.map((main) => {
+                  if (!main.branchCount) return null;
+                  const trunkX = main.x + BRANCH_TRUNK_OFFSET_X;
+                  return (
+                    <circle
+                      key={`junc:${main.node.id}`}
+                      className={`mw-atlas-junction${highlightedParentId === main.node.id ? " is-active" : ""}`}
+                      cx={trunkX}
+                      cy={MAIN_TRACK_Y}
+                      r={3}
+                    />
+                  );
+                })}
 
                 {dropTarget && (
                   <g className="mw-atlas-drop-svg">

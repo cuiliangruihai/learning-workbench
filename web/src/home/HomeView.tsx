@@ -321,6 +321,44 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
       suppressClickRef.current = false;
       activeDragRef.current = nextDrag;
 
+      let scrollFrame: number | null = null;
+      let scrollDelta = 0;
+      const updateDrop = (drag: ActiveDrag) => {
+        const next = evaluateDropAt(drag.clientX, drag.clientY, drag);
+        if (!isSameDropTarget(dropTargetRef.current, next)) {
+          dropTargetRef.current = next;
+          setDropTarget(next);
+        }
+      };
+      const scrollAtEdge = () => {
+        scrollFrame = null;
+        const vp = viewportRef.current;
+        const drag = activeDragRef.current;
+        if (!vp || !drag?.moved || !scrollDelta) return;
+        const before = vp.scrollLeft;
+        vp.scrollLeft += scrollDelta;
+        if (vp.scrollLeft === before) return;
+        updateDrop(drag);
+        scrollFrame = window.requestAnimationFrame(scrollAtEdge);
+      };
+      const syncDrag = (drag: ActiveDrag) => {
+        updateDrop(drag);
+        const rect = dragGeometryRef.current?.vpRect;
+        const { clientX, clientY } = drag;
+        scrollDelta = 0;
+        if (rect && clientY >= rect.top && clientY <= rect.bottom) {
+          if (clientX > rect.left && clientX < rect.left + EDGE_AUTOSCROLL_PX) scrollDelta = -9;
+          else if (clientX < rect.right && clientX > rect.right - EDGE_AUTOSCROLL_PX)
+            scrollDelta = 9;
+        }
+        if (scrollDelta && scrollFrame === null) {
+          scrollFrame = window.requestAnimationFrame(scrollAtEdge);
+        } else if (!scrollDelta && scrollFrame !== null) {
+          window.cancelAnimationFrame(scrollFrame);
+          scrollFrame = null;
+        }
+      };
+
       const handleMove = (moveEvent: PointerEvent) => {
         const current = activeDragRef.current;
         if (!current || moveEvent.pointerId !== current.pointerId) return;
@@ -343,11 +381,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
           } else {
             dragTiltRef.current?.move(moveEvent.clientX, moveEvent.clientY);
           }
-          const nextDrop = evaluateDropAt(moveEvent.clientX, moveEvent.clientY, updated);
-          if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
-            dropTargetRef.current = nextDrop;
-            setDropTarget(nextDrop);
-          }
+          syncDrag(updated);
         }
       };
 
@@ -396,7 +430,10 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
       const handleUp = (upEvent: PointerEvent) => finishDrag(upEvent, false);
       const handleCancel = (cancelEvent: PointerEvent) => finishDrag(cancelEvent, true);
       const handleResize = () => {
-        if (activeDragRef.current?.moved) captureDragGeometry();
+        const drag = activeDragRef.current;
+        if (!drag?.moved) return;
+        captureDragGeometry();
+        syncDrag(drag);
       };
       const handleKeyDown = (keyEvent: KeyboardEvent) => {
         if (keyEvent.key === "Escape") {
@@ -415,6 +452,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
       window.addEventListener("resize", handleResize);
       window.addEventListener("keydown", handleKeyDown);
       detachDragListenersRef.current = () => {
+        if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
         window.removeEventListener("pointermove", handleMove);
         window.removeEventListener("pointerup", handleUp);
         window.removeEventListener("pointercancel", handleCancel);
@@ -455,41 +493,6 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
       }
     };
   }, [activeDrag?.moved]);
-
-  useEffect(() => {
-    if (!activeDrag?.moved) return;
-    let rafId = 0;
-    const tick = () => {
-      const current = activeDragRef.current;
-      const vp = viewportRef.current;
-      if (!current?.moved || !vp) return;
-      const rect = (dragGeometryRef.current ?? captureDragGeometry())?.vpRect;
-      if (!rect) return;
-      const insideY = current.clientY >= rect.top && current.clientY <= rect.bottom;
-      if (insideY) {
-        let delta = 0;
-        if (current.clientX > rect.left && current.clientX < rect.left + EDGE_AUTOSCROLL_PX) {
-          delta = -9;
-        } else if (
-          current.clientX < rect.right &&
-          current.clientX > rect.right - EDGE_AUTOSCROLL_PX
-        ) {
-          delta = 9;
-        }
-        if (delta !== 0) {
-          vp.scrollLeft += delta;
-          const nextDrop = evaluateDropAt(current.clientX, current.clientY, current);
-          if (!isSameDropTarget(dropTargetRef.current, nextDrop)) {
-            dropTargetRef.current = nextDrop;
-            setDropTarget(nextDrop);
-          }
-        }
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [activeDrag?.moved, captureDragGeometry, evaluateDropAt]);
 
   const handleSubmitTodo = (e: React.FormEvent) => {
     e.preventDefault();
