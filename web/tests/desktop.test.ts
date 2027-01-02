@@ -2,6 +2,11 @@
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TauriAdapter } from "@/contracts/ipc";
+import {
+  ensureDesktopServiceReady,
+  ensureDesktopServiceRunning,
+  getDesktopServiceStatus,
+} from "@/contracts/serviceOrigin";
 import { positionTerminal, terminal } from "@/terminal/ipc";
 import commands from "./desktop-commands.json";
 
@@ -16,6 +21,8 @@ const calls = {
   terminal_read: () => terminal.read(1),
   terminal_resize: () => terminal.resize(1, 100, 30),
   terminal_close: () => terminal.close(1),
+  get_service_status: () => getDesktopServiceStatus(),
+  ensure_service_running: () => ensureDesktopServiceRunning(),
   get_default_vault_path: () => desktop.getDefaultVaultPath(),
   open_vault: () => desktop.openVault("$TEMP_VAULT"),
   get_vault_stats: () => desktop.getVaultStats(),
@@ -60,3 +67,42 @@ for (const [name, call] of Object.entries(calls)) {
     expect(args).toStrictEqual(commands[name as keyof typeof commands]);
   });
 }
+
+it("非桌面环境调用 ensureDesktopServiceReady 时直接返回就绪且不触发 IPC", async () => {
+  const spy = vi.mocked(invoke).mockClear();
+  const status = await ensureDesktopServiceReady();
+  expect(status.running).toBe(true);
+  expect(status.managed).toBe(false);
+  expect(status.error).toBeNull();
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it("桌面运行时调用 ensureDesktopServiceReady 合并并发请求并触发 ensure_service_running", async () => {
+  const prevWindow = globalThis.window;
+  const spy = vi.mocked(invoke).mockClear();
+  const ready = {
+    running: true,
+    managed: true,
+    origin: "http://127.0.0.1:5188",
+    port: 5188,
+    error: null,
+  };
+  spy.mockResolvedValueOnce(ready);
+  (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+    __TAURI_INTERNALS__: {},
+  };
+  try {
+    const [a, b] = await Promise.all([ensureDesktopServiceReady(), ensureDesktopServiceReady()]);
+    expect(a).toEqual(ready);
+    expect(b).toEqual(ready);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith("ensure_service_running");
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window?: unknown }).window = prevWindow;
+    }
+    spy.mockReset();
+  }
+});
