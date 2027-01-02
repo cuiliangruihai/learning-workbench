@@ -13,6 +13,17 @@ const audioCache = new Map<string, EnglishPronunciationAudio>();
 const inFlightAudio = new Map<string, Promise<EnglishPronunciationLookup>>();
 const prefetchedTerms = new Set<string>();
 
+export function formatEnglishError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const msg = err.message.trim();
+    if (/[\u4e00-\u9fff]/.test(msg) && !/^请求失败\s*\(\d+\)$/.test(msg)) {
+      return msg.replace(/^请(?=[\u4e00-\u9fff])/, "");
+    }
+  }
+  console.warn("[English]", err);
+  return fallback;
+}
+
 async function englishRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${serviceOrigin}${path}`, {
     ...init,
@@ -20,7 +31,8 @@ async function englishRequest<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw Object.assign(new Error(data.error || data.detail || `请求失败 (${response.status})`), {
+    console.warn(`[English] HTTP ${response.status} for ${path}`);
+    throw Object.assign(new Error(data.error || data.detail || "英语服务响应异常，重试一次。"), {
       status: response.status,
     });
   }
@@ -140,6 +152,41 @@ export function stopEnglishAudio(): void {
   }
 }
 
+function canPlayOggAudio(): boolean {
+  if (typeof Audio === "undefined") return true;
+  try {
+    const probe = new Audio();
+    if (typeof probe.canPlayType !== "function") return true;
+    return probe.canPlayType('audio/ogg; codecs="vorbis"') !== "";
+  } catch {
+    return true;
+  }
+}
+
+function resolvePlayableAudioUrl(rawUrl: string): string {
+  const base =
+    rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
+      ? rawUrl
+      : `${serviceOrigin}${rawUrl}`;
+  try {
+    const parsed = new URL(base, "http://127.0.0.1");
+    if (
+      parsed.pathname.startsWith("/api/english/pronunciation-audio/") &&
+      parsed.pathname.toLowerCase().endsWith(".ogg") &&
+      !parsed.searchParams.has("format") &&
+      !canPlayOggAudio()
+    ) {
+      parsed.searchParams.set("format", "mp3");
+      return base.startsWith("http://") || base.startsWith("https://")
+        ? parsed.href
+        : `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // Fall back to original URL if parsing fails.
+  }
+  return base;
+}
+
 export function playEnglishAudioUrl(
   rawUrl: string,
   options: { signal?: AbortSignal; onPlayingChange?: (playing: boolean) => void } = {},
@@ -148,10 +195,7 @@ export function playEnglishAudioUrl(
   if (options.signal?.aborted || typeof Audio === "undefined") {
     return Promise.resolve();
   }
-  const resolved =
-    rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
-      ? rawUrl
-      : `${serviceOrigin}${rawUrl}`;
+  const resolved = resolvePlayableAudioUrl(rawUrl);
 
   return new Promise((resolve, reject) => {
     const audio = new Audio(resolved);

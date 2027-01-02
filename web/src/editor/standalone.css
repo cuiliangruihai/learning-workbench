@@ -37,16 +37,26 @@
   margin-left: 6px;
 }
 .md-dock {
+  min-height: 24px;
   border: 0;
   background: none;
   color: var(--mw-accent);
-  padding: 4px 0;
+  padding: 4px 2px;
+  border-radius: 4px;
   font: 500 13px var(--font-interface);
   gap: 6px;
   cursor: pointer;
 }
-.md-dock:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  .md-dock:hover {
+    text-decoration: underline;
+  }
+}
+.md-dock:focus-visible,
+.md-error button:focus-visible,
+.md-tool[data-native] .mw-properties-header:focus-visible {
+  outline: 2px solid var(--text-accent);
+  outline-offset: 2px;
 }
 .md-error {
   color: var(--text-error);
@@ -62,7 +72,9 @@
 .md-tools-host {
   z-index: 3;
 }
-.md-tool .md-dock:disabled {
+.md-tool .md-dock:disabled,
+.md-tool .md-dock[aria-disabled="true"],
+.md-error button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: wait;
 }
@@ -89,8 +101,10 @@
 }
 .md-error button {
   margin-left: auto;
-  padding: 4px 0;
+  min-height: 24px;
+  padding: 4px 6px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-accent);
   font: 500 13px var(--font-interface);
@@ -120,7 +134,8 @@
   transition: none;
 }
 .md-tool[data-native] .ce-tree-link {
-  padding-block: 2px;
+  min-height: 24px;
+  padding-block: 3px;
 }
 .md-tool[data-native] .ce-tree-link.is-active {
   color: var(--ce-text-strong);
@@ -143,15 +158,22 @@
   padding-top: 14px;
 }
 .md-tool[data-native] .mw-properties-header {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 4px;
+  margin-left: -4px;
   border: none;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-normal);
   font: 600 12px var(--font-interface);
   cursor: pointer;
 }
-.md-tool[data-native] .mw-properties-header:hover {
-  color: var(--text-accent);
+@media (hover: hover) {
+  .md-tool[data-native] .mw-properties-header:hover {
+    color: var(--text-accent);
+  }
 }
 .md-tool[data-native] .ce-rail .mw-prop-row {
   flex-direction: row;
@@ -194,4 +216,13 @@
   + .cm-line:has(> br:only-child)
   + .HyperMD-header {
   padding-top: 0;
+}
+
+@media (pointer: coarse) {
+  .md-dock,
+  .md-error button,
+  .md-tool[data-native] .mw-properties-header {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }

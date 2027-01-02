@@ -99,8 +99,8 @@ export const InlineWordCard: React.FC<InlineWordCardProps> = ({
           type="button"
           className={`eng-icon-ghost ${audioPlaying ? "is-active" : ""}`}
           onClick={onPlayAudio}
-          title="重播发音 (R)"
-          aria-label="重播发音"
+          title="播放发音（R）"
+          aria-label="播放发音"
         >
           <Volume2 size={15} aria-hidden="true" />
         </button>
@@ -116,7 +116,10 @@ export const InlineWordCard: React.FC<InlineWordCardProps> = ({
       )}
 
       <div className="eng-word-card-foot">
-        <span className="eng-score-inline" aria-label={`${skillLabel}能力变化`}>
+        <span
+          className="eng-score-inline"
+          aria-label={delta !== 0 ? `${skillLabel}能力变化` : `${skillLabel}熟练度`}
+        >
           <span>{skillLabel}</span>
           {scoreAfter !== undefined && scoreBefore !== undefined ? (
             <code>
@@ -142,17 +145,21 @@ export const InlineWordCard: React.FC<InlineWordCardProps> = ({
             <button
               type="button"
               className="eng-btn eng-btn-primary"
-              disabled={submitting}
-              onClick={speakingActions.onKnown}
+              aria-disabled={submitting || undefined}
+              onClick={() => {
+                if (!submitting) speakingActions.onKnown();
+              }}
             >
               <Check size={14} aria-hidden="true" />
-              <span>会</span>
+              <span>会说</span>
             </button>
             <button
               type="button"
               className="eng-btn eng-btn-ghost"
-              disabled={submitting}
-              onClick={speakingActions.onUnknown}
+              aria-disabled={submitting || undefined}
+              onClick={() => {
+                if (!submitting) speakingActions.onUnknown();
+              }}
             >
               <X size={14} aria-hidden="true" />
               <span>不会</span>
@@ -162,8 +169,11 @@ export const InlineWordCard: React.FC<InlineWordCardProps> = ({
           <button
             type="button"
             className="eng-btn eng-btn-primary"
-            onClick={onContinue}
-            disabled={continueDisabled || submitting}
+            onClick={() => {
+              if (!continueDisabled && !submitting) onContinue();
+            }}
+            disabled={continueDisabled}
+            aria-disabled={(!continueDisabled && submitting) || undefined}
           >
             <span>{continueLabel}</span>
             {!continueDisabled && <ArrowRight size={14} aria-hidden="true" />}

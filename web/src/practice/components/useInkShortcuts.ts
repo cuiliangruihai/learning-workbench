@@ -73,7 +73,24 @@ export function useInkShortcuts({
         else engine.undo();
         return;
       }
-      if (hasCommandModifier(event)) return;
+      if (event.key === "Escape") {
+        if (engine.getState().selectionCount > 0) {
+          event.preventDefault();
+          engine.clearSelection();
+        }
+        return;
+      }
+      if (event.key === "Backspace" || event.key === "Delete") {
+        if (engine.deleteSelected() > 0) event.preventDefault();
+        return;
+      }
+      if (hasCommandModifier(event)) {
+        if (key === "d" && engine.getState().selectionCount > 0) {
+          event.preventDefault();
+          engine.duplicateSelected();
+        }
+        return;
+      }
 
       switch (key) {
         case "e":
@@ -81,6 +98,9 @@ export function useInkShortcuts({
             eraserDownAt = performance.now();
             if (!isEraser(engine.getState().tool)) engine.setSpringEraser(true);
           }
+          break;
+        case "v":
+          engine.setTool("select");
           break;
         case "x":
           toggleEraserKind();
@@ -90,11 +110,13 @@ export function useInkShortcuts({
           break;
         case "-":
         case "_":
-          engine.zoomBy(ZOOM_OUT);
+          if (engine.getState().selectionCount > 0) engine.scaleSelected(0.86);
+          else engine.zoomBy(ZOOM_OUT);
           break;
         case "=":
         case "+":
-          engine.zoomBy(ZOOM_IN);
+          if (engine.getState().selectionCount > 0) engine.scaleSelected(1.16);
+          else engine.zoomBy(ZOOM_IN);
           break;
         case "0":
           engine.resetView();

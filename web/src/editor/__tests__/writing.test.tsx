@@ -107,8 +107,8 @@ it("查找支持字面量、循环、大小写和中文输入法，全部替换�
   expect(screen.getByText("1 / 3")).toBeVisible();
   fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
   expect(screen.getByText("3 / 3")).toBeVisible();
-  click("下一处");
-  click("下一处");
+  click("下一处匹配");
+  click("下一处匹配");
   expect(selected()).toBe("A.+");
   click("区分大小写");
   expect(screen.getByText("2 / 2")).toBeVisible();

@@ -54,7 +54,7 @@ class QuickInkNativeBridge {
               ? payload
               : typeof (payload as { message?: unknown })?.message === 'string'
                 ? String((payload as { message: string }).message)
-                : '原生调用失败';
+                : '无法完成操作，重启 QuickInk 后重试';
           entry.reject(new Error(message));
         }
       };
@@ -95,13 +95,13 @@ class QuickInkNativeBridge {
         ? window.webkit?.messageHandlers?.quickInk
         : null;
     if (!handler) {
-      return Promise.reject(new Error('非 macOS 原生环境'));
+      return Promise.reject(new Error('仅在 QuickInk 桌面应用中可用'));
     }
     const reqId = `qi-${++this.reqCounter}`;
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(reqId);
-        reject(new Error('原生操作超时'));
+        reject(new Error('操作超时，重试一次'));
       }, timeoutMs);
       this.pending.set(reqId, {
         resolve: (v) => resolve(v as T),
@@ -127,6 +127,10 @@ class QuickInkNativeBridge {
     } catch {
       return normalizeQuickInkConfig(DEFAULT_CONFIG);
     }
+  }
+
+  async ready(): Promise<void> {
+    if (this.isNative) await this.invoke('ready');
   }
 
   async saveConfig(config: QuickInkConfig): Promise<void> {
@@ -168,7 +172,7 @@ class QuickInkNativeBridge {
       ]);
       return;
     }
-    throw new Error('当前浏览器环境不支持写入图片剪贴板');
+    throw new Error('当前浏览器不支持复制图片，改用 QuickInk 桌面应用');
   }
 
   async copyText(text: string): Promise<void> {
@@ -180,7 +184,71 @@ class QuickInkNativeBridge {
       await navigator.clipboard.writeText(text);
       return;
     }
-    throw new Error('剪贴板不可用');
+    throw new Error('当前浏览器不支持写入剪贴板');
+  }
+
+  async readText(): Promise<string> {
+    const content = await this.readClipboardContent();
+    return content.text;
+  }
+
+  async readClipboardContent(): Promise<{ text: string; html: string }> {
+    if (this.isNative) {
+      const res = await this.invoke<{ text?: unknown; html?: unknown }>(
+        'readText',
+      );
+      return {
+        text: typeof res?.text === 'string' ? res.text : '',
+        html: typeof res?.html === 'string' ? res.html : '',
+      };
+    }
+    if (navigator.clipboard?.readText) {
+      return { text: await navigator.clipboard.readText(), html: '' };
+    }
+    throw new Error('当前浏览器不支持读取剪贴板');
+  }
+
+  async readClipboardPayload(): Promise<{
+    imageDataUrl: string | null;
+    imageWidth: number;
+    imageHeight: number;
+    text: string;
+    html: string;
+  }> {
+    if (this.isNative) {
+      const res = await this.invoke<{
+        imageDataUrl?: unknown;
+        imageWidth?: unknown;
+        imageHeight?: unknown;
+        text?: unknown;
+        html?: unknown;
+      }>('readClipboard');
+      return {
+        imageDataUrl:
+          typeof res?.imageDataUrl === 'string' ? res.imageDataUrl : null,
+        imageWidth:
+          typeof res?.imageWidth === 'number' && Number.isFinite(res.imageWidth)
+            ? res.imageWidth
+            : 0,
+        imageHeight:
+          typeof res?.imageHeight === 'number' &&
+          Number.isFinite(res.imageHeight)
+            ? res.imageHeight
+            : 0,
+        text: typeof res?.text === 'string' ? res.text : '',
+        html: typeof res?.html === 'string' ? res.html : '',
+      };
+    }
+    const text = navigator.clipboard?.readText
+      ? await navigator.clipboard.readText().catch(() => '')
+      : '';
+    return {
+      imageDataUrl: null,
+      imageWidth: 0,
+      imageHeight: 0,
+      text,
+      html: '',
+    };
   }
 
   async savePng(base64: string): Promise<{ path: string }> {
@@ -206,7 +274,7 @@ class QuickInkNativeBridge {
         15000,
       );
     }
-    throw new Error('手写 OCR 仅在 macOS 原生应用中可用');
+    throw new Error('手写识别仅在 macOS 应用中可用');
   }
 
   async lockTablet(options: {
@@ -256,18 +324,30 @@ class QuickInkNativeBridge {
     if (this.isNative) {
       return this.invoke<ScreenCaptureResult>('captureScreen', {}, 30000);
     }
-    throw new Error('屏幕批注仅在 macOS 原生应用中可用');
+    throw new Error('屏幕批注仅在 macOS 应用中可用');
   }
 
-  async exitScreenMode(): Promise<void> {
+  async setHasContent(hasContent: boolean): Promise<void> {
     if (this.isNative) {
-      await this.invoke('exitScreenMode');
+      await this.invoke('setHasContent', { hasContent });
     }
   }
 
-  async hideWindow(): Promise<void> {
+  async exitScreenMode(hasContent?: boolean): Promise<void> {
     if (this.isNative) {
-      await this.invoke('hideWindow');
+      await this.invoke(
+        'exitScreenMode',
+        hasContent === undefined ? {} : { hasContent },
+      );
+    }
+  }
+
+  async hideWindow(hasContent?: boolean): Promise<void> {
+    if (this.isNative) {
+      await this.invoke(
+        'hideWindow',
+        hasContent === undefined ? {} : { hasContent },
+      );
     }
   }
 

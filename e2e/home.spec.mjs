@@ -14,16 +14,14 @@ test('从首页保存连接后显示真实任务，刷新后仍能打开已核�
   page,
   connectEnglish,
 }) => {
-  await connectEnglish();
+  await connectEnglish({ viaUi: true });
   await expect(
     page.getByRole('progressbar', { name: '今日计划完成度' }),
   ).toHaveAttribute('value', '3');
   await page.reload();
   expect(await hasEnglishStyles(page)).toBe(false);
   await page.getByRole('button', { name: '继续今日练习' }).click();
-  await expect(
-    page.getByRole('heading', { name: '按技能练一练' }),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: '英语练习' })).toBeVisible();
   expect(await hasEnglishStyles(page)).toBe(true);
 });
 
@@ -39,9 +37,7 @@ test('英语计划完成后刷新显示满进度，仍能查看今日成果', as
   ).toHaveAttribute('value', '10');
   await expect(page.getByText('0 项待练', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '查看今日成果' }).click();
-  await expect(
-    page.getByRole('heading', { name: '按技能练一练' }),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: '英语练习' })).toBeVisible();
 });
 
 test('数学检查无响应时，英语进度仍可见，超时后能手动重试', async ({
@@ -122,7 +118,7 @@ for (const [label, width] of [
     await page.evaluate(() => globalThis.document.fonts.ready);
     for (const [id, name] of [
       ['projects', '学习项目'],
-      ['english', '英语单词待刷'],
+      ['english', '英语练习'],
     ]) {
       const region = page.getByRole('region', { name });
       await expect(region).toBeVisible();
@@ -226,7 +222,7 @@ test('窄屏可读到学科名，并能进入对应学科题组与策略入口',
   await subject.click();
 
   const dashboard = page.getByTestId('practice-dashboard');
-  const nav = dashboard.getByRole('navigation', { name: '练习器导航' });
+  const nav = dashboard.getByRole('navigation', { name: '统一练习导航' });
   await expect(nav).toBeVisible();
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });

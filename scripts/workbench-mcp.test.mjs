@@ -40,7 +40,7 @@ async function connect(t, base) {
 }
 
 test(
-  '外部客户端可发现并调用四个 MCP 工具，只开放模拟库，无代答工具',
+  '外部客户端可发现并调用所有 MCP 工具，只开放模拟库，无代答工具',
   { timeout: 15000 },
   async (t) => {
     const { base } = await startWorkbench(t);
@@ -49,8 +49,11 @@ test(
     assert.deepEqual(listed.map((t) => t.name).sort(), [
       'workbench_get_illustration',
       'workbench_get_question',
+      'workbench_get_study_context',
+      'workbench_list_proposals',
       'workbench_list_questions',
       'workbench_navigate',
+      'workbench_propose_learning_unit',
       'workbench_set_illustration',
     ]);
     assert.deepEqual(
@@ -58,7 +61,18 @@ test(
         .filter((t) => !t.annotations.readOnlyHint)
         .map((t) => t.name)
         .sort(),
-      ['workbench_navigate', 'workbench_set_illustration'],
+      [
+        'workbench_navigate',
+        'workbench_propose_learning_unit',
+        'workbench_set_illustration',
+      ],
+    );
+    assert.deepEqual(
+      listed
+        .filter((t) => t.annotations.destructiveHint)
+        .map((t) => t.name)
+        .sort(),
+      ['workbench_set_illustration'],
     );
     const call = (name, args) =>
       request('tools/call', {
@@ -126,5 +140,95 @@ test(
     });
     assert.equal(navBlocked.isError, true);
     assert.match(navBlocked.content[0].text, /WORKBENCH_AGENT_VAULT/);
+
+    const pageTarget = { pageId: 'linear-eigen' };
+    const pageSet = await call('set_illustration', {
+      target: pageTarget,
+      diagram,
+    });
+    assert.ok(!pageSet.isError);
+    assert.ok(pageSet.structuredContent.revision);
+    assert.deepEqual(
+      (await call('get_illustration', { target: pageTarget })).structuredContent
+        .diagram,
+      diagram,
+    );
+    const navPage = await request('tools/call', {
+      name: 'workbench_navigate',
+      arguments: { view: 'illustration', pageId: 'linear-eigen' },
+    });
+    assert.ok(!navPage.isError);
+    assert.equal(navPage.structuredContent.viewers, 0);
+    const navPageMissing = await request('tools/call', {
+      name: 'workbench_navigate',
+      arguments: { view: 'illustration' },
+    });
+    assert.equal(navPageMissing.isError, true);
+
+    // New V2 tools: get_study_context, propose_learning_unit, list_proposals & vault isolation
+    const studyCtx = await call('get_study_context', {});
+    assert.ok(!studyCtx.isError);
+    assert.equal(studyCtx.structuredContent.source, 'mock');
+    assert.ok(
+      Array.isArray(studyCtx.structuredContent.mistakeClusters.byReason),
+    );
+
+    const blockedCtx = await call('get_study_context', { source: 'vault' });
+    assert.equal(blockedCtx.isError, true);
+    assert.match(blockedCtx.content[0].text, /WORKBENCH_AGENT_VAULT/);
+
+    const proposed = await call('propose_learning_unit', {
+      kind: 'learning_unit',
+      title: '格林公式奇点挖洞',
+      subject: '数学',
+      deck: '多元微积分',
+      mentalModel: '闭曲线包围原点奇点时须挖去小圆并注意内边界定向。',
+      triggerSignals: ['分母含 x^2+y^2'],
+      preconditions: ['区域内偏导连续'],
+      recommendedStrategy: 'fsrs',
+      confidence: 'high',
+      draftQuestions: [
+        {
+          kind: 'judge',
+          role: 'counterexample',
+          stem: '包围奇点时只要偏导相等积分就一定为 0',
+          correctAnswer: '错',
+        },
+      ],
+    });
+    assert.ok(!proposed.isError);
+    assert.equal(proposed.structuredContent.proposal.status, 'pending');
+
+    const listedProposals = await call('list_proposals', { status: 'pending' });
+    assert.ok(!listedProposals.isError);
+    assert.equal(listedProposals.structuredContent.pendingCount, 1);
+    assert.equal(
+      listedProposals.structuredContent.items[0].title,
+      '格林公式奇点挖洞',
+    );
+
+    const blockedProposal = await call('propose_learning_unit', {
+      source: 'vault',
+      kind: 'learning_unit',
+      title: '越权测试',
+      mentalModel: 'm',
+    });
+    assert.equal(blockedProposal.isError, true);
+    assert.match(blockedProposal.content[0].text, /WORKBENCH_AGENT_VAULT/);
+
+    // Parametric diagram via set_illustration
+    const paramSet = await call('set_illustration', {
+      target: { pageId: 'param-wave' },
+      diagram: {
+        mode: 'parametric',
+        title: '正弦波调参',
+        params: [
+          { name: 'a', label: '频率 a', min: 1, max: 5, step: 0.5, initial: 2 },
+        ],
+        plots: [{ fn: 'sin(a * x)', color: 'blue' }],
+      },
+    });
+    assert.ok(!paramSet.isError);
+    assert.ok(paramSet.structuredContent.revision);
   },
 );

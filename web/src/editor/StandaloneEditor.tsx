@@ -4,6 +4,7 @@ import { buildNoteRecord } from "@/contracts/noteRecord";
 import type { NoteDocument } from "@/contracts/types";
 import EditorSurface from "./EditorSurface";
 import { EditorFiles, type OpenedFile } from "./files";
+import { createClientSenderId, openToolSessionChannel } from "./sessionSync";
 import type { WindowSession } from "./windowSession";
 import "./standalone.css";
 
@@ -11,6 +12,15 @@ function note({ name, content }: OpenedFile, untitled = false): NoteDocument {
   const meta = buildNoteRecord(name, content, Date.now());
   if (untitled) meta.title = "";
   return { path: name, content, mtimeMs: meta.mtimeMs, size: meta.size, meta };
+}
+
+function formatEditorError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const msg = err.message.trim();
+    if (/[\u4e00-\u9fff]/.test(msg)) return msg;
+  }
+  console.warn("[StandaloneEditor]", err);
+  return fallback;
 }
 
 const blank = { name: "未命名.md", content: "" };
@@ -38,7 +48,11 @@ export function StandaloneEditor({ session, files: injected }: Props) {
   const autoSaveTimer = useRef<number | null>(null);
   const autoSavePaused = useRef(false);
   const autoSaveQueued = useRef(false);
-  const parentAlive = () => Boolean(session?.connected && window.opener && !window.opener.closed);
+  const parentAlive = () => {
+    if (!session?.connected) return false;
+    if (window.opener) return !window.opener.closed;
+    return Boolean(session.sessionId);
+  };
   const [linked, setLinked] = useState(parentAlive);
   const native = files.native;
   const mode = session ? session.mode : "live";
@@ -94,7 +108,9 @@ export function StandaloneEditor({ session, files: injected }: Props) {
       await persist(false, true);
     } catch (e) {
       autoSavePaused.current = true;
-      if ((e as Error)?.name !== "AbortError") setError(e instanceof Error ? e.message : String(e));
+      if ((e as Error)?.name !== "AbortError") {
+        setError(formatEditorError(e, "无法保存文件，检查权限后重试或另存副本。"));
+      }
     } finally {
       pending.current = false;
       if (autoSaveQueued.current) {
@@ -115,7 +131,17 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     draft.current = content;
     if (session) session.text = content;
     autoSavePaused.current = false;
-    markDirty(pending.current || content !== saved.current);
+    const nextDirty = pending.current || content !== saved.current;
+    markDirty(nextDirty);
+    if (session?.syncState) {
+      session.syncState({
+        doc,
+        text: content,
+        mode,
+        cursor: cursor.current,
+        dirty: nextDirty,
+      });
+    }
     if (dirtyRef.current) scheduleAutoSave();
     else {
       clearAutoSave();
@@ -152,7 +178,8 @@ export function StandaloneEditor({ session, files: injected }: Props) {
         return;
       } else if (action === "open" || action === "openFile" || action === "new") {
         if (parentAlive()) return;
-        if (dirtyRef.current && !window.confirm("放弃当前未保存的修改？")) return;
+        const fileName = docPathRef.current.split("/").pop() || "未命名.md";
+        if (dirtyRef.current && !window.confirm(`放弃「${fileName}」的未保存修改？`)) return;
         if (action === "new") {
           await files.clear();
           replace(blank);
@@ -166,7 +193,11 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     } catch (e) {
       if ((e as Error)?.name !== "AbortError") {
         if (action === "save" || action === "saveAs") autoSavePaused.current = true;
-        setError(e instanceof Error ? e.message : String(e));
+        const fallback =
+          action === "open" || action === "openFile"
+            ? "无法打开文件，重试或选择其他 Markdown 文件。"
+            : "无法保存文件，检查权限后重试或另存副本。";
+        setError(formatEditorError(e, fallback));
       }
     } finally {
       pending.current = false;
@@ -244,13 +275,24 @@ export function StandaloneEditor({ session, files: injected }: Props) {
     const ownerWatch = session ? new AbortController() : null;
     if (ownerWatch) {
       window.addEventListener("focus", checkOwner, { signal: ownerWatch.signal });
-      if (parentAlive()) {
+      if (parentAlive() && window.opener) {
         window.opener.addEventListener("pagehide", checkOwner, {
           once: true,
           signal: ownerWatch.signal,
         });
       } else checkOwner();
     }
+    const syncChannel = session?.sessionId
+      ? openToolSessionChannel(session.sessionId, createClientSenderId(), (msg) => {
+          if (msg.type === "pong") {
+            session.connected = true;
+            setLinked(true);
+          } else if (msg.type === "owner-gone") {
+            session.connected = false;
+            setLinked(false);
+          }
+        })
+      : null;
     window.addEventListener("markdown-command", nativeAction);
     void native?.postMessage({ action: "ready" });
     return () => {
@@ -261,20 +303,21 @@ export function StandaloneEditor({ session, files: injected }: Props) {
       window.removeEventListener("blur", flushOnLeave);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       ownerWatch?.abort();
+      syncChannel?.close();
       window.removeEventListener("markdown-command", nativeAction);
     };
   }, [native, session]);
   const actions = linked
-    ? ([["save", "保存", Save]] as const)
+    ? ([["save", "保存笔记", Save]] as const)
     : session
       ? ([
-          ["new", "新建", FilePlus],
-          ["open", "打开", FolderOpen],
-          ["saveAs", "另存为", SaveAll],
+          ["new", "新建笔记", FilePlus],
+          ["open", "打开文件", FolderOpen],
+          ["saveAs", "另存副本", SaveAll],
         ] as const)
       : ([
-          ["new", "新建", FilePlus],
-          ["open", "打开", FolderOpen],
+          ["new", "新建笔记", FilePlus],
+          ["open", "打开文件", FolderOpen],
         ] as const);
   return (
     <div className="md-layout">
@@ -285,13 +328,15 @@ export function StandaloneEditor({ session, files: injected }: Props) {
               {actions.map(([action, text, Icon]) => (
                 <button
                   key={action}
+                  type="button"
                   className="mw-icon-btn"
-                  disabled={!!busy}
+                  aria-disabled={!!busy || undefined}
+                  aria-busy={busy === action || undefined}
                   aria-label={text}
                   title={text}
                   onClick={() => void run(action)}
                 >
-                  <Icon size={16} />
+                  <Icon size={16} aria-hidden="true" />
                 </button>
               ))}
               <span className="md-filename" title={doc.path}>
@@ -301,8 +346,14 @@ export function StandaloneEditor({ session, files: injected }: Props) {
             </div>
             <div className="md-tools-host" ref={setToolbarHost} />
             {linked && (
-              <button disabled={!!busy} className="md-dock" onClick={() => void run("dock")}>
-                <ExternalLink size={15} /> 插回工作台
+              <button
+                type="button"
+                aria-disabled={!!busy || undefined}
+                aria-busy={busy === "dock" || undefined}
+                className="md-dock"
+                onClick={() => void run("dock")}
+              >
+                <ExternalLink size={15} aria-hidden="true" /> 插回工作台
               </button>
             )}
           </header>
@@ -311,7 +362,12 @@ export function StandaloneEditor({ session, files: injected }: Props) {
           <div role="alert" className="md-error">
             <span>{error}</span>
             {dirty && !linked && (
-              <button type="button" disabled={!!busy} onClick={() => void run("saveAs")}>
+              <button
+                type="button"
+                aria-disabled={!!busy || undefined}
+                aria-busy={busy === "saveAs" || undefined}
+                onClick={() => void run("saveAs")}
+              >
                 另存副本
               </button>
             )}

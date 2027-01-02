@@ -36,20 +36,42 @@ struct MacHandwritingOcrCli {
         continue
       }
 
-      let languages = (payload["languages"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? ["en-US"]
-      let usesLanguageCorrection = (payload["usesLanguageCorrection"] as? Bool) ?? false
+      let mode = (payload["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "english"
+      let defaultLanguages: [String]
+      let defaultCorrection: Bool
+      let defaultPreferCpuOnly: Bool
+      switch mode {
+      case "math":
+        defaultLanguages = ["zh-Hans", "en-US"]
+        defaultCorrection = false
+        defaultPreferCpuOnly = false
+      case "multilingual":
+        defaultLanguages = ["zh-Hans", "en-US"]
+        defaultCorrection = true
+        defaultPreferCpuOnly = false
+      default:
+        defaultLanguages = ["en-US"]
+        defaultCorrection = false
+        defaultPreferCpuOnly = true
+      }
+
+      let languages = (payload["languages"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? defaultLanguages
+      let usesLanguageCorrection = (payload["usesLanguageCorrection"] as? Bool) ?? defaultCorrection
+      let preferCpuOnly = (payload["preferCpuOnly"] as? Bool) ?? defaultPreferCpuOnly
 
       let started = Date()
       do {
         let result = try recognizeHandwriting(
           image: image,
           languages: languages,
-          usesLanguageCorrection: usesLanguageCorrection
+          usesLanguageCorrection: usesLanguageCorrection,
+          preferCpuOnly: preferCpuOnly
         )
         let latencyMs = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
         emitOcrJson([
           "type": "result",
           "id": reqId,
+          "mode": mode,
           "rawText": result.rawText,
           "candidates": result.candidates,
           "confidence": (result.confidence * 1000.0).rounded() / 1000.0,

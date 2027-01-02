@@ -109,7 +109,16 @@ export function useSpellingOcr(options: UseSpellingOcrOptions): SpellingOcrContr
         return response.text.trim();
       } catch (error) {
         if (signal.aborted) return "";
-        setError(error instanceof Error ? error.message : "识别失败");
+        const msg =
+          error instanceof Error &&
+          /[\u4e00-\u9fff]/.test(error.message) &&
+          !/^手写识别失败\s*\(\d+\)$/.test(error.message)
+            ? error.message
+            : "无法识别笔迹，重画或切到键盘。";
+        if (msg === "无法识别笔迹，重画或切到键盘。") {
+          console.warn("[English OCR]", error);
+        }
+        setError(msg);
         setShowSelfGrade(true);
         return "";
       }

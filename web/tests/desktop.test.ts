@@ -57,6 +57,41 @@ it("桌面命令失败时保留 Rust 返回的错误文本", async () => {
   await expect(calls.trash_path()).rejects.toBe(error);
 });
 
+it("批量变更期间合并重复的全库读取，最后一次读取包含排队期间的更新", async () => {
+  const spy = vi.mocked(invoke).mockClear();
+  const adapter = new TauriAdapter();
+  spy.mockResolvedValue(1);
+  try {
+    const metadata = () =>
+      Promise.all([adapter.getVaultStats(), adapter.listNotes(), adapter.getAllProperties()]);
+    const first = metadata();
+    const burst = Array.from({ length: 99 }, metadata);
+    expect(spy).toHaveBeenCalledTimes(3);
+    spy.mockResolvedValue(2);
+    expect(await first).toEqual([1, 1, 1]);
+    expect(await Promise.all(burst)).toEqual(Array(99).fill([2, 2, 2]));
+    expect(spy).toHaveBeenCalledTimes(6);
+    spy.mockResolvedValue(3);
+    expect(await metadata()).toEqual([3, 3, 3]);
+  } finally {
+    spy.mockReset();
+  }
+});
+
+it("前一次笔记列表读取失败也会执行排队的请求，不缓存失败", async () => {
+  const adapter = new TauriAdapter();
+  const spy = vi
+    .mocked(invoke)
+    .mockClear()
+    .mockRejectedValueOnce(new Error("busy"))
+    .mockResolvedValueOnce([{ path: "updated.md" }]);
+  const first = adapter.listNotes();
+  const next = adapter.listNotes();
+  await expect(first).rejects.toThrow("busy");
+  await expect(next).resolves.toEqual([{ path: "updated.md" }]);
+  expect(spy).toHaveBeenCalledTimes(2);
+});
+
 for (const [name, call] of Object.entries(calls)) {
   it(`桌面命令 ${name} 与 Rust 共用同一请求`, async () => {
     const spy = vi.mocked(invoke).mockClear();

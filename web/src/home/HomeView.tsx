@@ -1,6 +1,11 @@
 import { LiveIllustration } from "@/illustration/LiveIllustration";
-import { createDragTiltController, useFlipGroup, type DragTiltController } from "@/design-system";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createDragTiltController,
+  restoreFocus,
+  useFlipGroup,
+  type DragTiltController,
+} from "@/design-system";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -11,6 +16,7 @@ import {
   GripVertical,
   Maximize2,
   Minimize2,
+  Play,
   Plus,
   RotateCcw,
   Trash2,
@@ -48,6 +54,7 @@ export interface HomeViewProps {
   onPrefetchPractice?: () => void;
   onPrefetchEnglish?: () => void;
   onStartPractice: (subject?: string) => void;
+  onStartToday?: () => void;
   onOpenEnglish: (skillKey?: string) => void;
 }
 
@@ -93,6 +100,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
   onPrefetchPractice,
   onPrefetchEnglish,
   onStartPractice,
+  onStartToday,
   onOpenEnglish,
 }) {
   const {
@@ -105,6 +113,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
     toggleEnglish,
   } = todos;
   const [draftTodo, setDraftTodo] = useState("");
+  const [todoError, setTodoError] = useState("");
   const [zoom, setZoom] = useState(() => timelineViewRef?.current?.zoom ?? 1);
   const [activePeriod, setActivePeriod] = useState<TimelinePeriodId>(() =>
     periodForMinute(currentMinuteOfDay()),
@@ -112,6 +121,11 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
   const [atlasExpanded, setAtlasExpanded] = useState(false);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [dropTarget, setDropTarget] = useState<TimelineDropTarget | null>(null);
+
+  const todoInputRef = useRef<HTMLInputElement | null>(null);
+  const jumpNowBtnRef = useRef<HTMLButtonElement | null>(null);
+  const englishCheckId = useId();
+  const todoErrorId = useId();
 
   const atlasRef = useRef<TimelineAtlasHandle | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -140,8 +154,8 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
     [summary],
   );
   const isMock = practice.source === "mock";
-  const sourceLabel = isMock ? "模拟库" : "真实库";
-  const switchLabel = isMock ? "切到真实库" : "切到模拟库";
+  const sourceLabel = isMock ? "模拟演练库" : "真实题库";
+  const switchLabel = isMock ? "切换到真实题库" : "切换到模拟演练库";
   const now = new Date();
   const today = `${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS[now.getDay()]}`;
 
@@ -190,7 +204,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
       map.set(id, {
         id,
         ref,
-        title: "英语单词",
+        title: "英语练习",
         tone: "english",
         done: englishDone,
         badge: summary ? `${summary.pending} 项待练` : undefined,
@@ -497,14 +511,45 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
   const handleSubmitTodo = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = draftTodo.trim();
-    if (!cleaned) return;
+    if (!cleaned) {
+      setTodoError("输入待办内容后再添加。");
+      todoInputRef.current?.focus();
+      return;
+    }
+    setTodoError("");
     todos.addManual(cleaned);
     setDraftTodo("");
   };
 
+  const handleDeleteManualTodo = (id: string, index: number) => {
+    todos.changeManual(id, "delete");
+    window.requestAnimationFrame(() => {
+      const container = manualListRef.current;
+      if (!container) return;
+      const checkboxes = [
+        ...container.querySelectorAll<HTMLInputElement>('.mw-todo-manual input[type="checkbox"]'),
+      ];
+      const target = checkboxes[Math.min(index, checkboxes.length - 1)];
+      restoreFocus(target, todoInputRef.current);
+    });
+  };
+
+  const handleRemoveTimelineNode = useCallback(
+    (id: string) => {
+      removeNode(id);
+      window.requestAnimationFrame(() => {
+        const nextBtn =
+          viewportRef.current?.querySelector<HTMLButtonElement>(".mw-atlas-node button");
+        restoreFocus(nextBtn, jumpNowBtnRef.current);
+      });
+    },
+    [removeNode],
+  );
+
   const stepPeriod = (delta: -1 | 1) => {
     const idx = TIMELINE_PERIODS.findIndex((p) => p.id === activePeriod);
     const nextIdx = Math.max(0, Math.min(TIMELINE_PERIODS.length - 1, idx + delta));
+    if (nextIdx === idx) return;
     atlasRef.current?.jumpToPeriod(TIMELINE_PERIODS[nextIdx].id);
   };
 
@@ -517,7 +562,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
           type="button"
           data-no-drag="true"
           className="mw-dock-time-chip"
-          aria-label="定位到时间轴"
+          aria-label={`定位「${item.title}」（${placed.parentId ? "支线" : formatMinute(placed.minuteOfDay)}）到时间轴`}
           title="定位到时间轴"
           onClick={() => atlasRef.current?.focusNode(item.id)}
         >
@@ -530,7 +575,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
         type="button"
         data-no-drag="true"
         className="mw-dock-pin-btn"
-        aria-label="加入时间轴"
+        aria-label={`将「${item.title}」加入时间轴`}
         title="加入时间轴"
         onClick={() => {
           timeline.quickSchedule(item.ref);
@@ -582,12 +627,12 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
             <span className="mw-home-date">{today}</span>
           </div>
 
-          <div className="mw-atlas-scrubber" role="tablist" aria-label="今日时段">
+          <div className="mw-atlas-scrubber" role="group" aria-label="今日时段">
             <button
               type="button"
               className="mw-atlas-step"
               aria-label="上一时段"
-              disabled={activePeriodIndex <= 0}
+              aria-disabled={activePeriodIndex <= 0 || undefined}
               onClick={() => stepPeriod(-1)}
             >
               <ChevronLeft size={14} aria-hidden="true" />
@@ -601,8 +646,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                     <button
                       key={period.id}
                       type="button"
-                      role="tab"
-                      aria-selected={selected}
+                      aria-pressed={selected}
                       className={`mw-atlas-period-btn${selected ? " is-active" : ""}`}
                       onClick={() => atlasRef.current?.jumpToPeriod(period.id)}
                     >
@@ -626,7 +670,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
               type="button"
               className="mw-atlas-step"
               aria-label="下一时段"
-              disabled={activePeriodIndex >= TIMELINE_PERIODS.length - 1}
+              aria-disabled={activePeriodIndex >= TIMELINE_PERIODS.length - 1 || undefined}
               onClick={() => stepPeriod(1)}
             >
               <ChevronRight size={14} aria-hidden="true" />
@@ -634,21 +678,41 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
           </div>
 
           <div className="mw-home-topbar-right">
+            {onStartToday && (
+              <button
+                type="button"
+                className="mw-home-start-btn"
+                data-testid="home-start-today"
+                aria-label="开始今日练习"
+                title="开始今日练习"
+                disabled={subjectItems.length === 0 && !practice.loading}
+                onPointerDown={onPrefetchPractice}
+                onClick={onStartToday}
+              >
+                <Play size={12} fill="currentColor" aria-hidden="true" />
+                <span>开始练习</span>
+              </button>
+            )}
             {scheduledCount > 0 && (
               <span
                 className="mw-atlas-count"
                 data-testid="timeline-scheduled-count"
-                aria-label="已排入时间轴数"
+                title={`已排入时间轴 ${scheduledCount} 项`}
+                aria-label={`已排入时间轴 ${scheduledCount} 项`}
               >
                 {scheduledCount}
               </span>
             )}
             {progress.total > 0 && (
-              <span className="mw-todo-progress" aria-label="今日完成进度">
+              <span
+                className="mw-todo-progress"
+                aria-label={`今日已完成 ${progress.done} / ${progress.total}`}
+              >
                 已完成 {progress.done} / {progress.total}
               </span>
             )}
             <button
+              ref={jumpNowBtnRef}
               type="button"
               className="mw-atlas-icon-btn"
               aria-label="定位当前时间"
@@ -663,7 +727,10 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                 className="mw-atlas-icon-btn"
                 aria-label="清空时间轴排程"
                 title="清空排程"
-                onClick={timeline.clearAll}
+                onClick={() => {
+                  timeline.clearAll();
+                  window.requestAnimationFrame(() => restoreFocus(jumpNowBtnRef.current));
+                }}
               >
                 <RotateCcw size={13} aria-hidden="true" />
               </button>
@@ -671,8 +738,8 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
             <button
               type="button"
               className="mw-atlas-icon-btn"
-              aria-label={atlasExpanded ? "恢复默认视图" : "专注时间轴"}
-              title={atlasExpanded ? "恢复默认视图" : "专注时间轴"}
+              aria-label={atlasExpanded ? "收起时间轴" : "展开时间轴"}
+              title={atlasExpanded ? "收起时间轴" : "展开时间轴"}
               onClick={() => setAtlasExpanded((prev) => !prev)}
             >
               {atlasExpanded ? (
@@ -702,30 +769,43 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
             }
             onActivePeriodChange={setActivePeriod}
             onStartNodeDrag={handleStartNodeDrag}
-            onRemoveNode={removeNode}
+            onRemoveNode={handleRemoveTimelineNode}
           />
         </div>
 
         {/* Seamless Flat Bottom Todo Staging Tray (Same Page Surface, Hairline Separated) */}
         <div className="mw-home-tray">
           <div className="mw-home-tray-grid">
-            <section ref={manualListRef} className="mw-home-tray-col" aria-label="日常待办事项">
-              <form className="mw-todo-add-form" onSubmit={handleSubmitTodo}>
+            <section ref={manualListRef} className="mw-home-tray-col" aria-label="手动待办">
+              <form className="mw-todo-add-form" onSubmit={handleSubmitTodo} noValidate>
                 <Plus size={15} aria-hidden="true" />
                 <input
+                  ref={todoInputRef}
                   type="text"
                   placeholder="添加待办"
                   value={draftTodo}
-                  onChange={(e) => setDraftTodo(e.target.value)}
+                  aria-invalid={todoError ? true : undefined}
+                  aria-describedby={todoError ? todoErrorId : undefined}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDraftTodo(next);
+                    if (todoError && next.trim()) setTodoError("");
+                  }}
                   aria-label="添加今日待办"
                 />
-                {draftTodo.trim() && (
-                  <button type="submit" className="mw-section-cta">
-                    添加
-                  </button>
-                )}
+                <button
+                  type="submit"
+                  className={`mw-section-cta mw-todo-add-submit${draftTodo.trim() ? "" : " is-idle"}`}
+                >
+                  添加
+                </button>
               </form>
-              {manualTodos.map((item) => {
+              {todoError && (
+                <p id={todoErrorId} className="wb-field-feedback is-error" role="alert">
+                  {todoError}
+                </p>
+              )}
+              {manualTodos.map((item, idx) => {
                 const resolved = itemsById.get(timelineItemId({ kind: "manual", todoId: item.id }));
                 const isScheduled = Boolean(resolved && timeline.nodeById.has(resolved.id));
                 return (
@@ -750,7 +830,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                       type="button"
                       data-no-drag="true"
                       className="mw-todo-delete"
-                      onClick={() => todos.changeManual(item.id, "delete")}
+                      onClick={() => handleDeleteManualTodo(item.id, idx)}
                       aria-label={`删除待办「${item.text}」`}
                       title="删除"
                     >
@@ -772,7 +852,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                   type="button"
                   data-no-drag="true"
                   className="mw-source-toggle"
-                  title={isMock ? "模拟库不计入今日进度，切到真实库" : switchLabel}
+                  title={isMock ? "模拟演练库不计入今日完成数，切换到真实题库" : switchLabel}
                   aria-label={`${sourceLabel}，${switchLabel}`}
                   onClick={() => practice.switchSource(isMock ? "vault" : "mock")}
                 >
@@ -787,7 +867,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                   onClick={() => onStartPractice()}
                   data-testid="home-start-practice"
                 >
-                  开始练习 <ArrowRight size={14} aria-hidden="true" />
+                  进入练习 <ArrowRight size={14} aria-hidden="true" />
                 </button>
               </div>
               {subjectItems.length > 0 ? (
@@ -799,16 +879,18 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                   return (
                     <div
                       key={subj.subject}
-                      className={`mw-todo-row is-draggable${isScheduled ? " is-scheduled" : ""}`}
+                      className={`mw-todo-row is-draggable${isScheduled ? " is-scheduled" : ""}${subj.done ? " is-done" : ""}`}
                       onPointerDown={(e) => resolved && beginDrag(e, resolved, false)}
                     >
                       <GripVertical size={13} className="mw-drag-grip" aria-hidden="true" />
-                      <input
-                        type="checkbox"
-                        aria-label={`标记学科「${subj.subject}」已完成`}
-                        checked={subj.done}
-                        onChange={() => todos.toggleSubject(subj.subject)}
-                      />
+                      <label className="mw-todo-check-hit">
+                        <input
+                          type="checkbox"
+                          aria-label={`标记学科「${subj.subject}」已完成`}
+                          checked={subj.done}
+                          onChange={() => todos.toggleSubject(subj.subject)}
+                        />
+                      </label>
                       <button
                         type="button"
                         className="mw-todo-row-body"
@@ -826,10 +908,10 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                   );
                 })
               ) : practice.loading ? (
-                <p>正在读取题库…</p>
+                <p>正在加载题库…</p>
               ) : practice.error ? (
                 <div className="mw-todo-row">
-                  <p>题库读取失败（{practice.error}），请确认工作台服务已启动。</p>
+                  <p>{practice.error}</p>
                   <button
                     type="button"
                     className="mw-section-cta"
@@ -839,31 +921,42 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                   </button>
                 </div>
               ) : (
-                <p>暂无题目，可进入练习器录入新题或切换题库。</p>
+                <p>当前题库暂无题目。</p>
               )}
             </section>
 
             <section
               className="mw-home-tray-col"
-              aria-label="英语单词待刷"
+              aria-label="英语练习"
               data-testid="english-todo-section"
             >
               <div
-                className={`mw-todo-section-head${englishItem ? " is-draggable" : ""}${englishPlaced ? " is-scheduled" : ""}`}
+                className={`mw-todo-section-head${englishItem ? " is-draggable" : ""}${englishPlaced ? " is-scheduled" : ""}${summary && englishDone ? " is-done" : ""}`}
                 onPointerDown={(e) => englishItem && beginDrag(e, englishItem, false)}
               >
                 {englishItem && (
                   <GripVertical size={13} className="mw-drag-grip" aria-hidden="true" />
                 )}
                 {summary && (
-                  <input
-                    type="checkbox"
-                    checked={englishDone}
-                    aria-label="标记今日英语单词待刷已完成"
-                    onChange={todos.toggleEnglish}
-                  />
+                  <label className="mw-todo-check-hit">
+                    <input
+                      id={englishCheckId}
+                      type="checkbox"
+                      checked={englishDone}
+                      aria-label="标记今日英语练习已完成"
+                      onChange={todos.toggleEnglish}
+                    />
+                  </label>
                 )}
-                <h2>英语单词</h2>
+                <h2>
+                  {summary ? (
+                    <label htmlFor={englishCheckId} className="mw-todo-heading-label">
+                      英语练习
+                    </label>
+                  ) : (
+                    "英语练习"
+                  )}
+                </h2>
                 {summary && <span>{summary.pending} 项待练</span>}
                 {renderScheduleChip(englishItem)}
                 {(summary || canOpen) && (
@@ -876,7 +969,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                     disabled={!canOpen}
                     data-testid="home-start-english"
                   >
-                    {summary?.nextAction ?? "打开英语首页"}{" "}
+                    {summary?.nextAction ?? "进入英语练习"}{" "}
                     <ArrowRight size={14} aria-hidden="true" />
                   </button>
                 )}
@@ -884,8 +977,8 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
               {!summary ? (
                 <p>
                   {english
-                    ? (english.today?.message ?? "今日数据暂不可用，请刷新重试。")
-                    : "正在读取今日任务…"}
+                    ? (english.today?.message ?? "今日英语数据暂不可用，刷新重试。")
+                    : "正在加载今日任务…"}
                 </p>
               ) : (
                 <>
@@ -903,7 +996,7 @@ export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
                     </span>
                   </div>
                   {visibleEnglishSkills.length > 0 && (
-                    <div className="mw-english-skills" role="group" aria-label="按技能细分待刷">
+                    <div className="mw-english-skills" role="group" aria-label="英语技能">
                       {visibleEnglishSkills.map((skill) => {
                         const resolvedSkill = itemsById.get(
                           timelineItemId({ kind: "english-skill", skillKey: skill.key }),

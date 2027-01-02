@@ -6,6 +6,7 @@ import { gzip } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, extname } from 'node:path';
+import { createLanAuth } from './auth.mjs';
 import { connectionStore, PROJECT_IDS } from './connections.mjs';
 import { projectState } from './projects.mjs';
 import {
@@ -13,12 +14,14 @@ import {
   getLanAddresses,
   getLanUrls,
 } from './practice/handler.mjs';
+import { closeServerStreams } from './practice/event-stream.mjs';
 import { createEnglishProxy } from './english/proxy.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const types = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
   ['.woff2', 'font/woff2'],
   ['.woff', 'font/woff'],
@@ -48,15 +51,19 @@ export async function createHandler({
     resolve(root, 'work/connections.json'),
   allowLan = false,
   host = allowLan ? '0.0.0.0' : '127.0.0.1',
+  lanToken = process.env.WORKBENCH_LAN_TOKEN,
+  lanAuthEnabled = process.env.WORKBENCH_LAN_AUTH === '1',
   vaultDir,
   practiceStatePath,
   mockStatePath,
+  dbPath,
   watchVault = true,
   enableOtd = false,
   otd,
   handwritingOcr,
 } = {}) {
   const store = await connectionStore(configFile);
+  const lanAuth = createLanAuth({ allowLan, lanToken, lanAuthEnabled });
   let ocrInstance = handwritingOcr || null;
   let ocrPromise = null;
   function getOcr() {
@@ -69,17 +76,21 @@ export async function createHandler({
     );
     return ocrPromise;
   }
+  const getEnglishApiUrl = () => store.read().projects.english.apiUrl;
   const englishProxy = createEnglishProxy({
-    getApiUrl: () => store.read().projects.english.apiUrl,
+    getApiUrl: getEnglishApiUrl,
   });
   const practice = createPracticeService({
     host,
     vaultDir,
     statePath: practiceStatePath,
     mockStatePath,
+    dbPath,
     watchVault,
     enableOtd,
     otd,
+    getEnglishApiUrl,
+    getOcr,
   });
 
   // Share in-flight reads/compression and their results only for content-hashed Vite bundles.
@@ -138,7 +149,7 @@ export async function createHandler({
     response.setHeader('referrer-policy', 'no-referrer');
     response.setHeader(
       'content-security-policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: https://us.i.posthog.com https://eu.i.posthog.com; frame-src http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: https://us.i.posthog.com https://eu.i.posthog.com; frame-src 'self' http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     );
     let parsedUrl;
     try {
@@ -155,23 +166,45 @@ export async function createHandler({
         ((request.method === 'GET' && path.startsWith('/api/projects/')) ||
           path.startsWith('/api/practice/') ||
           path.startsWith('/api/english/') ||
+          path.startsWith('/api/auth/') ||
           path.startsWith('/vault-assets/'))
       ) {
         response.setHeader('access-control-allow-origin', 'tauri://localhost');
+        if (
+          path.startsWith('/api/practice/books/') ||
+          path.startsWith('/vault-assets/')
+        ) {
+          response.setHeader(
+            'access-control-expose-headers',
+            'Accept-Ranges, Content-Range, Content-Length, ETag',
+          );
+        }
       }
       if (
         request.method === 'OPTIONS' &&
-        (path.startsWith('/api/practice/') || path.startsWith('/api/english/'))
+        (path.startsWith('/api/practice/') ||
+          path.startsWith('/api/english/') ||
+          path.startsWith('/api/auth/') ||
+          path.startsWith('/vault-assets/'))
       ) {
         if (origin === 'tauri://localhost' || origin === `http://${reqHost}`) {
           response.setHeader(
             'access-control-allow-methods',
             'GET, POST, PUT, PATCH, DELETE, OPTIONS',
           );
-          response.setHeader('access-control-allow-headers', 'Content-Type');
+          response.setHeader(
+            'access-control-allow-headers',
+            'Content-Type, Range, If-None-Match, Authorization',
+          );
         }
         response.writeHead(204);
         response.end();
+        return;
+      }
+      if (await lanAuth.handleAuthRoute(request, response, path)) {
+        return;
+      }
+      if (!lanAuth.enforce(request, response, path)) {
         return;
       }
       if (path === '/api/health' && request.method === 'GET') {
@@ -240,7 +273,17 @@ export async function createHandler({
         }
         try {
           const ocr = await getOcr();
-          const result = await ocr.recognizePngBase64(input?.pngBase64);
+          const ocrOpts = {};
+          if (typeof input?.mode === 'string') ocrOpts.mode = input.mode;
+          if (Array.isArray(input?.languages))
+            ocrOpts.languages = input.languages;
+          if (typeof input?.usesLanguageCorrection === 'boolean') {
+            ocrOpts.usesLanguageCorrection = input.usesLanguageCorrection;
+          }
+          const result =
+            Object.keys(ocrOpts).length > 0
+              ? await ocr.recognizePngBase64(input?.pngBase64, ocrOpts)
+              : await ocr.recognizePngBase64(input?.pngBase64);
           sendJson(response, 200, result);
         } catch (error) {
           const status = Number.isInteger(error?.status) ? error.status : 500;
@@ -285,6 +328,7 @@ export async function createHandler({
       else response.end();
     }
   };
+  handler.lanAuth = lanAuth;
   handler.close = () => {
     practice.close();
     ocrInstance?.close?.();
@@ -331,8 +375,10 @@ export async function startServer() {
   });
   for (const signal of ['SIGINT', 'SIGTERM'])
     process.on(signal, () => {
+      closeServerStreams(server);
       server.close();
       server.closeIdleConnections?.();
+      server.closeAllConnections?.();
     });
   return server;
 }

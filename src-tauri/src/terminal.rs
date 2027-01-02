@@ -1,5 +1,6 @@
 //! The workbench can position the terminal, but only its dedicated child webview
 //! can launch a process or exchange bytes with a PTY.
+use crate::service::{configured_service_port, service_origin_for_port};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Deserialize;
 use std::{
@@ -104,6 +105,37 @@ pub enum Tool {
     Shell,
 }
 
+fn workbench_context_env() -> (u16, String, Option<String>) {
+    let port = configured_service_port();
+    let origin = env::var("WORKBENCH_ORIGIN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| service_origin_for_port(port));
+    // Honor explicit opt-in/opt-out (`WORKBENCH_AGENT_VAULT=0|1`); preserve ADR-0004 boundary
+    // while letting desktop terminal opt in cleanly via `WORKBENCH_AGENT_VAULT` or
+    // `WORKBENCH_TERMINAL_AGENT_VAULT`.
+    let agent_vault = env::var("WORKBENCH_AGENT_VAULT")
+        .ok()
+        .or_else(|| env::var("WORKBENCH_TERMINAL_AGENT_VAULT").ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| v == "0" || v == "1");
+    (port, origin, agent_vault)
+}
+
+fn apply_workbench_bridge_env(
+    command: &mut CommandBuilder,
+    port: u16,
+    origin: &str,
+    agent_vault: Option<&str>,
+) {
+    command.env("WORKBENCH_PORT", port.to_string());
+    command.env("WORKBENCH_ORIGIN", origin);
+    if let Some(vault_flag) = agent_vault {
+        command.env("WORKBENCH_AGENT_VAULT", vault_flag);
+    }
+}
+
 fn launch_command(tool: Tool, directory: String) -> Result<CommandBuilder, String> {
     let home = env::home_dir().ok_or("无法确定用户主目录。")?;
     let path = PathBuf::from(directory);
@@ -134,6 +166,8 @@ fn launch_command(tool: Tool, directory: String) -> Result<CommandBuilder, Strin
     if env::var_os("LANG").is_none() {
         command.env("LANG", "en_US.UTF-8");
     }
+    let (port, origin, agent_vault) = workbench_context_env();
+    apply_workbench_bridge_env(&mut command, port, &origin, agent_vault.as_deref());
     command.cwd(path);
     Ok(command)
 }
@@ -317,11 +351,44 @@ mod tests {
             let cmd = launch_command(tool, dir.to_string_lossy().into_owned()).unwrap();
             assert_eq!(cmd.get_argv(), &[std::ffi::OsString::from(name)]);
             assert_eq!(cmd.get_cwd().unwrap(), dir.as_os_str());
+            assert!(cmd.get_env("WORKBENCH_PORT").is_some());
+            assert!(cmd.get_env("WORKBENCH_ORIGIN").is_some());
         }
-        assert!(launch_command(Tool::Shell, "~".into())
-            .unwrap()
-            .is_default_prog());
+        let shell_cmd = launch_command(Tool::Shell, "~".into()).unwrap();
+        assert!(shell_cmd.is_default_prog());
+        assert!(shell_cmd.get_env("WORKBENCH_PORT").is_some());
+        assert!(shell_cmd.get_env("WORKBENCH_ORIGIN").is_some());
         assert!(launch_command(Tool::Shell, "relative".into()).is_err());
+    }
+
+    #[test]
+    fn terminal_context_bridge_injects_workbench_env_and_opt_in_vault_flag() {
+        let mut cmd = CommandBuilder::new("codex");
+        apply_workbench_bridge_env(&mut cmd, 5188, "http://127.0.0.1:5188", None);
+        assert_eq!(
+            cmd.get_env("WORKBENCH_PORT"),
+            Some(std::ffi::OsStr::new("5188"))
+        );
+        assert_eq!(
+            cmd.get_env("WORKBENCH_ORIGIN"),
+            Some(std::ffi::OsStr::new("http://127.0.0.1:5188"))
+        );
+        assert_eq!(cmd.get_env("WORKBENCH_AGENT_VAULT"), None);
+
+        let mut opt_in = CommandBuilder::new("agy");
+        apply_workbench_bridge_env(&mut opt_in, 5199, "http://127.0.0.1:5199", Some("1"));
+        assert_eq!(
+            opt_in.get_env("WORKBENCH_PORT"),
+            Some(std::ffi::OsStr::new("5199"))
+        );
+        assert_eq!(
+            opt_in.get_env("WORKBENCH_ORIGIN"),
+            Some(std::ffi::OsStr::new("http://127.0.0.1:5199"))
+        );
+        assert_eq!(
+            opt_in.get_env("WORKBENCH_AGENT_VAULT"),
+            Some(std::ffi::OsStr::new("1"))
+        );
     }
 
     #[test]

@@ -9,3 +9,7 @@ export {
   type RadialMenuItem,
   type RadialMenuProps,
 } from './RadialMenu';
+export {
+  SelectionActionBar,
+  type SelectionActionBarProps,
+} from './SelectionActionBar';

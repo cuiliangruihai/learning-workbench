@@ -46,6 +46,14 @@ export function getInkPalette(theme: InkTheme): Readonly<InkPalette> {
   return INK_PALETTES[theme] ?? INK_PALETTES.light;
 }
 
+export function resolveInkPalette(
+  theme: InkTheme,
+  override?: Partial<InkPalette>,
+): InkPalette {
+  const base = getInkPalette(theme);
+  return override ? { ...base, ...override } : { ...base };
+}
+
 export function resolveInkColor(role: InkColorRole, theme: InkTheme): string {
   const palette = getInkPalette(theme);
   return palette[role] ?? palette.ink;

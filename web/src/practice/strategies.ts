@@ -53,8 +53,103 @@ export function isQuestionNewFsrs(
   return q.defaultInFsrs;
 }
 
-function isFsrsPlanned(q: QuestionItem, prog?: QuestionProgress): boolean {
+export function isFsrsPlanned(q: QuestionItem, prog?: QuestionProgress): boolean {
   return prog?.fsrs ? prog.fsrs.enabled : q.defaultInFsrs;
+}
+
+export interface FsrsDeckSummary {
+  sourcePath: string;
+  subject: string;
+  deck: string;
+  poolCount: number;
+  dueCount: number;
+  newCount: number;
+  scheduledCount: number;
+  queue: QuestionItem[];
+}
+
+export function buildFsrsQueueForQuestions(
+  questions: QuestionItem[],
+  progress: Record<string, QuestionProgress>,
+  nowMs: number = Date.now(),
+): QuestionItem[] {
+  const due: QuestionItem[] = [];
+  const fresh: QuestionItem[] = [];
+  for (const q of questions) {
+    if (!isFsrsPlanned(q, progress[q.id])) continue;
+    if (isQuestionDueFsrs(q, progress, nowMs)) {
+      due.push(q);
+    } else if (isQuestionNewFsrs(q, progress)) {
+      if (fresh.length < MEMORY_NEW_LIMIT) fresh.push(q);
+    }
+  }
+  return [...due, ...fresh];
+}
+
+export function buildDeckFsrsQueue(
+  questions: QuestionItem[],
+  progress: Record<string, QuestionProgress>,
+  sourcePath: string,
+  nowMs: number = Date.now(),
+): QuestionItem[] {
+  return buildFsrsQueueForQuestions(
+    questions.filter((q) => q.sourcePath === sourcePath),
+    progress,
+    nowMs,
+  );
+}
+
+export function buildFsrsDeckSummaries(
+  questions: QuestionItem[],
+  state: PracticeState,
+  now: Date = new Date(),
+): FsrsDeckSummary[] {
+  const nowMs = now.getTime();
+  const progress = state.progress;
+  const byPath = new Map<string, FsrsDeckSummary>();
+
+  for (const q of questions) {
+    const p = progress[q.id];
+    if (!isFsrsPlanned(q, p)) continue;
+    let entry = byPath.get(q.sourcePath);
+    if (!entry) {
+      entry = {
+        sourcePath: q.sourcePath,
+        subject: q.subject,
+        deck: q.deck,
+        poolCount: 0,
+        dueCount: 0,
+        newCount: 0,
+        scheduledCount: 0,
+        queue: [],
+      };
+      byPath.set(q.sourcePath, entry);
+    }
+    entry.poolCount++;
+    if (isQuestionDueFsrs(q, progress, nowMs)) {
+      entry.dueCount++;
+      entry.queue.unshift(q);
+    } else if (isQuestionNewFsrs(q, progress)) {
+      entry.newCount++;
+      if (entry.queue.length - entry.dueCount < MEMORY_NEW_LIMIT) {
+        entry.queue.push(q);
+      }
+    } else {
+      entry.scheduledCount++;
+    }
+  }
+
+  return [...byPath.values()].sort((a, b) => {
+    const aDue = a.dueCount > 0 ? 1 : 0;
+    const bDue = b.dueCount > 0 ? 1 : 0;
+    if (aDue !== bDue) return bDue - aDue;
+    const aPending = a.dueCount + a.newCount > 0 ? 1 : 0;
+    const bPending = b.dueCount + b.newCount > 0 ? 1 : 0;
+    if (aPending !== bPending) return bPending - aPending;
+    const subCmp = a.subject.localeCompare(b.subject, "zh-CN");
+    if (subCmp !== 0) return subCmp;
+    return a.deck.localeCompare(b.deck, "zh-CN");
+  });
 }
 
 function createAttemptStats() {
@@ -143,7 +238,7 @@ export function buildStrategyPlans(
     sessionMode: "fsrs",
     skipAutoFsrs: false,
     sessionLabel: "FSRS 复习",
-    actionLabel: "开展复习",
+    actionLabel: "开始复习",
     queue: fsrsQueue,
     ...fsrsStats.summary(),
     sessionCount: sessions.filter((s) => s.mode === "fsrs").length,

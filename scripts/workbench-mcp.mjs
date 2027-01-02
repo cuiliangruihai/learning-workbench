@@ -1,12 +1,19 @@
 import { readFileSync } from 'node:fs';
-import { McpServer } from '@modelcontextprotocol/server';
-import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { tools } from '../server/practice/agent-tools.mjs';
 
 const port = Number(process.env.WORKBENCH_PORT || 5188);
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('WORKBENCH_PORT 须为 1024–65535 的整数。');
 const origin = 'http://127.0.0.1:' + port;
+
+const READ_ONLY_TOOLS = new Set([
+  'list_questions',
+  'get_question',
+  'get_illustration',
+  'get_study_context',
+  'list_proposals',
+]);
+const DESTRUCTIVE_TOOLS = new Set(['set_illustration']);
 
 async function call(name, input) {
   if (!Object.hasOwn(tools, name))
@@ -39,35 +46,46 @@ async function call(name, input) {
   return result.data;
 }
 
-const server = new McpServer({ name: 'learning-workbench', version: '0.1.0' });
-for (const [name, tool] of Object.entries(tools)) {
-  const readOnly = name !== 'set_illustration' && name !== 'navigate';
-  server.registerTool(
-    'workbench_' + name,
-    {
-      ...tool,
-      annotations: {
-        readOnlyHint: readOnly,
-        destructiveHint: !readOnly,
-        idempotentHint: readOnly,
-        openWorldHint: false,
+async function startMcpServer() {
+  const [{ McpServer }, { StdioServerTransport }] = await Promise.all([
+    import('@modelcontextprotocol/server'),
+    import('@modelcontextprotocol/server/stdio'),
+  ]);
+  const server = new McpServer({
+    name: 'learning-workbench',
+    version: '0.2.0',
+  });
+  for (const [name, tool] of Object.entries(tools)) {
+    const readOnly = READ_ONLY_TOOLS.has(name);
+    const destructive = DESTRUCTIVE_TOOLS.has(name);
+    server.registerTool(
+      'workbench_' + name,
+      {
+        ...tool,
+        annotations: {
+          readOnlyHint: readOnly,
+          destructiveHint: destructive,
+          idempotentHint: readOnly,
+          openWorldHint: false,
+        },
       },
-    },
-    async (args) => {
-      try {
-        const data = await call(name, args);
-        return {
-          content: [{ type: 'text', text: JSON.stringify(data) }],
-          structuredContent: data,
-        };
-      } catch (error) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: error.message }],
-        };
-      }
-    },
-  );
+      async (args) => {
+        try {
+          const data = await call(name, args);
+          return {
+            content: [{ type: 'text', text: JSON.stringify(data) }],
+            structuredContent: data,
+          };
+        } catch (error) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: error.message }],
+          };
+        }
+      },
+    );
+  }
+  await server.connect(new StdioServerTransport());
 }
 
 // The same contract is available to shell-based agents without an MCP installation.
@@ -110,5 +128,5 @@ if (mode === '--list') {
   );
   process.exitCode = 1;
 } else {
-  await server.connect(new StdioServerTransport());
+  await startMcpServer();
 }

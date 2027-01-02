@@ -29,6 +29,8 @@ const clusterGuideStepSchema = z.object({
 const clusterGuideSchema = z.object({
   start: z.string().trim().min(1).max(80),
   end: z.string().trim().min(1).max(120),
+  intro: z.string().trim().max(1200).optional(),
+  summary: z.string().trim().max(1000).optional(),
   steps: z.array(clusterGuideStepSchema).min(2).max(6),
 });
 

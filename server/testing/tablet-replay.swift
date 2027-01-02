@@ -17,10 +17,7 @@ struct Replay: Decodable {
   var samples: [Sample]
 }
 
-// Test builds have no HID startup, permissions request, cursor warp or event posting.
-func replay() {
-  let input = FileHandle.standardInput.readDataToEndOfFile()
-  let trace = try! JSONDecoder().decode(Replay.self, from: input)
+func runReplay(_ trace: Replay) {
   state.lock = LockConfig(left: trace.left, top: trace.top, width: trace.width,
     height: trace.height, rotation: trace.rotation, lockAspectRatio: trace.lockAspectRatio)
   state.locked = true
@@ -44,4 +41,19 @@ func replay() {
     dev.dirty = true
     flushDeviceReport(dev)
   }
+}
+
+// Test builds have no HID startup, permissions request, cursor warp or event posting.
+func replay() {
+  let input = FileHandle.standardInput.readDataToEndOfFile()
+  let decoder = JSONDecoder()
+  if let traces = try? decoder.decode([Replay].self, from: input) {
+    for trace in traces {
+      runReplay(trace)
+      emitMapperJson(["batchEnd": true])
+    }
+    return
+  }
+  let trace = try! decoder.decode(Replay.self, from: input)
+  runReplay(trace)
 }

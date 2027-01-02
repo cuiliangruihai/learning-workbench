@@ -50,8 +50,14 @@ final class MarkdownFile {
         DispatchQueue.main.async {
           reply(["name": url.lastPathComponent, "content": content], nil)
         }
+      } catch CocoaError.fileReadUnsupportedScheme, CocoaError.fileReadInapplicableStringEncoding {
+        DispatchQueue.main.async {
+          reply(nil, "无法打开文件：仅支持 UTF-8 编码的 Markdown 文件，选择其他文件重试。")
+        }
       } catch {
-        DispatchQueue.main.async { reply(nil, "打开失败，请选择 UTF-8 Markdown 文件。") }
+        DispatchQueue.main.async {
+          reply(nil, "无法读取文件，检查文件是否存在且有读取权限后重试。")
+        }
       }
     }
   }
@@ -78,7 +84,7 @@ final class MarkdownFile {
             return
           }
           if asCopy, let current, current.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() {
-            reply(nil, "请选择其他文件保存副本。")
+            reply(nil, "不能覆盖原文件，选择其他文件名或位置保存副本。")
             return
           }
           self.queue.async { self.write(content, to: url, checkOriginal: false, reply: reply) }
@@ -90,7 +96,7 @@ final class MarkdownFile {
   private func write(_ content: String, to url: URL, checkOriginal: Bool, reply: @escaping Reply) {
     do {
       if checkOriginal, try Data(contentsOf: url) != saved {
-        DispatchQueue.main.async { reply(nil, "文件已在外部修改，已暂停自动保存。") }
+        DispatchQueue.main.async { reply(nil, "文件已在外部修改，未覆盖原文件，另存副本以保留当前修改。") }
         return
       }
       let data = Data(content.utf8)
@@ -99,7 +105,7 @@ final class MarkdownFile {
       saved = data
       DispatchQueue.main.async { reply(url.lastPathComponent, nil) }
     } catch {
-      DispatchQueue.main.async { reply(nil, "保存失败，请检查文件权限。") }
+      DispatchQueue.main.async { reply(nil, "无法保存文件，检查文件权限后重试，或另存副本。") }
     }
   }
 }

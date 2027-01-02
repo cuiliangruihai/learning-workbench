@@ -110,7 +110,8 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     if saving { return false }
     if !dirty { return true }
     let alert = NSAlert()
-    alert.messageText = "这篇笔记有未保存的修改。"
+    alert.messageText = "放弃未保存的修改？"
+    alert.informativeText = "关闭后，未保存的修改将永久丢失。"
     alert.addButton(withTitle: "继续编辑")
     alert.addButton(withTitle: "放弃修改")
     return alert.runModal() == .alertSecondButtonReturn
@@ -223,7 +224,7 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     guard let reply = dockReply else { return }
     dockReply = nil
     workspace = nil
-    reply(nil, "请先在 127.0.0.1:5188 启动学习工作台，再重试。")
+    reply(nil, "无法连接学习工作台，启动 127.0.0.1:\(workbenchPort) 上的学习工作台后重试。")
   }
 
   func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
@@ -291,7 +292,8 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   ) {
     let alert = NSAlert()
     alert.messageText = message
-    alert.addButton(withTitle: "取消")
+    alert.informativeText = "未保存的修改将永久丢失。"
+    alert.addButton(withTitle: "继续编辑")
     alert.addButton(withTitle: "放弃修改")
     completionHandler(alert.runModal() == .alertSecondButtonReturn)
   }
@@ -306,7 +308,7 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
       let body = message.body as? [String: Any], let action = body["action"] as? String,
       let window = editor.window
     else {
-      reply(nil, "无效的编辑器请求")
+      reply(nil, "无法完成操作，重启 Markdown 后重试。")
       return
     }
     switch action {
@@ -332,8 +334,12 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
       requestedFile = nil
       file.open(url, in: window, reply: reply)
     case "save", "saveAs":
-      guard !saving, let content = body["content"] as? String else {
-        reply(nil, "保存失败，请重试。")
+      guard !saving else {
+        reply(nil, "正在保存，稍候再试。")
+        return
+      }
+      guard let content = body["content"] as? String else {
+        reply(nil, "无法保存文件，重试或另存副本。")
         return
       }
       saving = true
@@ -341,7 +347,7 @@ final class MarkdownApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         self.saving = false
         reply(result, error)
       }
-    default: reply(nil, "不支持的编辑器操作")
+    default: reply(nil, "无法完成操作，重启 Markdown 后重试。")
     }
   }
 }

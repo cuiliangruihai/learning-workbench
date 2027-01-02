@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BookOpen, ExternalLink, FileText, X } from "lucide-react";
-import { practiceApi } from "../api";
+import { useDialogFocus } from "@/design-system";
+import { formatPracticeError, practiceApi } from "../api";
 import type { KnowledgeDoc } from "../types";
 import { LazyRichText } from "./LazyRichText";
 
@@ -20,6 +21,7 @@ export const KnowledgeDrawer: React.FC<KnowledgeDrawerProps> = ({
   const [doc, setDoc] = useState<KnowledgeDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!title) {
@@ -39,7 +41,7 @@ export const KnowledgeDrawer: React.FC<KnowledgeDrawerProps> = ({
       .catch((err) => {
         if (!alive) return;
         setDoc(null);
-        setError(err instanceof Error ? err.message : "读取知识笔记失败");
+        setError(formatPracticeError(err, "无法加载知识笔记，重试或在 Obsidian 中打开。"));
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -49,35 +51,31 @@ export const KnowledgeDrawer: React.FC<KnowledgeDrawerProps> = ({
     };
   }, [title]);
 
-  useEffect(() => {
-    if (!title) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [title, onClose]);
+  useDialogFocus({
+    open: Boolean(title),
+    containerRef: drawerRef,
+    onClose,
+  });
 
   if (!title) return null;
 
   const filePath = doc?.path || `knowledge/${title}.md`;
-
-  const openInObsidian = () => {
-    const uri = `obsidian://open?vault=${encodeURIComponent("my_world")}&file=${encodeURIComponent(filePath)}`;
-    window.open(uri, "_blank");
-  };
+  const obsidianUri = `obsidian://open?vault=${encodeURIComponent("my_world")}&file=${encodeURIComponent(filePath)}`;
 
   return (
     <div className="pw-drawer-backdrop" onClick={onClose}>
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         className="pw-drawer"
         role="dialog"
+        aria-modal="true"
         aria-label={`知识笔记：${title}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pw-drawer-header">
           <div className="pw-drawer-title-group">
-            <BookOpen size={17} />
+            <BookOpen size={17} aria-hidden="true" />
             <div>
               <h3>{doc?.title || title}</h3>
               {doc?.tags.length ? (
@@ -98,33 +96,37 @@ export const KnowledgeDrawer: React.FC<KnowledgeDrawerProps> = ({
                 className="pw-btn pw-btn-ghost pw-btn-sm"
                 onClick={() => onOpenInWorkbench(filePath, doc?.title || title)}
               >
-                <FileText size={14} />
+                <FileText size={14} aria-hidden="true" />
                 <span>在工作台打开</span>
               </button>
             ) : null}
+            <a
+              className="pw-btn pw-btn-ghost pw-btn-sm"
+              href={obsidianUri}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+              <span>在 Obsidian 打开</span>
+            </a>
             <button
               type="button"
-              className="pw-btn pw-btn-ghost pw-btn-sm"
-              onClick={openInObsidian}
+              className="pw-icon-btn"
+              onClick={onClose}
+              aria-label="关闭知识笔记"
             >
-              <ExternalLink size={14} />
-              <span>在 Obsidian 打开</span>
-            </button>
-            <button type="button" className="pw-icon-btn" onClick={onClose} aria-label="关闭">
-              <X size={18} />
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         <div className="pw-drawer-body">
           {loading ? (
-            <p className="pw-muted">正在读取知识笔记…</p>
+            <p className="pw-muted">正在加载知识笔记…</p>
           ) : error ? (
             <div className="pw-empty-box">
-              <p>{error}</p>
-              <p className="pw-muted">
-                如果该笔记位于其他目录，可以点击右上角在 Obsidian 中直接定位。
-              </p>
+              <p role="alert">{error}</p>
+              <p className="pw-muted">若笔记位于其他目录，可在 Obsidian 中打开。</p>
             </div>
           ) : doc ? (
             <LazyRichText text={doc.content} onWikiClick={onSelectTitle} />

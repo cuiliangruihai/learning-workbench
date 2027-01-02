@@ -213,4 +213,44 @@ describe("viewportGeometry", () => {
     expect(computeNotchOffsetCandidate(918, 918)).toBeNull();
     expect(computeNotchOffsetCandidate(918, 1200)).toBeNull();
   });
+
+  it("ignores macOS WKWebView bogus screenY when outer dimensions are zero", () => {
+    const fakeEl = {
+      getBoundingClientRect: () => ({ left: 314, top: 84, width: 966, height: 636 }),
+    } as unknown as HTMLElement;
+    const wkWin = {
+      screenX: 0,
+      screenY: 720,
+      innerWidth: 1280,
+      innerHeight: 720,
+      outerWidth: 0,
+      outerHeight: 0,
+    };
+
+    expect(
+      sampleViewportOrigin(
+        { isTrusted: true, screenX: 314, screenY: 804, clientX: 314, clientY: 84 },
+        wkWin,
+      ),
+    ).toBeNull();
+    expect(measureElementScreenRect(fakeEl, null, 0, wkWin, false)).toBeNull();
+
+    // Once Tauri provides native innerPosition() geometry, measurement is exact.
+    const nativeWin = {
+      screenX: 0,
+      screenY: 0,
+      innerWidth: 1280,
+      innerHeight: 720,
+      outerWidth: 1280,
+      outerHeight: 720,
+    };
+    expect(measureElementScreenRect(fakeEl, null, 0, nativeWin, true)).toEqual({
+      left: 314,
+      top: 84,
+      width: 966,
+      height: 636,
+      centerX: 797,
+      centerY: 402,
+    });
+  });
 });

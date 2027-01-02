@@ -2,6 +2,8 @@ import { render } from "@testing-library/react";
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  EASING_CURVES,
+  MOTION_DURATIONS,
   SPRING_CURVES,
   createDragTiltController,
   prefersReducedMotion,
@@ -10,11 +12,32 @@ import {
 } from "../motion";
 
 describe("design-system motion primitives", () => {
-  it("exposes valid linear() spring curves", () => {
-    for (const curve of Object.values(SPRING_CURVES)) {
+  it("exposes valid linear() spring curves with strictly ordered weight overshoot", () => {
+    const peaks: Record<string, number> = {};
+    for (const [name, curve] of Object.entries(SPRING_CURVES)) {
       expect(curve.startsWith("linear(0,")).toBe(true);
       expect(curve.endsWith(", 1)")).toBe(true);
+      const samples = curve
+        .slice("linear(".length, -1)
+        .split(",")
+        .map((n) => Number(n.trim()));
+      peaks[name] = Math.max(...samples);
     }
+    // Heavy settle must have 0% overshoot; overshoot grows monotonically across weight classes
+    expect(peaks.settle).toBeLessThanOrEqual(1);
+    expect(peaks.gentle).toBeGreaterThan(1);
+    expect(peaks.gentle).toBeLessThan(peaks.fluid);
+    expect(peaks.fluid).toBeLessThan(peaks.snappy);
+    expect(peaks.snappy).toBeLessThan(peaks.bouncy);
+  });
+
+  it("exposes directional easing curves and Enter > Exit duration hierarchy", () => {
+    for (const curve of Object.values(EASING_CURVES)) {
+      expect(curve.startsWith("cubic-bezier(")).toBe(true);
+    }
+    expect(MOTION_DURATIONS.hover).toBeLessThan(100);
+    expect(MOTION_DURATIONS.open).toBeGreaterThan(MOTION_DURATIONS.close);
+    expect(MOTION_DURATIONS.move).toBeGreaterThan(MOTION_DURATIONS.close);
   });
 
   it("detects prefers-reduced-motion safely", () => {

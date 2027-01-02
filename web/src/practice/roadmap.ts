@@ -132,7 +132,7 @@ export function splitTokens(text: string): string[] {
 
 export function parseRoadmapImport(raw: string): RoadmapInput {
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error("请填入路线图 JSON。");
+  if (!trimmed) throw new Error("路线图 JSON 不能为空，粘贴内容或点击「填入示例」后再导入。");
   const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const jsonText = (fence ? fence[1] : trimmed).trim();
 
@@ -140,21 +140,21 @@ export function parseRoadmapImport(raw: string): RoadmapInput {
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    throw new Error("JSON 解析失败，请检查括号与逗号。");
+    throw new Error("JSON 解析失败，检查括号、引号与逗号后重试。");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("根节点须为 JSON 对象。");
+    throw new Error("路线图 JSON 须为对象（以 { 开头），修改格式或参考示例后重试。");
   }
   const obj = parsed as Record<string, unknown>;
   const title = typeof obj.title === "string" ? obj.title.trim() : "";
-  if (!title) throw new Error("缺少 title 字段。");
+  if (!title) throw new Error("缺少路线图标题（title），补充后再导入。");
   const rawNodes = Array.isArray(obj.nodes)
     ? obj.nodes
     : Array.isArray(obj.milestones)
       ? obj.milestones
       : [];
   if (rawNodes.length === 0) {
-    throw new Error("milestones 至少包含一个关口。");
+    throw new Error("缺少关口列表（milestones），至少添加一个关口后再导入。");
   }
 
   const clusters: RoadmapCluster[] = Array.isArray(obj.clusters)
@@ -172,11 +172,11 @@ export function parseRoadmapImport(raw: string): RoadmapInput {
 
   const milestones = rawNodes.map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new Error(`第 ${idx + 1} 个关口须为对象。`);
+      throw new Error(`第 ${idx + 1} 个关口格式错误，须为包含 title 的对象，修改后再导入。`);
     }
     const m = entry as Record<string, unknown>;
     const mTitle = typeof m.title === "string" ? m.title.trim() : "";
-    if (!mTitle) throw new Error(`第 ${idx + 1} 个关口缺少 title。`);
+    if (!mTitle) throw new Error(`第 ${idx + 1} 个关口缺少标题（title），补充后再导入。`);
     const rawStatus = typeof m.status === "string" ? m.status.trim() : "pending";
     const status = (VALID_STATUSES.has(rawStatus) ? rawStatus : "pending") as RoadmapStatus;
     return {
@@ -238,13 +238,13 @@ export function buildRoadmapContext(roadmap: LearningRoadmap): string {
   const lines: string[] = [`# 学习路线图：${roadmap.title}`];
   if (roadmap.goal) lines.push(`目标：${roadmap.goal}`);
   if (roadmap.skip.length) lines.push(`先跳过：${roadmap.skip.join("、")}`);
-  if (roadmap.sources.length) lines.push(`一手源：${roadmap.sources.join("；")}`);
+  if (roadmap.sources.length) lines.push(`参考来源：${roadmap.sources.join("；")}`);
   lines.push("", "## 关口");
   roadmap.milestones.forEach((m, idx) => {
     const parts = [`${idx + 1}. ${m.title}（${ROADMAP_STATUS_LABELS[m.status]}）`];
     if (m.question) parts.push(`核心问题：${m.question}`);
     if (m.passCriteria) parts.push(`过关标准：${m.passCriteria}`);
-    if (m.sources.length) parts.push(`参考：${m.sources.join("；")}`);
+    if (m.sources.length) parts.push(`参考来源：${m.sources.join("；")}`);
     if (m.note) parts.push(`备注：${m.note}`);
     lines.push(parts.join("\n   "));
   });
@@ -256,14 +256,14 @@ export function buildMilestonePrompt(
   milestone: RoadmapMilestone,
 ): string {
   const lines: string[] = [
-    `主题：${roadmap.title}`,
+    `路线图：${roadmap.title}`,
     roadmap.goal ? `目标：${roadmap.goal}` : "",
     roadmap.skip.length ? `先跳过：${roadmap.skip.join("、")}` : "",
     `当前关口：${milestone.title}`,
     milestone.question ? `核心问题：${milestone.question}` : "",
     milestone.passCriteria ? `过关标准：${milestone.passCriteria}` : "",
-    milestone.sources.length ? `参考材料：${milestone.sources.join("；")}` : "",
-    milestone.note ? `当前卡点/备注：${milestone.note}` : "",
+    milestone.sources.length ? `参考来源：${milestone.sources.join("；")}` : "",
+    milestone.note ? `备注：${milestone.note}` : "",
     "",
     "请把本关整理成一个最小学习包：",
     "1. 一屏心智模型（机制、成立条件、边界）；",

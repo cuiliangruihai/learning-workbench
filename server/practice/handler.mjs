@@ -1,9 +1,17 @@
 import { readJsonBody, sendJson } from '../http-json.mjs';
+import { isLoopbackAddress } from '../auth.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPracticeLibrary } from './library.mjs';
+import {
+  listVaultBooks,
+  readBookProgress,
+  saveBookProgress,
+  serveBookCover,
+  serveBookFile,
+} from './books.mjs';
 import { readKnowledgeDoc, serveVaultAsset } from './vault-files.mjs';
 
 let agentToolsPromise;
@@ -44,10 +52,6 @@ export function getLanAddresses() {
 
 export function getLanUrls(port) {
   return getLanAddresses().map((ip) => `http://${ip}:${port}`);
-}
-
-function isLoopbackAddress(addr) {
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
 function fail(status, message) {
@@ -135,6 +139,29 @@ function inkRequest(ink, route, params, body) {
   }
 }
 
+async function fetchEnglishTodaySafe(getEnglishApiUrl) {
+  if (typeof getEnglishApiUrl !== 'function') return null;
+  const raw = getEnglishApiUrl();
+  if (!raw || typeof raw !== 'string') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const url = new URL('api/practice/today?include_tasks=false', raw);
+    const res = await fetch(url.href, {
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createPracticeService(options = {}) {
   const vaultDir =
     options.vaultDir ||
@@ -143,6 +170,8 @@ export function createPracticeService(options = {}) {
     DEFAULT_VAULT_DIR;
   const host = options.host || '127.0.0.1';
   const enableOtd = Boolean(options.enableOtd);
+  const getEnglishApiUrl = options.getEnglishApiUrl || null;
+  const getOcr = options.getOcr || null;
   let otdInstance = options.otd || null;
   let otdPromise = null;
   function getOtd() {
@@ -158,12 +187,18 @@ export function createPracticeService(options = {}) {
     void getOtd().catch(() => {});
   }
   const library = createPracticeLibrary(vaultDir, options);
-  const { getRoadmaps, illustrations, navigation } = library;
+  const { getRoadmaps, illustrations, navigation, workspaceStore } = library;
+  const bookProgressPath =
+    options.bookProgressPath ||
+    path.join(
+      path.dirname(library.forSource('real').statePath),
+      'book-progress.json',
+    );
 
-  function bootstrap(bank, port, options) {
+  function bootstrap(bank, port, opts) {
     return {
       source: bank.source,
-      ...bank.bootstrap(options),
+      ...bank.bootstrap(opts),
       server: {
         vaultDir,
         host,
@@ -174,9 +209,9 @@ export function createPracticeService(options = {}) {
     };
   }
 
-  async function dispatch(req, route, path, params) {
+  async function dispatch(req, route, subPath, params) {
     const local = isLoopbackAddress(req.socket?.remoteAddress);
-    if (path.startsWith('/otd/') && !local) {
+    if (subPath.startsWith('/otd/') && !local) {
       fail(403, '手绘板区域同步仅限本机访问。');
     }
 
@@ -192,9 +227,9 @@ export function createPracticeService(options = {}) {
         throw error;
       }
     }
-    if (path.startsWith('/agent/') && req.method === 'POST') {
+    if (subPath.startsWith('/agent/') && req.method === 'POST') {
       if (!local) fail(403, '互动图解仅限本机访问。');
-      const name = path.slice('/agent/'.length);
+      const name = subPath.slice('/agent/'.length);
       if (name === 'navigate') {
         const { tools } = await loadAgentTools();
         const input = tools.navigate.inputSchema.safeParse(body);
@@ -203,11 +238,15 @@ export function createPracticeService(options = {}) {
       }
       return illustrations.call(name, body);
     }
-    if (path.startsWith('/otd/'))
+    if (route === 'DELETE /illustration') {
+      if (!local) fail(403, '互动图解仅限本机访问。');
+      return illustrations.removePage(params.get('pageId'));
+    }
+    if (subPath.startsWith('/otd/'))
       return tabletRequest(await getOtd(), route, params, body);
 
     const bank = library.forSource(params.get('source'));
-    if (path.startsWith('/ink/'))
+    if (subPath.startsWith('/ink/'))
       return inkRequest(bank.ink, route, params, body);
 
     const port =
@@ -229,11 +268,159 @@ export function createPracticeService(options = {}) {
         if (!doc) fail(404, `未找到知识笔记：${title}`);
         return doc;
       }
+      case 'GET /insights': {
+        const englishToday =
+          bank.source === 'vault'
+            ? await fetchEnglishTodaySafe(getEnglishApiUrl)
+            : null;
+        return bank.insights({ englishToday });
+      }
+      case 'GET /signals':
+        return bank.signals();
+      case 'GET /questions/search':
+        return bank.searchQuestions({
+          query: params.get('q') || '',
+          subject: params.get('subject') || '',
+          scope: params.get('scope') || 'all',
+          limit: Number(params.get('limit')) || 20,
+          offset: Number(params.get('offset')) || 0,
+        });
+      case 'GET /books':
+        return listVaultBooks(vaultDir);
+      case 'GET /books/progress':
+        return readBookProgress(bookProgressPath);
+      case 'PUT /books/progress': {
+        const result = saveBookProgress(bookProgressPath, body);
+        if (!result.ok) fail(400, result.error);
+        return result;
+      }
+      case 'GET /books/highlights':
+        return workspaceStore.getBookHighlights(params.get('bookKey') || '');
+      case 'PUT /books/highlights':
+        return workspaceStore.saveBookHighlights(
+          params.get('bookKey') || body?.bookKey || '',
+          body,
+        );
+      case 'GET /books/annotations':
+        return workspaceStore.getBookAnnotations(
+          params.get('bookKey') || '',
+          params.get('scope') || 'notes',
+        );
+      case 'PUT /books/annotations':
+        return workspaceStore.saveBookAnnotations(
+          params.get('bookKey') || body?.bookKey || '',
+          body,
+          params.get('scope') || body?.scope || 'notes',
+        );
+      case 'GET /workspace/state':
+        return workspaceStore.getWorkspaceState();
+      case 'PUT /workspace/state':
+        return workspaceStore.saveWorkspaceState(body);
+      case 'GET /sessions/sync': {
+        const sessionId = params.get('sessionId');
+        if (sessionId) {
+          const session = workspaceStore.getToolSession(sessionId);
+          if (!session) fail(404, '未找到该工具会话。');
+          return { session };
+        }
+        return {
+          sessions: workspaceStore.listToolSessions({
+            kind: params.get('kind') || '',
+          }),
+        };
+      }
+      case 'PUT /sessions/sync':
+        return workspaceStore.saveToolSession(body, params.get('sessionId'));
+      case 'DELETE /sessions/sync':
+        return workspaceStore.deleteToolSession(params.get('sessionId') || '');
+      case 'GET /proposals':
+        return illustrations.proposals.listProposals(
+          bank.source,
+          params.get('status') || 'pending',
+        );
+      case 'POST /proposals':
+        return {
+          proposal: illustrations.proposals.createProposal({
+            ...(body && typeof body === 'object' ? body : {}),
+            source: body?.source || bank.source,
+          }),
+        };
+      case 'POST /proposals/approve':
+        return illustrations.proposals.approveProposal(
+          body?.id,
+          body,
+          async ({
+            proposal,
+            source: propSource,
+            kind,
+            recommendedStrategy,
+            questionsToCreate,
+          }) => {
+            const sourcePaths = [];
+            let createdCount = 0;
+            if (propSource === 'vault' && questionsToCreate.length > 0) {
+              for (const qInput of questionsToCreate) {
+                const created = library.createQuestion(qInput);
+                if (created?.sourcePath) sourcePaths.push(created.sourcePath);
+                createdCount++;
+              }
+            } else {
+              createdCount = questionsToCreate.length;
+            }
+            let strategyApplied;
+            if (kind === 'strategy' && recommendedStrategy !== 'skip') {
+              const targetQid =
+                proposal.questionId || proposal.targetQuestionId;
+              if (targetQid) {
+                library.forSource(propSource).toggleFsrs({
+                  questionId: targetQid,
+                  enabled: recommendedStrategy === 'fsrs',
+                });
+                strategyApplied = true;
+              }
+            }
+            return { createdCount, sourcePaths, strategyApplied };
+          },
+        );
+      case 'POST /proposals/reject':
+        return illustrations.proposals.rejectProposal(body?.id, body?.reason);
+      case 'GET /study-context':
+        return illustrations.getStudyContext(bank.source);
+      case 'POST /study-context':
+      case 'PUT /study-context':
+        return illustrations.updateStudyContext({
+          ...(body && typeof body === 'object' ? body : {}),
+          source: body?.source || bank.source,
+        });
+      case 'POST /ocr': {
+        if (!getOcr) fail(501, '本机手写识别未启用。');
+        const ocr = await getOcr();
+        const mode = typeof body?.mode === 'string' ? body.mode : 'math';
+        const ocrOpts = { mode };
+        if (Array.isArray(body?.languages)) ocrOpts.languages = body.languages;
+        if (typeof body?.usesLanguageCorrection === 'boolean') {
+          ocrOpts.usesLanguageCorrection = body.usesLanguageCorrection;
+        }
+        try {
+          return await ocr.recognizePngBase64(body?.pngBase64, ocrOpts);
+        } catch (error) {
+          error.status ||= 500;
+          throw error;
+        }
+      }
       case 'POST /questions':
         if (!body?.subject || !body.deck || !body.stem || !body.correctAnswer) {
           fail(400, '请填写完整的学科、题组、题干和参考答案');
         }
         return library.createQuestion(body);
+      case 'DELETE /deck': {
+        if ((params.get('source') || 'vault') !== 'vault') {
+          fail(400, '仅支持删除真实题库中的题组。');
+        }
+        const sourcePath = params.get('sourcePath') || '';
+        if (!sourcePath.trim()) fail(400, '缺少题组文件路径。');
+        return library.deleteDeck(sourcePath);
+      }
       case 'POST /attempts':
         if (!body?.questionId || !body.outcome)
           fail(400, 'Missing questionId or outcome');
@@ -275,19 +462,33 @@ export function createPracticeService(options = {}) {
 
   async function handle(req, res, { pathname, searchParams }) {
     const method = req.method || 'GET';
-    if (method === 'GET' && pathname.startsWith('/vault-assets/')) {
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      pathname.startsWith('/vault-assets/')
+    ) {
       serveVaultAsset(res, vaultDir, pathname.slice('/vault-assets/'.length));
       return true;
     }
     if (!pathname.startsWith('/api/practice/')) return false;
 
-    const path = pathname.slice('/api/practice'.length);
-    const route = method + ' ' + path;
-    const { origin, host } = req.headers;
+    const subPath = pathname.slice('/api/practice'.length);
+    const route = method + ' ' + subPath;
+    const { origin, host: reqHost } = req.headers;
     const allowedOrigin =
-      origin === `http://${host}` || origin === 'tauri://localhost';
+      origin === `http://${reqHost}` || origin === 'tauri://localhost';
     if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && !allowedOrigin) {
       sendJson(res, 403, { error: '请从工作台页面保存练习记录。' });
+      return true;
+    }
+    if (method === 'GET' && route === 'GET /books/cover') {
+      await serveBookCover(res, vaultDir, searchParams.get('path') || '');
+      return true;
+    }
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      route === `${method} /books/file`
+    ) {
+      serveBookFile(res, vaultDir, searchParams.get('path') || '');
       return true;
     }
     if (route === 'GET /illustration' || route === 'GET /navigation') {
@@ -305,11 +506,17 @@ export function createPracticeService(options = {}) {
     }
 
     try {
-      const result = await dispatch(req, route, path, searchParams);
-      sendJson(res, route === 'POST /questions' ? 201 : 200, result);
+      const result = await dispatch(req, route, subPath, searchParams);
+      const created =
+        route === 'POST /questions' || route === 'POST /proposals';
+      sendJson(res, created ? 201 : 200, result);
     } catch (error) {
       if (!error.status) throw error;
-      sendJson(res, error.status, { error: error.message });
+      sendJson(res, error.status, {
+        error: error.message,
+        ...(error.current ? { current: error.current } : {}),
+        ...(error.session ? { session: error.session } : {}),
+      });
     }
     return true;
   }

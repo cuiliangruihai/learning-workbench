@@ -96,18 +96,113 @@ function buildEmbedImageHtml(rawUrl: string, modifierParts: string[], fallbackAl
   return `<img class="${classes.join(" ")}" src="${url}" alt="${escapeHtml(alt)}"${styleAttr} loading="lazy" />`;
 }
 
+const TALL_OR_LONG_INLINE_MATH_RE =
+  /\\(?:begin|frac|dfrac|sum|prod|int|lim|matrix|pmatrix|bmatrix|vmatrix)/;
+
 function renderKatexSafe(expr: string, displayMode: boolean): string {
+  const trimmed = expr.trim();
   try {
-    const rendered = katex.renderToString(expr.trim(), {
+    const rendered = katex.renderToString(trimmed, {
       displayMode,
       throwOnError: false,
     });
-    return displayMode
-      ? `<div class="pw-math-block">${rendered}</div>`
-      : `<span class="pw-math-inline">${rendered}</span>`;
+    if (displayMode) return `<div class="pw-math-block">${rendered}</div>`;
+    const isShort =
+      trimmed.replace(/\s+/g, "").length <= 16 && !TALL_OR_LONG_INLINE_MATH_RE.test(trimmed);
+    return `<span class="pw-math-inline${isShort ? " is-short" : ""}">${rendered}</span>`;
   } catch {
     return displayMode ? `<pre>${escapeHtml(expr)}</pre>` : `<code>${escapeHtml(expr)}</code>`;
   }
+}
+
+type SectionRole = "summary" | "example" | "pitfall" | "signal";
+
+const SECTION_ROLE_RULES: Array<{ role: SectionRole; re: RegExp }> = [
+  {
+    role: "summary",
+    re: /^(?:总结|小结|结论|核心结论|核心总结|本章小结|落点|考场落点|一句话落点)(?:\s*[：:·—-].*)?$/,
+  },
+  {
+    role: "pitfall",
+    re: /^(?:成立前提与反例|前提与反例|易错点?|反例|避坑|陷阱|常见误区|边界条件|注意)(?:\s*[：:·—-].*)?$/,
+  },
+  {
+    role: "signal",
+    re: /^(?:解题信号|触发信号|做题信号|题型信号|信号)(?:\s*[：:·—-].*)?$/,
+  },
+  {
+    role: "example",
+    re: /^(?:基础例题|经典例题|典型例题|代表例题|例题)(?:\s*[：:·—-].*)?$/,
+  },
+];
+
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, "").trim();
+}
+
+function detectSectionRole(plainTitle: string): SectionRole | null {
+  if (!plainTitle || /回查/.test(plainTitle)) return null;
+  for (const rule of SECTION_ROLE_RULES) {
+    if (rule.re.test(plainTitle)) return rule.role;
+  }
+  return null;
+}
+
+/**
+ * Automatically wraps standalone editorial sections (summary, worked example,
+ * pitfall/counterexample, and problem-solving signal) into uniform visual blocks
+ * until the next heading of equal or higher level.
+ */
+function wrapSemanticSections(html: string): string {
+  const headingRe = /<h([1-3])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>/gi;
+  const matches: Array<{
+    start: number;
+    end: number;
+    level: number;
+    innerHtml: string;
+    role: SectionRole | null;
+  }> = [];
+
+  for (const m of html.matchAll(headingRe)) {
+    const start = m.index ?? 0;
+    const innerHtml = m[2] ?? "";
+    const plainTitle = stripTags(innerHtml);
+    matches.push({
+      start,
+      end: start + m[0].length,
+      level: Number(m[1]),
+      innerHtml,
+      role: detectSectionRole(plainTitle),
+    });
+  }
+
+  if (!matches.some((m) => m.role !== null)) return html;
+
+  let out = "";
+  let cursor = 0;
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const cur = matches[i];
+    if (!cur.role || cur.start < cursor) continue;
+
+    let sectionEnd = html.length;
+    for (let j = i + 1; j < matches.length; j += 1) {
+      if (matches[j].level <= cur.level) {
+        sectionEnd = matches[j].start;
+        break;
+      }
+    }
+
+    const body = html.slice(cur.end, sectionEnd).trim();
+    if (!body) continue;
+
+    out += html.slice(cursor, cur.start);
+    out += `<section class="pw-callout is-${cur.role}" data-section="${cur.role}"><div class="pw-callout-title">${cur.innerHtml}</div><div class="pw-callout-body">${body}</div></section>`;
+    cursor = sectionEnd;
+  }
+
+  out += html.slice(cursor);
+  return out;
 }
 
 const MARKDOWN_RENDER_CACHE_LIMIT = 256;
@@ -213,15 +308,24 @@ export function renderMarkdown(source: string): string {
   // 8. Parse Markdown
   let html = marked.parse(text, { async: false }) as string;
 
-  // 8b. Style Obsidian callouts: <blockquote><p>[!info] Title<br>...
+  // 8b. Style Obsidian callouts: <blockquote><p>[!info] Title<br>... or <blockquote><p>[!summary] Title</p><ul>...
   html = html.replace(
-    /<blockquote>\s*<p>\[!([a-zA-Z0-9_-]+)\][+-]?\s*([^\n<]*)(?:<br\s*\/?>)?([\s\S]*?)<\/blockquote>/gi,
+    /<blockquote>\s*<p>\[!([a-zA-Z0-9_-]+)\][+-]?\s*([^\n<]*)(?:<br\s*\/?>|<\/p>)?([\s\S]*?)<\/blockquote>/gi,
     (_m, kind, title, rest) => {
       const k = String(kind).toLowerCase();
       const label = (title || k).trim();
-      return `<div class="pw-callout is-${escapeHtml(k)}"><div class="pw-callout-title">${escapeHtml(label)}</div><div class="pw-callout-body"><p>${rest}</div></div>`;
+      const trimmedRest = String(rest).trim();
+      const body = !trimmedRest
+        ? ""
+        : /^<(?:p|ul|ol|pre|div|section|table|h[1-6]|blockquote)\b/i.test(trimmedRest)
+          ? trimmedRest
+          : `<p>${trimmedRest}`;
+      return `<div class="pw-callout is-${escapeHtml(k)}"><div class="pw-callout-title">${escapeHtml(label)}</div><div class="pw-callout-body">${body}</div></div>`;
     },
   );
+
+  // 8c. Automatically package standalone summary and worked-example sections.
+  html = wrapSemanticSections(html);
 
   // 9. Restore placeholders
   html = html.replace(/@@PW_TOKEN_(\d+)@@/g, (_m, idx) => placeholders[Number(idx)] ?? "");

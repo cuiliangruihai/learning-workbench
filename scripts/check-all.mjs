@@ -35,20 +35,24 @@ function options() {
 }
 
 const { coverage, jobs, verbose } = options();
+// Start the longest multi-worker suites first while one slot zips through fast
+// single-core checks (typecheck, lint, format, syntax, analytics) before quick-ink.
 const checks = [
   coverage ? 'coverage:web' : 'test:web',
-  'test:quick-ink',
-  'typecheck',
   'test:infra',
+  coverage ? 'coverage:server' : 'test:server',
+  'typecheck',
+  'lint',
   'format:check',
   'check:syntax',
-  coverage ? 'coverage:server' : 'test:server',
-  'lint',
   'audit:analytics',
+  'test:quick-ink',
 ];
+// Cap top-level concurrency so nested Vitest / node:test / TS7 workers don't
+// oversubscribe CPU & RAM (e.g., 4 on a 10-core host, 2 on 4-core CI runners).
 const defaultJobs = Math.max(
   2,
-  Math.min(checks.length, availableParallelism()),
+  Math.min(4, Math.floor(availableParallelism() / 2)),
 );
 const concurrency = Math.min(Number(jobs ?? defaultJobs), checks.length);
 const failures = [];

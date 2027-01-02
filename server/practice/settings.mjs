@@ -42,6 +42,23 @@ const rules = {
     defaultValue: 0.32,
     normalize: (value) => rounded(value, 0.22, 0.6, 1000),
   },
+  activeStudyDecks: {
+    defaultValue: [],
+    normalize(value) {
+      if (!Array.isArray(value)) return undefined;
+      const out = [];
+      const seen = new Set();
+      for (const item of value) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        if (!clean || clean.length > 300 || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= 500) break;
+      }
+      return out;
+    },
+  },
 };
 
 export const DEFAULT_SETTINGS = Object.fromEntries(

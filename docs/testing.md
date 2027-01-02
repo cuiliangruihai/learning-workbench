@@ -20,11 +20,11 @@
 
 [提交钩子](../.husky/pre-commit)先运行 lint-staged，通过后再运行 `npm run check`。如果提交在 lint-staged 阶段中断，直接查看终端中对应文件的报错。
 
-[检查脚本](../scripts/check-all.mjs)默认按可用 CPU 核数并行运行全部 9 项检查，同时运行 2 至 9 项。机器负载较高时，用 `npm run check -- --jobs 2` 限制并发。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
+[检查脚本](../scripts/check-all.mjs)默认按可用 CPU 核数的一半并行运行全部 9 项检查（上限 4 项，即同时运行 2 至 4 项），避免嵌套的多线程测试互相争抢资源。机器负载较高时，用 `npm run check -- --jobs 2` 限制并发。用 `npm run check -- --coverage --jobs 1` 可串行检查并生成覆盖率报告。`--jobs` 只控制顶层检查，各测试工具内部的并发设置保持不变。
 
-三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、Prettier、macOS 离线回放、手写样例和 QuickInk 原生程序也按内容缓存。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
+三个工作区共用 [TypeScript 编译选项](../tsconfig.base.json)，各自保存增量检查结果，由[并行类型检查脚本](../scripts/typecheck.mjs)直接调用原生 `tsc` 并行核验。工作台和 QuickInk 构建时会复用各自的类型检查缓存。ESLint、[快速格式检查](../scripts/format-check.mjs)、[E2E 前端产物](../scripts/run-e2e.mjs)、macOS 离线回放、手写样例、QuickInk/Markdown 整包以及 MyWorld 桌面构建均按内容指纹缓存（设置 `WORKBENCH_FORCE_BUILD=1` 可强制跳过缓存）。缓存放在 `node_modules/.cache/workbench/`，删除该目录或重新执行 `npm ci` 后会重新生成。每次常规检查仍会运行全部服务端、Web 和 QuickInk 测试。
 
-`npm run build` 和 `npm start` 共用[构建入口](../scripts/start-workbench.mjs)。前者每次都执行 Web 工作区的类型检查和 Vite 打包。后者在构建输入和 `web/dist/` 文件内容均未变化时直接启动服务。首页、编辑器、终端或按需加载的资源缺失时会重新构建。需要强制重建并启动时运行 `npm start -- --rebuild`。
+`npm run build` 和 `npm start` 共用[构建入口](../scripts/start-workbench.mjs)。`npm run build` 每次都[并行执行类型检查和 Vite 打包](../scripts/build-frontend.mjs)，类型检查失败时保留上次的产物。`npm start` 与 `npm run start:lan` 通过 Node 的 `--watch-path` 监听 `server/` 与 [start-workbench.mjs](../scripts/start-workbench.mjs)，改动后端时自动重启，不重启无关的静态前端构建。在构建输入和 `web/dist/` 文件内容均未变化时直接启动服务。首页、编辑器、终端或按需加载的资源缺失时会重新构建。需要强制重建并启动时运行 `npm start -- --rebuild`。
 
 ### 检查日志与排错
 
@@ -55,21 +55,24 @@ npm run --silent test:changed -- --json --file web/src/home/projects.ts
 
 `--json` 只预览。配合 npm 的 `--silent` 可直接解析标准输出。结果包含比较基准 `base`（指定文件或任务快照时为 `null`）、去重后的 `files`、按执行顺序排列的命令参数数组 `commands` 和回退原因 `fallback`（正常时为 `null`）。需要同时定位相关说明或收集执行结果时，见[任务快照与自验报告](#任务快照与自验报告)。
 
-| 变更                                                                                                     | 自动选择                                                                                                       |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| 根目录、`docs/` 和 `.agents/skills/` 的 Markdown                                                         | 运行 `check:docs`，跳过 `docs/history/` 归档。已选 `test:infra` 或 `check` 时无需重复运行                      |
-| `docs/analytics.md` 或埋点审计脚本                                                                       | 运行 `audit:analytics`。统计文档同时触发文档检查                                                               |
-| `scripts/check.mjs`、`scripts/build-quick-ink.mjs`、`scripts/test-tablet.mjs` 或 `scripts/check-all.mjs` | 前三者运行 `check:syntax`，后者运行 `check`。同时改动源码时保留额外的浏览器、Rust 和变异测试，跳过已包含的检查 |
-| `scripts/` 和 `server/` 顶层的常规 `*.test.mjs` 文件                                                     | 用一次 `node --test` 运行指定文件。已选整组检查时，跳过该组的单文件命令                                        |
-| 文档检查、选测、CI 范围、覆盖率、变异结果校验、云端同步或依赖合并脚本                                    | 运行 `test:infra`                                                                                              |
-| `packages/ink-kit/src/` 或 `apps/quick-ink/` 前端源码与配置                                              | `ink-kit` 按 Vitest 依赖图选测前端并加跑 `test:quick-ink` 与浏览器测试；`quick-ink` 运行 `test:quick-ink`      |
-| `packages/ink-kit/native/` 共享 Swift 模块                                                               | 运行 `test:server`（macOS 下覆盖蓝牙离线回放与 Apple Vision 手写识别）                                         |
-| 前端源码或测试                                                                                           | 只改前端测试时直接运行这些文件。源码按 Vitest 依赖图选测并加跑浏览器测试。改公共初始化或无匹配时跑全部前端测试 |
-| [Web 测试配置](../web/vitest.config.ts)或[覆盖率报告脚本](../scripts/web-coverage.mjs)                   | 运行 `coverage:web`，改报告脚本时加跑 `test:infra`。已选 `check` 时合并为 `check -- --coverage`                |
-| 服务端实现或共享夹具                                                                                     | 运行全部接口测试和浏览器测试，命中 [Stryker 范围](../stryker.config.json) 时加跑变异测试                       |
-| E2E、Playwright 配置、前端入口或静态资源                                                                 | 只改 `e2e/` 顶层常规 `*.spec.mjs` 时只运行对应文件。改共享夹具、配置、入口或资源时跑全部浏览器测试             |
-| Rust 工作区或桌面端                                                                                      | 运行 Rust 测试。修改桌面命令样例时同时运行前端相关测试                                                         |
-| 删除或重命名代码、共享配置改动、未知文件、找不到基准                                                     | 回退到 `npm run check:all`                                                                                     |
+| 变更                                                                                                                                                             | 自动选择                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| 根目录、`docs/` 和 `.agents/skills/` 的 Markdown                                                                                                                 | 运行 `check:docs`，跳过 `docs/history/` 归档。已选 `test:infra` 或 `check` 时无需重复运行                      |
+| `docs/analytics.md` 或埋点审计脚本                                                                                                                               | 运行 `audit:analytics`。统计文档同时触发文档检查                                                               |
+| `scripts/check.mjs`、`scripts/test-markdown.mjs`、`scripts/test-tablet.mjs` 或 `scripts/check-all.mjs`                                                           | 前三者运行 `check:syntax`，后者运行 `check`。同时改动源码时保留额外的浏览器、Rust 和变异测试，跳过已包含的检查 |
+| `scripts/typecheck.mjs`、`scripts/format-check.mjs`、`scripts/run-e2e.mjs`、`scripts/run-mutation.mjs`、`scripts/test-ipc.mjs`、`scripts/vite-lucide-direct.mjs` | 分别触发对应检查与 `test:infra`（`vite-lucide-direct.mjs` 另跑前端、QuickInk 与浏览器测试）                    |
+| `scripts/` 和 `server/` 顶层的常规 `*.test.mjs` 文件                                                                                                             | 用一次 `node --test` 运行指定文件。已选整组检查时，跳过该组的单文件命令                                        |
+| 文档检查、选测、CI 范围、覆盖率、变异结果校验、云端同步、依赖合并或打包构建脚本                                                                                  | 运行 `test:infra`                                                                                              |
+| `packages/ink-kit/src/` 或 `apps/quick-ink/` 前端源码与配置                                                                                                      | `ink-kit` 按 Vitest 依赖图选测前端并加跑 `test:quick-ink` 与浏览器测试；`quick-ink` 运行 `test:quick-ink`      |
+| `packages/ink-kit/native/` 共享 Swift 模块或 `apps/quick-ink/tests/` 原生测试                                                                                    | 运行 `test:server`（macOS 下覆盖蓝牙离线回放、QuickInk 锁区与 Apple Vision 手写识别）                          |
+| 前端源码或测试                                                                                                                                                   | 只改前端测试时直接运行这些文件。源码按 Vitest 依赖图选测并加跑浏览器测试。改公共初始化或无匹配时跑全部前端测试 |
+| [Web 测试配置](../web/vitest.config.ts)或[覆盖率报告脚本](../scripts/web-coverage.mjs)                                                                           | 运行 `coverage:web`，改报告脚本时加跑 `test:infra`。已选 `check` 时合并为 `check -- --coverage`                |
+| 服务端实现或共享夹具                                                                                                                                             | 运行全部接口测试和浏览器测试，命中 [Stryker 范围](../stryker.config.json) 时加跑变异测试                       |
+| E2E、Playwright 配置、前端入口或静态资源                                                                                                                         | 只改 `e2e/` 顶层常规 `*.spec.mjs` 时只运行对应文件。改共享夹具、配置、入口或资源时跑全部浏览器测试             |
+| Rust 工作区或桌面端                                                                                                                                              | 运行 Rust 测试。修改桌面命令样例时同时运行前端相关测试                                                         |
+| 删除或重命名代码、共享配置改动、未知文件、找不到基准                                                                                                             | 回退到 `npm run check:all`                                                                                     |
+
+选中多项互相独立的命令时，`test:changed` 与 `--report` 会按最多 3 路并发执行（含 `check` 或 `check:all` 时仍串行独占），并保持结果数组与日志编号按计划顺序排列。
 
 ### 任务快照与自验报告
 
@@ -108,7 +111,7 @@ npm run --silent test:changed -- --file server/practice/store.mjs --report --dry
 - `npm run test:server` 检查本机 HTTP 接口、连接设置、项目身份、英语任务和统一练习。并发保存用例同时提交六份配置，检查每次响应和重启后的最终版本。
 - `npm run test:web` 运行 Vitest。可按文件和用例名筛选，例如 `npm run test:web -- tests/App.integration.test.tsx -t 数学项目`。默认使用 jsdom。只测计算逻辑或命令参数的文件可在首行标注 `// @vitest-environment node`，跳过浏览器环境初始化。
 
-Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例至少要执行一次 `expect` 断言。Web 默认使用可用并行数减一，最少 1 个线程，本地上限为 6，CI 上限为 4。排查并发问题时可用 `npm run test:web -- --maxWorkers=1` 串行运行。
+Web 和 QuickInk 使用 Vitest `vmThreads` 池，严格保留每文件独立上下文隔离（`isolate: true`）。每条用例至少要执行一次 `expect` 断言。Web 默认使用可用并行数减一，最少 1 个线程，本地上限为 6，CI 上限为 4。排查并发问题时可用 `npm run test:web -- --maxWorkers=1` 串行运行。
 
 ### 验证统一练习
 
@@ -138,7 +141,7 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 
 1. 运行 `npm run test:web -- src/editor src/shell/QuickOpenModal.test.tsx tests/webVault.test.ts tests/App.integration.test.tsx`。在[快速切换](../web/src/shell/QuickOpenModal.test.tsx)中改词后立即回车，应只打开新结果。将笔记移到废纸篓时，[Web 版](../web/tests/webVault.test.ts)应先复制文件，复制失败时保留原件。[独立编辑器测试](../web/src/editor/__tests__/StandaloneEditor.test.tsx)覆盖取消打开、延迟保存、失焦保存、保存期间继续输入及冲突另存。[写作测试](../web/src/editor/__tests__/writing.test.tsx)覆盖选区、格式、查找替换、任务框、目录定位及 YAML 属性编辑。
 2. 运行 `npm run test:e2e -- e2e/markdown.spec.mjs e2e/home.spec.mjs`。[浏览器用例](../e2e/markdown.spec.mjs)分别验证两个入口。直接打开独立网页时，文件操作只显示「新建」「打开」。检查文内查找、替换与撤销、任务勾选和窄屏目录跳转。核对笔记抽屉关闭查找后可继续对选区加粗。从工作台拔出笔记再插回时，源码草稿和选区应保留。若先关闭来源工作台，弹窗仍可另存副本。[首页用例](../e2e/home.spec.mjs)检查编辑器按需加载和预览加载失败后的源码编辑。
-3. 在 macOS 运行 `npm run test:markdown`。脚本构建、签名并验证 [Markdown.app](../README.md#单独编辑文件)，再由 [WKWebView 测试程序](../apps/markdown/tests/main.swift)用临时文件检查 Finder 打开请求和自动保存。原生窗口内没有文件栏和格式工具。新建时只显示正文，有标题和属性的长文显示目录、进度和已有属性。缩窄窗口后侧栏收起，恢复宽度后重新出现。外部改写文件后再编辑，应出现冲突提示和「另存副本」，磁盘内容应保留外部版本。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
+3. 在 macOS 运行 `npm run test:markdown`。脚本并行构建并按内容缓存 [Markdown.app](../README.md#单独编辑文件)（含前端与整包缓存）和 `MarkdownSmoke` 测试程序，签名并验证后由 [WKWebView 测试程序](../apps/markdown/tests/main.swift)用临时文件检查 Finder 打开请求和自动保存。原生窗口内没有文件栏和格式工具。新建时只显示正文，有标题和属性的长文显示目录、进度和已有属性。缩窄窗口后侧栏收起，恢复宽度后重新出现。外部改写文件后再编辑，应出现冲突提示和「另存副本」，磁盘内容应保留外部版本。若修改了[共用打包流程](../scripts/build-webview-app.mjs)或[本地资源加载器](../packages/mac-webview/LocalBundleSchemeHandler.swift)，另运行 `npm run build:quick-ink`。
 4. 手动检查 Markdown.app 的系统文件对话框时，新建一篇临时草稿。输入后系统关闭按钮应显示未保存标记，且不会自动弹出保存面板。按 `⌘S` 后取消，确认草稿和标记仍在。再次按 `⌘S` 选定新文件，确认标记消失。继续编辑并切换窗口，用另一款编辑器打开该文件核对内容。
 
 排查[原生文件接口](../web/src/editor/files.ts)时，用 `{"action":"open"}` 请求系统选文件，用 `{"action":"save","content":"# 笔记"}` 保存当前文件。冲突后「另存副本」发送 `{"action":"saveAs","content":"# 笔记"}`，取消时返回空值，选择另一文件并写入成功后返回新文件名。网页不传本机路径。
@@ -149,8 +152,12 @@ Web 和 QuickInk 使用 Vitest 工作线程，保留文件隔离。每条用例�
 
 1. 运行 `npm run test:quick-ink`。[测试](../apps/quick-ink/src/__tests__/quickInk.test.tsx)与[原生桥测试](../apps/quick-ink/src/__tests__/nativeBridge.test.ts)覆盖圆环方向与槽位配置、模拟落笔、图片裁剪、复制/OCR/保存调用和 WebKit 桥超时及降级。Canvas 和剪贴板使用模拟实现。
 2. 只调前端时，运行 `npm run dev:quick-ink`，在 <http://127.0.0.1:5192/> 画几笔，轻按 `Tab` 打开圆环，检查切换画笔和撤销。浏览器预览使用独立的 `localStorage`，保存 PNG 时触发下载。
-3. 在 macOS 上运行 `npm run build:quick-ink`。[打包脚本](../scripts/build-quick-ink.mjs)每次重新构建前端。Swift 源码、编译参数、工具链和 SDK 未变时复用原生程序。新包通过 `Info.plist` 检查、临时签名和签名验证后才会替换上次的构建产物。遇到失败时修复错误后重跑命令。用 `codesign --verify --deep --strict work/quick-ink/QuickInk.app` 可单独核对现有包的签名。
+3. 在 macOS 上运行 `npm run build:quick-ink`。[打包脚本](../scripts/build-quick-ink.mjs)在前端源码、测试、配置、依赖锁和构建环境未变时复用上次校验过的前端，压缩资源损坏或缺失时会重建；Swift 默认本地采用增量开发编译（`-incremental -Onone`），传入 `--release` 或设置 `WORKBENCH_RELEASE=1`/`CI=1` 时启用 `-O -whole-module-optimization -dead_strip`。整包输入与签名结果均未变化时跳过重复打包与签名，安装时已安装应用与新包完全一致则跳过替换与重启。可用 `WORKBENCH_FORCE_BUILD=1 npm run build:quick-ink` 强制重建（仅强编 Swift 时可用 `WORKBENCH_FORCE_SWIFT=1`）。新包通过 `Info.plist` 检查、签名和验证后才会替换上次的构建产物。用 `codesign --verify --deep --strict work/quick-ink/QuickInk.app` 可单独核对签名。
 4. 按[画板使用步骤](../README.md#quickink-画板)打开构建产物，无需安装。用临时内容验证全局唤出、粘贴图片、识别中英文并粘贴文字。连接数位板后检查唤出时锁区、移动和缩放后映射跟随、收起后恢复原映射。
+
+[签名检查](../scripts/build-webview-app.mjs)默认选择唯一有效的 Apple Development 证书。有多个时，用 `security find-identity -v -p codesigning` 查看列表，将对应的证书指纹设为环境变量 `QUICK_INK_SIGNING_IDENTITY` 后重跑。没有开发证书的环境可用临时签名构建，内容变化后录屏授权可能失效。
+
+已有开发签名的 `/Applications/QuickInk.app` 时，新包必须通过已安装版的身份校验。若校验失败，检查原证书是否可用。用 `codesign -d -r- /Applications/QuickInk.app` 查看身份要求，临时签名绑定单次构建的 `cdhash`，开发签名则包含应用标识和证书条件。更新后重新打开「屏幕批注」，确认能截取当前屏幕。
 
 ### 数位板真机前自验
 
@@ -198,7 +205,7 @@ FC_SEED=42 FC_PATH='0:0:0:5:1:1:1:2' npm run test:model
 
 ### 检查测试能否发现行为变化
 
-`npm run test:mutation` 让 Stryker 在隔离副本中逐处改写 `server/connections.mjs`、`server/http-json.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
+`npm run test:mutation` 通过[变异测试入口](../scripts/run-mutation.mjs)调用 Stryker，在隔离副本中逐处改写 `server/connections.mjs`、`server/http-json.mjs`、`server/media-type.mjs` 和 `server/projects.mjs`。脚本按可用 CPU 核数动态设置并发，并将增量状态保存在 `node_modules/.cache/workbench/stryker-incremental.json`；任何非变异服务端源码、测试、配置、锁文件或 Node 版本变化（或设置 `WORKBENCH_FORCE_BUILD=1`）时自动追加 `--force` 全量重跑。先看 `work/mutation/index.html` 中标为 `Survived` 的改动，再针对用户能观察到的行为补用例。
 
 每个变异依次运行[JSON 编解码与限流](../server/http-json.test.mjs)、[项目检测与英语任务](../server/projects.test.mjs)、[连接设置与工作台接口](../server/workbench.test.mjs)，最后运行其余 `server/*.test.mjs`。某组失败后，该变异已被识别，后续组就不再运行。原始代码和所有存活的变异都要通过全部四组测试。前三组各用一个独立的 Node 进程，省去单文件测试的额外子进程。
 
@@ -233,7 +240,7 @@ npm run test:e2e
 npm run test:e2e -- -g 从目录打开笔记 --workers=1 --repeat-each=5 --retries=0
 ```
 
-构建输出在 `work/e2e-dist/`，JUnit 报告在 `work/reports/playwright.xml`。CI 失败后会重试一次，重试才通过仍判失败，详见 [Playwright 配置](../playwright.config.mjs)。
+构建输出在 `work/e2e-dist/`，由[浏览器测试入口](../scripts/run-e2e.mjs)按内容指纹缓存（若同指纹的 `web/dist/` 已校验通过则直接复制复用，`WORKBENCH_FORCE_BUILD=1` 强制重建）。JUnit 报告在 `work/reports/playwright.xml`。CI 失败后会重试一次，重试才通过仍判失败，详见 [Playwright 配置](../playwright.config.mjs)。
 
 ### 首页视觉回归
 
@@ -268,13 +275,17 @@ npm exec --package=@tauri-apps/cli@2 -- tauri build --bundles app
 | 更新现有应用   | `npm run install:desktop`              | 替换主程序并重新签名。原来未运行时保持关闭，追加 `-- --open` 可主动打开 |
 | 减小主程序体积 | `npm run install:desktop -- --release` | 使用 `target/release/` 下的产物更新，沿用 release 构建缓存              |
 
-以上三条命令都会检查前端类型，复用与 `npm start` 相同的[前端缓存](#选择检查范围)。要强制重建前端，在命令前加 `WORKBENCH_FORCE_BUILD=1`。默认的 [desktop 配置](../Cargo.toml)在 `target/desktop/` 单独编译依赖，启用增量编译，关闭跨包链接时优化。
+以上三条命令都会检查前端类型（前端缓存命中时直接复用原生 TS7 检查），复用与 `npm start` 相同的[前端缓存](#选择检查范围)。要强制重建前端与原生程序，在命令前加 `WORKBENCH_FORCE_BUILD=1`。默认的 [desktop 配置](../Cargo.toml)在 `target/desktop/` 为工作区启用 `opt-level = 1`、增量编译和并行依赖编译，并在开发与测试配置中以 `-Os` 编译 `libsqlite3-sys`；内部 crate 关闭空 doctest，`src-tauri` 仅编译 `rlib`。
 
-看到「已更新并校验」后，按 [MyWorld 桌面版](../README.md#myworld-桌面版)检查本机服务。验证构建缓存和 Cargo 参数可运行 `node --test scripts/start-workbench.test.mjs`。[这组测试](../scripts/start-workbench.test.mjs)使用临时目录并模拟 Cargo 调用，不会替换已安装的应用。
+默认安装时，Rust 和前端并行构建。前端随应用签名，保存在应用包的 `Contents/Resources/web/` 下。只改前端时按内容指纹复用 Rust 主程序（`desktop-rust-*.stamp.json`）；若已安装的 `/Applications/MyWorld.app` 与当前构建产物一致且通过签名校验（`desktop-install.stamp.json`），则跳过重复拷贝、重签和重启。[应用启动时](../src-tauri/src/bundle_assets.rs)一次性读入资源，因此用 `--keep-running` 更新后，旧窗口仍能按需加载原版本的页面。直接运行编译脚本和使用 `--release` 时，前端仍嵌入主程序。
+
+MyWorld 和 QuickInk 在安装前都通过 AppKit 请求旧进程正常退出（未运行时先由 `lsappinfo` 快速跳过）。进程退出后立即替换应用，等待超过 12 秒会中止安装并保留旧包。
+
+看到「已更新并校验」后，按 [MyWorld 桌面版](../README.md#myworld-桌面版)检查本机服务。验证构建缓存、Cargo 参数和幂等安装可运行 `node --test scripts/start-workbench.test.mjs scripts/build-desktop.test.mjs`。[这组测试](../scripts/build-desktop.test.mjs)与[启动测试](../scripts/start-workbench.test.mjs)使用临时目录并模拟 Cargo 调用，不会替换已安装的应用。
 
 ### 更新 macOS 应用图标
 
-修改 [MyWorld](../src-tauri/icons/icon.svg)、[QuickInk](../apps/quick-ink/macos/AppIcon.svg) 或 [Markdown](../apps/markdown/macos/AppIcon.svg) 的 SVG 后，在装有 librsvg 的 Mac 上运行 `node scripts/build-app-icons.mjs`。把生成的 ICNS 和 MyWorld 的 PNG 与源图一起提交。日常打包直接使用这些资源，无需安装 librsvg。
+修改 [MyWorld](../src-tauri/icons/icon.svg)、[QuickInk](../apps/quick-ink/macos/AppIcon.svg) 或 [Markdown](../apps/markdown/macos/AppIcon.svg) 的 SVG 后，在装有 librsvg 的 Mac 上运行 `node scripts/build-app-icons.mjs`（并行处理各尺寸并按 SVG 内容缓存，`--force` 或 `WORKBENCH_FORCE_BUILD=1` 强制重生成）。把生成的 ICNS 和 MyWorld 的 PNG 与源图一起提交。日常打包直接使用这些资源，无需安装 librsvg。
 
 重新打包对应应用后，在 Finder 核对图标。若仍显示占位图，检查应用包中 `Contents/Info.plist` 的 `CFBundleIconFile` 是否与 `Contents/Resources` 中的 ICNS 文件同名。
 
@@ -286,7 +297,7 @@ npm exec --package=@tauri-apps/cli@2 -- tauri build --bundles app
 
 `npm run test:rust` 需要 Rust 和 Tauri 构建环境，覆盖 Rust 工作区和桌面端。以下两项可单独运行。
 
-- **桌面命令**用 `npm run test:ipc` 核对。修改命令时同步更新[请求样例](../web/tests/desktop-commands.json)、[前端调用](../web/tests/desktop.test.ts)和[桌面端断言](../src-tauri/src/ipc_tests.rs)。前端检查命令名和参数。Rust 通过 Tauri 模拟运行时调用生产处理器，在临时目录和独立索引中检查响应、落盘、检索、评分与撤销。原生窗口和系统废纸篓操作不在测试范围内。
+- **桌面命令**用 `npm run test:ipc` 通过[并行 IPC 测试脚本](../scripts/test-ipc.mjs)同时核对前后端。修改命令时同步更新[请求样例](../web/tests/desktop-commands.json)、[前端调用](../web/tests/desktop.test.ts)和[桌面端断言](../src-tauri/src/ipc_tests.rs)。前端检查命令名和参数。Rust 通过 Tauri 模拟运行时调用生产处理器，在临时目录和独立索引中检查响应、落盘、检索、评分与撤销。原生窗口和系统废纸篓操作不在测试范围内。
 - **真实笔记库**有 3 项只读测试，默认忽略。使用 `WORKBENCH_TEST_VAULT="/参考库的绝对路径" npm run test:rust:vault` 运行。参考库需包含预期的 `knowledge/`、`check/` 和调度记录，缺少目录或数据会报错。
 
 ## 覆盖率与报告
@@ -334,8 +345,10 @@ Linux 的 `scope` 先运行[选测脚本](../scripts/ci-scope.mjs)，合并所�
 
 ### CI 构建缓存
 
+- `check` 缓存 `node_modules/.cache/workbench/`（TypeScript、ESLint、Prettier 缓存），并按 Playwright 版本缓存 Chromium（Linux `~/.cache/ms-playwright`，macOS `~/Library/Caches/ms-playwright`）。
+- `contracts` 缓存 Stryker 增量状态与环境指纹，并并行运行 `test:model` 与 `test:mutation`。
 - Rust 测试和覆盖率各自复用已编译的第三方依赖。保存缓存前用 `cargo clean --workspace` 移除工作区产物。架构、系统、工具链、Cargo 清单或锁文件变化后重新编译依赖。每次仍运行工作区测试并生成新的覆盖率报告。
-- macOS 在 `npm ci` 后恢复 Swift 缓存，包括数位板回放程序、手写识别样例和 QuickInk 原生程序。缓存按架构、系统、SDK、Swift 版本和相关源码区分。命中后仍运行原生测试，重新打包 QuickInk 和 Markdown 前端、验证签名并运行 [Markdown 原生测试](#验证-markdown-编辑器)。
+- macOS 在 `npm ci` 后恢复 Swift 缓存，包括数位板回放程序、手写识别样例、QuickInk 原生程序和 Markdown 测试程序。缓存按架构、系统、SDK、Swift 版本和相关源码区分。命中后仍运行原生测试，验证签名并运行 [Markdown 原生测试](#验证-markdown-编辑器)。
 
 ### 在 CI 中找报告
 

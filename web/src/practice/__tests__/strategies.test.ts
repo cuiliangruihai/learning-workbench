@@ -2,6 +2,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildApproachQueue,
+  buildDeckFsrsQueue,
+  buildFsrsDeckSummaries,
   buildStrategyPlans,
   getQuestionApproach,
   MEMORY_NEW_LIMIT,
@@ -294,5 +296,81 @@ describe("buildStrategyPlans", () => {
       withHint,
     ]);
     expect(queue.map((q) => q.id)).toEqual(["a1", "a2", "a3"]);
+  });
+
+  it("builds per-deck FSRS queues and summaries even when earlier decks exceed the global cap", () => {
+    const earlyCards = Array.from({ length: MEMORY_NEW_LIMIT + 5 }, (_, idx) =>
+      makeQuestion(`early_${idx}`, {
+        subject: "移动终端开发",
+        deck: "00-高频",
+        sourcePath: "check/鸿蒙｜高频.md",
+        defaultInFsrs: true,
+      }),
+    );
+    const lateNew = Array.from({ length: 3 }, (_, idx) =>
+      makeQuestion(`la_${idx}`, {
+        subject: "线性代数",
+        deck: "必备知识点通关",
+        sourcePath: "check/线性代数｜必备知识点通关.md",
+        defaultInFsrs: true,
+      }),
+    );
+    const lateDue = makeQuestion("la_due", {
+      subject: "线性代数",
+      deck: "必备知识点通关",
+      sourcePath: "check/线性代数｜必备知识点通关.md",
+      defaultInFsrs: true,
+    });
+    const onceCard = makeQuestion("once_1", {
+      subject: "线性代数",
+      deck: "必备知识点通关",
+      sourcePath: "check/线性代数｜必备知识点通关.md",
+      defaultInFsrs: false,
+    });
+    const state = makeState({
+      la_due: {
+        attempts: [{ id: "att_1", timestamp: NOW.toISOString(), mode: "fsrs", outcome: "correct" }],
+        fsrs: {
+          state: "review",
+          stability: 1,
+          difficulty: 5,
+          due: "2026-12-27T08:00:00.000Z",
+          reps: 1,
+          lapses: 0,
+          enabled: true,
+          enqueuedReason: "default",
+        },
+      },
+    });
+    const all = [...earlyCards, ...lateNew, lateDue, onceCard];
+
+    // Global FSRS queue is capped at due + MEMORY_NEW_LIMIT and excludes lateNew
+    const [globalFsrs] = buildStrategyPlans(all, state, NOW);
+    expect(globalFsrs.queue.some((q) => q.id === "la_0")).toBe(false);
+
+    // Scoped deck queue includes all due + new FSRS cards for 必备知识点通关, ordered due-first
+    const laQueue = buildDeckFsrsQueue(
+      all,
+      state.progress,
+      "check/线性代数｜必备知识点通关.md",
+      NOW.getTime(),
+    );
+    expect(laQueue.map((q) => q.id)).toEqual(["la_due", "la_0", "la_1", "la_2"]);
+
+    // Summaries put decks with due cards first and exclude non-FSRS questions
+    const summaries = buildFsrsDeckSummaries(all, state, NOW);
+    expect(summaries.map((s) => s.deck)).toEqual(["必备知识点通关", "00-高频"]);
+    expect(summaries[0]).toMatchObject({
+      poolCount: 4,
+      dueCount: 1,
+      newCount: 3,
+      scheduledCount: 0,
+    });
+    expect(summaries[1]).toMatchObject({
+      poolCount: MEMORY_NEW_LIMIT + 5,
+      dueCount: 0,
+      newCount: MEMORY_NEW_LIMIT + 5,
+    });
+    expect(summaries[1].queue).toHaveLength(MEMORY_NEW_LIMIT);
   });
 });

@@ -3,9 +3,9 @@ import { BookOpen, Code2, Edit3 } from "lucide-react";
 import { useSlidingIndicator } from "@/design-system";
 
 const modes = [
-  ["live", "预览", "实时预览", Edit3],
+  ["live", "编辑", "实时预览模式", Edit3],
   ["reading", "阅读", "阅读模式", BookOpen],
-  ["source", "源码", "纯源码模式", Code2],
+  ["source", "源码", "源码模式", Code2],
 ] as const;
 
 export type EditorMode = (typeof modes)[number][0];

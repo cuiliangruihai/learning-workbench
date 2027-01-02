@@ -1,4 +1,7 @@
 {
-  "*.{js,mjs,cjs}": ["prettier --write", "eslint --max-warnings=0"],
+  "*.{js,mjs,cjs}": [
+    "prettier --write",
+    "eslint --max-warnings=0 --cache --cache-strategy content --cache-location node_modules/.cache/workbench/eslint"
+  ],
   "!(*.{js,mjs,cjs})": "prettier --ignore-unknown --write"
 }

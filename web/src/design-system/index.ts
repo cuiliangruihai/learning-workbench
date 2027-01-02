@@ -2,6 +2,8 @@ import "./tokens.css";
 import "./motion.css";
 
 export {
+  EASING_CURVES,
+  MOTION_DURATIONS,
   SPRING_CURVES,
   createDragTiltController,
   prefersReducedMotion,
@@ -13,6 +15,18 @@ export {
   type SlidingIndicatorOptions,
   type SlidingIndicatorResult,
 } from "./motion";
+
+export {
+  getFocusableElements,
+  handleHorizontalRovingKeyDown,
+  handleMenuKeyDown,
+  isCoarsePointer,
+  isInteractiveTarget,
+  restoreFocus,
+  submitOnModEnter,
+  useDialogFocus,
+  type UseDialogFocusOptions,
+} from "./controls";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";

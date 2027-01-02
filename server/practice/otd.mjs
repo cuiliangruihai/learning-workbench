@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 export const DEFAULT_OTD_CONSOLE_PATH =
   '/Applications/OpenTabletDriver.app/Contents/MacOS/OpenTabletDriver.Console';
 
+const TABLET_ASPECT_EPSILON = 0.015;
+const TABLET_MIN_ACTIVE_MM = 30;
 const AREA_RE =
   /\[([0-9.]+)x([0-9.]+)@<(-?[0-9.]+),\s*(-?[0-9.]+)>:(-?[0-9.]+)°\]/;
 const DISPLAY_RE =
@@ -20,13 +22,19 @@ function parseArea(raw) {
   if (!raw) return null;
   const match = raw.match(AREA_RE);
   if (!match) return null;
-  return {
+  const area = {
     width: Number(match[1]),
     height: Number(match[2]),
     x: Number(match[3]),
     y: Number(match[4]),
     rotation: Number(match[5]),
   };
+  return isValidArea(area) && Number.isFinite(area.rotation) ? area : null;
+}
+
+function normalizeRotation(rotation) {
+  if (!Number.isFinite(rotation)) return 0;
+  return ((Math.round(rotation) % 360) + 360) % 360;
 }
 
 function isValidArea(area) {
@@ -55,26 +63,24 @@ function cloneArea(area) {
 
 function tabletAreasClose(a, b, tolerance = 0.5) {
   if (!a || !b) return false;
-  const rotA = Number.isFinite(a.rotation) ? Math.round(a.rotation) : 0;
-  const rotB = Number.isFinite(b.rotation) ? Math.round(b.rotation) : 0;
+  const rotA = normalizeRotation(a.rotation ?? 0);
+  const rotB = normalizeRotation(b.rotation ?? 0);
   return areasClose(a, b, tolerance) && rotA === rotB;
 }
 
 export function computeRotatedTabletArea(baseTabletArea, rotation) {
   if (!isValidArea(baseTabletArea)) return null;
-  const baseRot = Number.isFinite(baseTabletArea.rotation)
-    ? Math.round(baseTabletArea.rotation)
-    : 0;
-  const baseRotated = Math.abs(baseRot % 180) === 90;
+  const baseRot = normalizeRotation(baseTabletArea.rotation ?? 0);
+  const baseRotated = baseRot % 180 === 90;
   const hwW = baseRotated ? baseTabletArea.height : baseTabletArea.width;
   const hwH = baseRotated ? baseTabletArea.width : baseTabletArea.height;
-  const normRot = ((Math.round(rotation) % 360) + 360) % 360;
-  const wantRotated = Math.abs(normRot % 180) === 90;
+  const normRot = normalizeRotation(rotation);
+  const wantRotated = normRot % 180 === 90;
   return {
-    width: Math.round(wantRotated ? hwH : hwW),
-    height: Math.round(wantRotated ? hwW : hwH),
-    x: Math.round(baseTabletArea.x),
-    y: Math.round(baseTabletArea.y),
+    width: Math.round((wantRotated ? hwH : hwW) * 10) / 10,
+    height: Math.round((wantRotated ? hwW : hwH) * 10) / 10,
+    x: Math.round(baseTabletArea.x * 10) / 10,
+    y: Math.round(baseTabletArea.y * 10) / 10,
     rotation: normRot,
   };
 }
@@ -97,15 +103,24 @@ export function computeAspectMatchedTabletArea(
   }
   const targetRatio = displayArea.width / displayArea.height;
   const tabletRatio = rotated.width / rotated.height;
-  if (Math.abs(targetRatio - tabletRatio) / tabletRatio < 0.015) {
+  if (
+    Math.abs(targetRatio - tabletRatio) / tabletRatio <
+    TABLET_ASPECT_EPSILON
+  ) {
     return rotated;
   }
   let width = rotated.width;
   let height = rotated.height;
   if (targetRatio > tabletRatio) {
-    height = Math.max(30, Math.round((width / targetRatio) * 10) / 10);
+    height = Math.max(
+      TABLET_MIN_ACTIVE_MM,
+      Math.round((width / targetRatio) * 10) / 10,
+    );
   } else {
-    width = Math.max(30, Math.round(height * targetRatio * 10) / 10);
+    width = Math.max(
+      TABLET_MIN_ACTIVE_MM,
+      Math.round(height * targetRatio * 10) / 10,
+    );
   }
   return {
     width,
@@ -288,7 +303,59 @@ export function clipAreaToBounds(rect, bounds) {
   };
 }
 
+const OTD_LOG_TAIL_BYTES = 256 * 1024;
+
+export function runOtdTailCommand(bin, args, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+    const finish = (error, out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(out);
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      finish(new Error(`${bin} ${args[0] || ''} timed out`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (chunk) => {
+      chunks.push(chunk);
+      totalBytes += chunk.length;
+      while (
+        chunks.length > 1 &&
+        totalBytes - chunks[0].length >= OTD_LOG_TAIL_BYTES
+      ) {
+        totalBytes -= chunks.shift().length;
+      }
+    });
+    child.on('error', (error) => finish(error));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(new Error(`${bin} exited with code ${code}`));
+        return;
+      }
+      const buf = Buffer.concat(chunks, totalBytes);
+      const tail =
+        buf.length > OTD_LOG_TAIL_BYTES
+          ? buf.subarray(buf.length - OTD_LOG_TAIL_BYTES)
+          : buf;
+      finish(null, tail.toString('utf8'));
+    });
+  });
+}
+
 async function defaultRunCommand(bin, args) {
+  if (args[0] === 'getcurrentlog') {
+    return runOtdTailCommand(bin, args, 3000);
+  }
   const { stdout } = await execFileAsync(bin, args, {
     timeout: 3000,
     maxBuffer: 16 * 1024 * 1024,
@@ -309,27 +376,57 @@ function defaultRunCommandSync(bin, args) {
 const ALL_DISPLAYS_JXA =
   'ObjC.import("CoreGraphics"); ObjC.import("AppKit"); const screens = $.NSScreen.screens; const mainId = $.CGMainDisplayID(); const out = []; for (let i = 0; i < screens.count; i++) { const sc = screens.objectAtIndex(i); const num = sc.deviceDescription.objectForKey("NSScreenNumber").unsignedIntValue; const b = $.CGDisplayBounds(num); const s = $.CGDisplayScreenSize(num); out.push({ x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height, mmWidth: s.width, mmHeight: s.height, pxPerMm: s.width > 0 ? b.size.width / s.width : 0, isMain: num === mainId }); } JSON.stringify(out);';
 
+// Scan backwards from the end so multi-megabyte OTD logs stop in microseconds.
+function scanLogLinesReverse(logOutput, visit) {
+  const text = String(logOutput || '');
+  let end = text.length;
+  while (end > 0) {
+    const nl = text.lastIndexOf('\n', end - 1);
+    const line = text.slice(nl + 1, end).trim();
+    end = nl;
+    if (!line) continue;
+    if (visit(line)) return;
+  }
+}
+
 export function parseOtdTabletConnected(logOutput) {
-  const lines = String(logOutput || '').split(/\r?\n/);
   let state = null;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  scanLogLinesReverse(logOutput, (trimmed) => {
     const foundMatch = trimmed.match(
       /^\[Detect:(?:Info|1)\]\s+Found tablet '(.+)'$/,
     );
     if (foundMatch) {
       state = { detected: true, tablet: foundMatch[1] };
-      continue;
+      return true;
     }
     if (
       /^\[Detect:(?:Info|1)\]\s+No tablets were detected\.$/.test(trimmed) ||
       /^\[Device:(?:Info|1)\]\s+Device disconnected\.$/.test(trimmed)
     ) {
       state = { detected: false, tablet: null };
+      return true;
     }
-  }
+    return false;
+  });
   return state;
+}
+
+function hasOtdUsbOpenError(logOutput) {
+  let usbError = false;
+  scanLogLinesReverse(logOutput, (trimmed) => {
+    if (
+      /\[DeviceIOException:[^\]]*\]|Failed to open USB device:\s*0xE00002C5/i.test(
+        trimmed,
+      )
+    ) {
+      usbError = true;
+      return true;
+    }
+    return /^\[Detect:(?:Info|1)\]\s+(?:Searching for tablets\.\.\.|Found tablet '.+')$/.test(
+      trimmed,
+    );
+  });
+  return usbError;
 }
 
 export function parseMacBluetoothTablet(ioregOutput) {
@@ -445,6 +542,14 @@ export function createOtdController(options = {}) {
   const watchdogMs = Number.isFinite(options.watchdogMs)
     ? options.watchdogMs
     : 10_000;
+  const detectCooldownMs = Number.isFinite(options.detectCooldownMs)
+    ? options.detectCooldownMs
+    : 15_000;
+  const displayCacheTtlMs = Number.isFinite(options.displayCacheTtlMs)
+    ? options.displayCacheTtlMs
+    : options.measureDisplays || options.measureDisplay
+      ? 0
+      : 30_000;
   const runCommand = options.runCommand || defaultRunCommand;
   const runCommandSync = options.runCommandSync || defaultRunCommandSync;
   const existsSync = options.existsSync || fs.existsSync;
@@ -523,6 +628,8 @@ export function createOtdController(options = {}) {
   let activeClientId = null;
   let leaseExpiresAt = null;
   let lastError = null;
+  let lastDetectAt = -Infinity;
+  let lastDisplayMeasureAt = -Infinity;
 
   let queueTail = Promise.resolve();
   let pendingLock = null;
@@ -749,8 +856,15 @@ export function createOtdController(options = {}) {
     return buildStatus();
   }
 
-  async function inspectLive({ runDetect = false } = {}) {
-    inspected = true;
+  async function refreshHostDisplays({ force = false } = {}) {
+    if (
+      !force &&
+      displayCacheTtlMs > 0 &&
+      hostDisplays.length > 0 &&
+      now() - lastDisplayMeasureAt < displayCacheTtlMs
+    ) {
+      return;
+    }
     const [measuredDisplays, legacyPhys] = await Promise.all([
       measureDisplays ? measureDisplays().catch(() => []) : Promise.resolve([]),
       measureDisplay
@@ -775,8 +889,19 @@ export function createOtdController(options = {}) {
           }
         : null;
     }
+    lastDisplayMeasureAt = now();
+  }
+
+  async function inspectLive({
+    runDetect = false,
+    forceDisplays = false,
+  } = {}) {
+    inspected = true;
+    // Overlap macOS osascript display measurement (~485ms) with OTD Console probes.
+    const hostDisplayPromise = refreshHostDisplays({ force: forceDisplays });
 
     if (!existsSync(consolePath)) {
+      await hostDisplayPromise;
       daemonRunning = false;
       return tryActivateBluetoothFallback(
         '未找到 OpenTabletDriver.Console，请先安装 OpenTabletDriver.app',
@@ -785,23 +910,32 @@ export function createOtdController(options = {}) {
 
     try {
       if (runDetect) {
+        lastDetectAt = now();
         await runCommand(consolePath, ['detect']).catch(() => '');
       }
-      const [settingsOut, displaysOut, logOut] = await Promise.all([
+      const prevBounds = display;
+      let [settingsOut, displaysOut, logOut] = await Promise.all([
         runCommand(consolePath, ['getallsettings']),
         runCommand(consolePath, ['listdisplays']),
         runCommand(consolePath, ['getcurrentlog']).catch(() => ''),
       ]);
+      await hostDisplayPromise;
 
       daemonRunning = true;
       const parsedSettings = parseOtdSettings(settingsOut);
       const parsedDisplays = parseOtdDisplays(displaysOut);
+      const boundsChanged =
+        Boolean(prevBounds && parsedDisplays.bounds) &&
+        !areasClose(prevBounds, parsedDisplays.bounds, 0);
+      if (boundsChanged && !forceDisplays) {
+        await refreshHostDisplays({ force: true });
+      }
       displays = parsedDisplays.displays;
       display = parsedDisplays.bounds;
       screenOffset = computeScreenOriginOffset(hostDisplays, display);
 
-      const connectionState = parseOtdTabletConnected(logOut);
-      const primary =
+      let connectionState = parseOtdTabletConnected(logOut);
+      let primary =
         (connectionState?.tablet &&
           parsedSettings.profiles.find(
             (p) => p.tablet === connectionState.tablet,
@@ -817,6 +951,25 @@ export function createOtdController(options = {}) {
         );
       }
 
+      if (
+        connectionState?.detected === false &&
+        !runDetect &&
+        now() - lastDetectAt >= detectCooldownMs
+      ) {
+        lastDetectAt = now();
+        await runCommand(consolePath, ['detect']).catch(() => '');
+        logOut = await runCommand(consolePath, ['getcurrentlog']).catch(
+          () => '',
+        );
+        connectionState = parseOtdTabletConnected(logOut);
+        primary =
+          (connectionState?.tablet &&
+            parsedSettings.profiles.find(
+              (p) => p.tablet === connectionState.tablet,
+            )) ||
+          primary;
+      }
+
       tablet = primary.tablet;
       outputMode = primary.outputMode;
       clipping = primary.clipping;
@@ -825,7 +978,9 @@ export function createOtdController(options = {}) {
 
       if (connectionState?.detected === false) {
         return tryActivateBluetoothFallback(
-          'OpenTabletDriver 未检测到已连接的数位板，请确认已用 USB 线连接并打开设备',
+          hasOtdUsbOpenError(logOut)
+            ? 'OpenTabletDriver 无法打开 USB 数位板（0xE00002C5），请重插设备或重启驱动'
+            : 'OpenTabletDriver 未检测到已连接的数位板，请确认已用 USB 线连接并打开设备',
         );
       }
 
@@ -841,6 +996,7 @@ export function createOtdController(options = {}) {
       lastError = null;
       return buildStatus();
     } catch {
+      await hostDisplayPromise;
       daemonRunning = false;
       return tryActivateBluetoothFallback(
         '未连接到 OpenTabletDriver 后台服务，请先打开 OpenTabletDriver.app',
@@ -1207,7 +1363,9 @@ export function createOtdController(options = {}) {
     ) {
       return Promise.resolve(buildStatus());
     }
-    return enqueue(() => inspectLive({ runDetect: refresh && !available }));
+    return enqueue(() =>
+      inspectLive({ runDetect: refresh && !available, forceDisplays: refresh }),
+    );
   }
 
   function lockArea(payload) {

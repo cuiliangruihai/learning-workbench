@@ -83,7 +83,9 @@ describe('QuickInk nativeBridge', () => {
 
     await expect(nativeBridge.copyText('abc')).rejects.toThrow('剪贴板繁忙');
     await expect(nativeBridge.hideWindow()).rejects.toThrow('窗口已关闭');
-    await expect(nativeBridge.setPinned(true)).rejects.toThrow('原生调用失败');
+    await expect(nativeBridge.setPinned(true)).rejects.toThrow(
+      '无法完成操作，重启 QuickInk 后重试',
+    );
   });
 
   it('rejects stalled native calls on timeout and ignores late resolutions', async () => {
@@ -91,7 +93,7 @@ describe('QuickInk nativeBridge', () => {
     const calls = installNativeHandler(() => {});
 
     const pending = nativeBridge.copyPng('IMG');
-    const assertion = expect(pending).rejects.toThrow('原生操作超时');
+    const assertion = expect(pending).rejects.toThrow('操作超时，重试一次');
     await vi.advanceTimersByTimeAsync(8000);
     await assertion;
 
@@ -126,10 +128,10 @@ describe('QuickInk nativeBridge', () => {
   it('handles browser fallbacks for OCR, screen capture, tablet status, clipboard, and PNG save', async () => {
     expect(nativeBridge.isNative).toBe(false);
     await expect(nativeBridge.runOcr('AAA')).rejects.toThrow(
-      '手写 OCR 仅在 macOS 原生应用中可用',
+      '手写识别仅在 macOS 应用中可用',
     );
     await expect(nativeBridge.captureScreen()).rejects.toThrow(
-      '屏幕批注仅在 macOS 原生应用中可用',
+      '屏幕批注仅在 macOS 应用中可用',
     );
     await expect(nativeBridge.exitScreenMode()).resolves.toBeUndefined();
     expect(
@@ -149,9 +151,22 @@ describe('QuickInk nativeBridge', () => {
     expect((await nativeBridge.getTabletStatus()).available).toBe(false);
 
     const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const readText = vi.fn().mockResolvedValue('pasted');
+    vi.stubGlobal('navigator', { clipboard: { writeText, readText } });
     await nativeBridge.copyText('hello');
     expect(writeText).toHaveBeenCalledWith('hello');
+    await expect(nativeBridge.readText()).resolves.toBe('pasted');
+    await expect(nativeBridge.readClipboardContent()).resolves.toEqual({
+      text: 'pasted',
+      html: '',
+    });
+    await expect(nativeBridge.readClipboardPayload()).resolves.toEqual({
+      imageDataUrl: null,
+      imageWidth: 0,
+      imageHeight: 0,
+      text: 'pasted',
+      html: '',
+    });
 
     const clickSpy = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')

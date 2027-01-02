@@ -1,18 +1,34 @@
-import React, { useEffect, useRef, useState } from "react";
-import { History, PenTool, Plus, RefreshCw, Settings, Wifi } from "lucide-react";
-import { useSlidingIndicator } from "@/design-system";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  History,
+  MoreHorizontal,
+  PenTool,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Wifi,
+} from "lucide-react";
+import {
+  handleMenuKeyDown,
+  isCoarsePointer,
+  restoreFocus,
+  useSlidingIndicator,
+} from "@/design-system";
 import { formatDuration, formatRelativeTime } from "../labels";
 import type {
   BootstrapPayload,
   DataSourceMode,
+  DeckSummary,
   PracticeSettings,
   PracticeStrategy,
   QuestionItem,
   QuestionType,
 } from "../types";
 import { interleaveQuestions } from "../drill";
-import { RoadmapPanel } from "./RoadmapPanel";
+import { buildApproachQueue, buildDeckFsrsQueue, isFsrsPlanned } from "../strategies";
 import type { RemoteNavigationCommand } from "../useRemoteNavigation";
+import { ProposalInbox } from "./ProposalInbox";
 
 type NavTab = "drill" | "settings";
 
@@ -34,17 +50,63 @@ interface DashboardProps {
     hasFilter?: boolean,
     options?: { skipAutoFsrs?: boolean },
   ) => void;
+  onStartApproachDrill?: (questions: QuestionItem[]) => void;
   onOpenCreate: (initialKind?: QuestionType, initialSubject?: string) => void;
+  onDeleteDeck?: (sourcePath: string) => Promise<void>;
   onOpenKnowledge?: (title: string) => void;
   onUpdateSettings: (patch: Partial<PracticeSettings>) => void;
   onPrefetchSession?: () => void;
+  onPrefetchApproach?: () => void;
+}
+
+const ROADMAP_ID_TO_SUBJECT: Record<string, string> = {
+  "linear-algebra": "线性代数",
+  calculus: "微积分",
+  "probability-statistics": "概率论与数理统计",
+};
+
+const SCOPE_ENROLLED = "__enrolled__";
+const SCOPE_ALL = "__all__";
+
+type DeckStrategyKind = "fsrs" | "mixed" | "once";
+type StrategyFilter = "all" | DeckStrategyKind;
+
+function getDeckStrategy(
+  deckQuestions: QuestionItem[],
+  progress: BootstrapPayload["state"]["progress"],
+): { kind: DeckStrategyKind; fsrsPlannedCount: number; totalCount: number; label: string } {
+  const totalCount = deckQuestions.length;
+  const fsrsPlannedCount = deckQuestions.filter((q) => isFsrsPlanned(q, progress[q.id])).length;
+  const kind: DeckStrategyKind =
+    totalCount > 0 && fsrsPlannedCount === totalCount
+      ? "fsrs"
+      : fsrsPlannedCount > 0
+        ? "mixed"
+        : "once";
+  const label =
+    kind === "fsrs"
+      ? "FSRS"
+      : kind === "mixed"
+        ? `FSRS ${fsrsPlannedCount}/${totalCount}`
+        : "只练一次";
+  return { kind, fsrsPlannedCount, totalCount, label };
+}
+
+function sortDecks(decks: DeckSummary[]): DeckSummary[] {
+  return [...decks].sort((a, b) => {
+    const aFsrs = a.dueFsrs + a.newFsrs > 0 ? 1 : 0;
+    const bFsrs = b.dueFsrs + b.newFsrs > 0 ? 1 : 0;
+    if (aFsrs !== bFsrs) return bFsrs - aFsrs;
+    const subCmp = a.subject.localeCompare(b.subject, "zh-CN");
+    if (subCmp !== 0) return subCmp;
+    return a.deck.localeCompare(b.deck, "zh-CN");
+  });
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
   data,
   source,
   refreshing,
-  roadmapResetKey = 0,
   initialSubject,
   roadmapNavigation,
   onRoadmapNavigationHandled,
@@ -52,15 +114,29 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onResetMock,
   onRefresh,
   onStartSession,
+  onStartApproachDrill,
   onOpenCreate,
-  onOpenKnowledge,
+  onDeleteDeck,
   onUpdateSettings,
   onPrefetchSession,
+  onPrefetchApproach,
 }) => {
   const [tab, setTab] = useState<NavTab>("drill");
-  const [selectedSubject, setSelectedSubject] = useState<string>(() => initialSubject ?? "");
+  const [scope, setScope] = useState<string>(() => initialSubject || SCOPE_ENROLLED);
+  const [strategyFilter, setStrategyFilter] = useState<StrategyFilter>("all");
+  const [deckQuery, setDeckQuery] = useState("");
+  const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const [confirmResetMock, setConfirmResetMock] = useState(false);
+  const [deletingPath, setDeletingPath] = useState<string | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const sourceSwitchRef = useRef<HTMLDivElement | null>(null);
+  const openMenuRef = useRef<HTMLDivElement | null>(null);
+  const openMenuListRef = useRef<HTMLDivElement | null>(null);
+  const openMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const deckListRef = useRef<HTMLDivElement | null>(null);
+  const deckSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const emptyBrowseBtnRef = useRef<HTMLButtonElement | null>(null);
   const navGlider = useSlidingIndicator(navRef, tab, {
     selector: ".pw-nav-btn[aria-current='page']",
     axis: "x",
@@ -69,30 +145,181 @@ export const Dashboard: React.FC<DashboardProps> = ({
     selector: ".pw-source-btn[aria-pressed='true']",
   });
 
-  const subjectsList = Array.isArray(data.subjects) ? data.subjects : [];
-  const questionsList = Array.isArray(data.questions) ? data.questions : [];
+  const subjectsList = useMemo(
+    () => (Array.isArray(data.subjects) ? data.subjects : []),
+    [data.subjects],
+  );
+  const questionsList = useMemo(
+    () => (Array.isArray(data.questions) ? data.questions : []),
+    [data.questions],
+  );
+  const activeStudyDecks = useMemo(
+    () =>
+      Array.isArray(data.state.settings.activeStudyDecks)
+        ? data.state.settings.activeStudyDecks
+        : [],
+    [data.state.settings.activeStudyDecks],
+  );
+  const enrolledSet = useMemo(() => new Set(activeStudyDecks), [activeStudyDecks]);
+
+  const closeMenu = (shouldRestoreFocus = false) => {
+    const trigger = openMenuTriggerRef.current;
+    setOpenMenuPath(null);
+    setConfirmDeletePath(null);
+    if (shouldRestoreFocus) {
+      window.requestAnimationFrame(() => restoreFocus(trigger, deckSearchInputRef.current));
+    }
+  };
 
   useEffect(() => {
-    setSelectedSubject(initialSubject ?? "");
+    if (!openMenuPath) return;
+    const focusMenu = () => {
+      const menu = openMenuListRef.current;
+      if (!menu) return;
+      if (isCoarsePointer()) {
+        menu.focus({ preventScroll: true });
+      } else {
+        const firstItem = menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])');
+        (firstItem ?? menu).focus({ preventScroll: true });
+      }
+    };
+    const rafId = window.requestAnimationFrame(focusMenu);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [openMenuPath, confirmDeletePath]);
+
+  useEffect(() => {
+    if (!openMenuPath) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (openMenuRef.current && !openMenuRef.current.contains(event.target as Node)) {
+        closeMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu(true);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenuPath]);
+
+  useEffect(() => {
     if (initialSubject) {
+      setScope(initialSubject);
       setTab("drill");
     }
+    closeMenu();
   }, [initialSubject]);
 
   useEffect(() => {
-    if (roadmapNavigation) {
-      setTab("drill");
+    if (!roadmapNavigation) return;
+    setTab("drill");
+    closeMenu();
+    if (roadmapNavigation.roadmapId) {
+      const mapped = ROADMAP_ID_TO_SUBJECT[roadmapNavigation.roadmapId];
+      const match = subjectsList.find(
+        (s) => s.subject === mapped || s.subject === roadmapNavigation.roadmapId,
+      );
+      setScope(match ? match.subject : SCOPE_ALL);
+    } else {
+      setScope(SCOPE_ALL);
     }
-  }, [roadmapNavigation]);
+    setStrategyFilter("all");
+    onRoadmapNavigationHandled?.(roadmapNavigation.id);
+  }, [roadmapNavigation, subjectsList, onRoadmapNavigationHandled]);
 
   useEffect(() => {
-    if (selectedSubject && !subjectsList.some((s) => s.subject === selectedSubject)) {
-      setSelectedSubject("");
+    if (
+      scope !== SCOPE_ENROLLED &&
+      scope !== SCOPE_ALL &&
+      !subjectsList.some((s) => s.subject === scope)
+    ) {
+      setScope(SCOPE_ENROLLED);
     }
-  }, [subjectsList, selectedSubject]);
+  }, [subjectsList, scope]);
+
+  const allDecks = useMemo(() => subjectsList.flatMap((s) => s.decks ?? []), [subjectsList]);
+  const normalizedQuery = deckQuery.trim().toLowerCase();
+  const isSubjectScope = scope !== SCOPE_ENROLLED && scope !== SCOPE_ALL;
+  const showSubjectMeta = normalizedQuery.length > 0 || scope === SCOPE_ALL;
+
+  const questionsBySource = useMemo(() => {
+    const map = new Map<string, QuestionItem[]>();
+    for (const q of questionsList) {
+      const list = map.get(q.sourcePath);
+      if (list) list.push(q);
+      else map.set(q.sourcePath, [q]);
+    }
+    return map;
+  }, [questionsList]);
+
+  const deckStrategies = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getDeckStrategy>>();
+    for (const d of allDecks) {
+      map.set(
+        d.sourcePath,
+        getDeckStrategy(questionsBySource.get(d.sourcePath) ?? [], data.state.progress),
+      );
+    }
+    return map;
+  }, [allDecks, questionsBySource, data.state.progress]);
+
+  const visibleDecks = useMemo(() => {
+    const filtered = allDecks.filter((d) => {
+      if (strategyFilter !== "all") {
+        const strategy = deckStrategies.get(d.sourcePath);
+        if (!strategy || strategy.kind !== strategyFilter) return false;
+      }
+      if (normalizedQuery) {
+        if (isSubjectScope && d.subject !== scope) return false;
+        return [d.deck, d.subject, d.sourceTitle, d.sourcePath].some((field) =>
+          field.toLowerCase().includes(normalizedQuery),
+        );
+      }
+      if (scope === SCOPE_ENROLLED) return enrolledSet.has(d.sourcePath);
+      if (isSubjectScope) return d.subject === scope;
+      return true;
+    });
+    return sortDecks(filtered);
+  }, [
+    allDecks,
+    scope,
+    isSubjectScope,
+    enrolledSet,
+    normalizedQuery,
+    strategyFilter,
+    deckStrategies,
+  ]);
+
+  const visibleApproachQueue = useMemo(() => {
+    const visibleQuestions = visibleDecks.flatMap(
+      (deck) => questionsBySource.get(deck.sourcePath) ?? [],
+    );
+    return buildApproachQueue(visibleQuestions);
+  }, [questionsBySource, visibleDecks]);
+
+  const toggleDeckInStart = (sourcePath: string) => {
+    const next = enrolledSet.has(sourcePath)
+      ? activeStudyDecks.filter((p) => p !== sourcePath)
+      : [...activeStudyDecks, sourcePath];
+    onUpdateSettings({ activeStudyDecks: next });
+    closeMenu(true);
+  };
+
+  const resetFilters = () => {
+    setScope(SCOPE_ENROLLED);
+    setStrategyFilter("all");
+    setDeckQuery("");
+    closeMenu();
+  };
 
   const openCreate = () =>
-    tab !== "drill" ? onOpenCreate() : onOpenCreate(undefined, selectedSubject || undefined);
+    tab !== "drill" ? onOpenCreate() : onOpenCreate(undefined, isSubjectScope ? scope : undefined);
 
   return (
     <div className="pw-shell" data-testid="practice-dashboard">
@@ -100,7 +327,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <nav
           ref={navRef}
           className={`pw-nav wb-sliding-track ${navGlider.visible ? "has-glider" : ""}`}
-          aria-label="练习器导航"
+          aria-label="统一练习导航"
         >
           {navGlider.visible && (
             <span
@@ -115,7 +342,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             aria-current={tab === "drill" ? "page" : undefined}
             onClick={() => setTab("drill")}
           >
-            <span>题库刷题</span>
+            <span>题库</span>
           </button>
           <button
             type="button"
@@ -132,7 +359,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             ref={sourceSwitchRef}
             className={`pw-source-switch wb-sliding-track ${sourceGlider.visible ? "has-glider" : ""}`}
             role="group"
-            aria-label="切换数据源"
+            aria-label="练习库"
           >
             {sourceGlider.visible && (
               <span
@@ -146,7 +373,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="pw-source-btn"
               aria-pressed={source === "mock"}
               onClick={() => {
-                setSelectedSubject("");
+                resetFilters();
                 onSwitchSource("mock");
               }}
             >
@@ -157,7 +384,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="pw-source-btn"
               aria-pressed={source === "vault"}
               onClick={() => {
-                setSelectedSubject("");
+                resetFilters();
                 onSwitchSource("vault");
               }}
             >
@@ -174,20 +401,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <button
             type="button"
             className="pw-icon-btn"
-            onClick={onRefresh}
-            title="重新扫描题库"
-            aria-label="重新扫描题库"
-            disabled={refreshing}
+            onClick={() => {
+              if (!refreshing) onRefresh();
+            }}
+            title="刷新题库"
+            aria-label="刷新题库"
+            aria-disabled={refreshing || undefined}
           >
-            <RefreshCw size={16} className={refreshing ? "pw-spin" : ""} />
+            <RefreshCw size={16} className={refreshing ? "pw-spin" : ""} aria-hidden="true" />
           </button>
         </div>
       </header>
 
       <main className="pw-main">
-        {/* === TAB 1: DRILL & OVERVIEW === */}
+        {/* === TAB 1: CALM SINGLE-LEVEL DECK LIST === */}
         {tab === "drill" ? (
           <>
+            <ProposalInbox source={source} onCommitted={() => onRefresh()} />
+
             {questionsList.length === 0 ? (
               <div className="pw-empty-box">
                 <p>题库中暂无题目。</p>
@@ -224,27 +455,382 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <button
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-sm"
-                    onClick={onResetMock}
-                    disabled={refreshing}
+                    onClick={() => {
+                      if (!refreshing) setConfirmResetMock(true);
+                    }}
+                    aria-disabled={refreshing || undefined}
                   >
-                    重置模拟进度
+                    重置模拟库…
                   </button>
                 </div>
+                {confirmResetMock ? (
+                  <div className="pw-empty-box" role="alertdialog" aria-label="重置模拟演练库？">
+                    <p>
+                      <strong>重置模拟演练库？</strong>
+                      模拟演练库的练习进度、演草记录、设置和路线图都会清空且无法恢复。
+                    </p>
+                    <div className="pw-btn-row">
+                      <button
+                        type="button"
+                        className="pw-btn pw-btn-ghost pw-btn-sm"
+                        aria-disabled={refreshing || undefined}
+                        onClick={() => {
+                          if (!refreshing) setConfirmResetMock(false);
+                        }}
+                      >
+                        保留数据
+                      </button>
+                      <button
+                        type="button"
+                        className="pw-btn pw-btn-primary pw-btn-sm"
+                        aria-disabled={refreshing || undefined}
+                        onClick={() => {
+                          if (refreshing) return;
+                          setConfirmResetMock(false);
+                          onResetMock();
+                        }}
+                      >
+                        重置模拟库
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
-            <RoadmapPanel
-              source={source}
-              questions={questionsList}
-              resetSignal={roadmapResetKey}
-              navigationRequest={roadmapNavigation}
-              onNavigationHandled={onRoadmapNavigationHandled}
-              onStartMilestone={(milestone, matched) =>
-                onStartSession("drill", milestone.title, matched, true, { skipAutoFsrs: true })
-              }
-              onOpenKnowledge={onOpenKnowledge}
-              onPrefetchSession={onPrefetchSession}
-            />
+            {allDecks.length > 0 ? (
+              <section className="pw-calm-section" aria-label="题库" data-testid="practice-bank">
+                <header className="pw-calm-toolbar">
+                  <h2>题库</h2>
+
+                  <div className="pw-calm-controls">
+                    <select
+                      className="pw-calm-select"
+                      aria-label="筛选范围"
+                      value={scope}
+                      onChange={(e) => {
+                        setScope(e.target.value);
+                        closeMenu();
+                      }}
+                    >
+                      <option value={SCOPE_ENROLLED}>已加入「开始」</option>
+                      <option value={SCOPE_ALL}>全部题组</option>
+                      {subjectsList.map((s) => (
+                        <option key={s.subject} value={s.subject}>
+                          {s.subject}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="pw-calm-select"
+                      aria-label="筛选策略"
+                      value={strategyFilter}
+                      onChange={(e) => {
+                        setStrategyFilter(e.target.value as StrategyFilter);
+                        closeMenu();
+                      }}
+                    >
+                      <option value="all">全部策略</option>
+                      <option value="fsrs">FSRS</option>
+                      <option value="mixed">混合</option>
+                      <option value="once">只练一次</option>
+                    </select>
+
+                    <label className="pw-calm-search">
+                      <Search size={13} aria-hidden="true" />
+                      <input
+                        ref={deckSearchInputRef}
+                        type="search"
+                        placeholder="搜索题组"
+                        aria-label="搜索题组"
+                        value={deckQuery}
+                        onChange={(e) => {
+                          setDeckQuery(e.target.value);
+                          closeMenu();
+                        }}
+                      />
+                    </label>
+
+                    {onStartApproachDrill && visibleApproachQueue.length > 0 ? (
+                      <button
+                        type="button"
+                        className="pw-btn pw-btn-ghost pw-btn-sm"
+                        data-testid="approach-drill-trigger"
+                        onPointerDown={onPrefetchApproach}
+                        onClick={() => onStartApproachDrill(visibleApproachQueue)}
+                      >
+                        思路快练（{visibleApproachQueue.length}）
+                      </button>
+                    ) : null}
+                  </div>
+                </header>
+
+                <div className="pw-calm-list" ref={deckListRef} data-testid="practice-decks">
+                  {visibleDecks.length === 0 ? (
+                    scope === SCOPE_ENROLLED && !normalizedQuery && strategyFilter === "all" ? (
+                      <div className="pw-calm-empty">
+                        <p>还没有题组加入「开始」。</p>
+                        <button
+                          ref={emptyBrowseBtnRef}
+                          type="button"
+                          className="pw-calm-link-btn"
+                          onClick={() => {
+                            setScope(SCOPE_ALL);
+                            closeMenu();
+                          }}
+                        >
+                          查看全部题组
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="pw-calm-empty-text">没有匹配的题组</p>
+                    )
+                  ) : (
+                    visibleDecks.map((deck, deckIdx) => {
+                      const deckQuestions = questionsBySource.get(deck.sourcePath) ?? [];
+                      const deckApproachQueue = buildApproachQueue(deckQuestions);
+                      const fsrsQueue = buildDeckFsrsQueue(
+                        questionsList,
+                        data.state.progress,
+                        deck.sourcePath,
+                      );
+                      const isEnrolled = enrolledSet.has(deck.sourcePath);
+                      const isMenuOpen = openMenuPath === deck.sourcePath;
+                      const isConfirming = confirmDeletePath === deck.sourcePath;
+                      const isDeleting = deletingPath === deck.sourcePath;
+                      const {
+                        kind: strategyKind,
+                        fsrsPlannedCount,
+                        label: strategyLabel,
+                      } = deckStrategies.get(deck.sourcePath) ??
+                      getDeckStrategy(deckQuestions, data.state.progress);
+
+                      return (
+                        <div
+                          key={deck.sourcePath}
+                          className={`pw-calm-row ${isMenuOpen ? "is-menu-open" : ""}`}
+                          data-enrolled={isEnrolled ? "true" : "false"}
+                          data-strategy={strategyKind}
+                        >
+                          <button
+                            type="button"
+                            className="pw-calm-row-main"
+                            data-deck-path={deck.sourcePath}
+                            disabled={deckQuestions.length === 0}
+                            onPointerDown={onPrefetchSession}
+                            onClick={() =>
+                              onStartSession(
+                                "drill",
+                                `${deck.subject} · ${deck.deck}`,
+                                deckQuestions,
+                                true,
+                                { skipAutoFsrs: true },
+                              )
+                            }
+                          >
+                            <span className="pw-calm-row-title">{deck.deck}</span>
+                            <span className="pw-calm-row-meta">
+                              {showSubjectMeta ? (
+                                <span className="pw-calm-row-subject">{deck.subject}</span>
+                              ) : null}
+                              <span
+                                className={`pw-calm-strategy is-${strategyKind}`}
+                                title={
+                                  strategyKind === "fsrs"
+                                    ? "长期记忆（FSRS 调度）"
+                                    : strategyKind === "mixed"
+                                      ? `混合：${fsrsPlannedCount} 题在 FSRS，${deckQuestions.length - fsrsPlannedCount} 题只练一次`
+                                      : "只练一次（不进入 FSRS）"
+                                }
+                              >
+                                {strategyLabel}
+                              </span>
+                              <span className="pw-calm-row-count">{deck.total} 题</span>
+                            </span>
+                          </button>
+
+                          <div
+                            className="pw-calm-menu-wrap"
+                            ref={isMenuOpen ? openMenuRef : undefined}
+                          >
+                            <button
+                              ref={isMenuOpen ? openMenuTriggerRef : undefined}
+                              type="button"
+                              className="pw-calm-more-btn"
+                              aria-label={`更多操作：${deck.deck}`}
+                              aria-haspopup="menu"
+                              aria-expanded={isMenuOpen}
+                              onClick={(e) => {
+                                if (isMenuOpen) {
+                                  closeMenu(true);
+                                } else {
+                                  openMenuTriggerRef.current = e.currentTarget;
+                                  setOpenMenuPath(deck.sourcePath);
+                                  setConfirmDeletePath(null);
+                                }
+                              }}
+                            >
+                              <MoreHorizontal size={16} aria-hidden="true" />
+                            </button>
+
+                            {isMenuOpen ? (
+                              <div
+                                ref={openMenuListRef}
+                                className="pw-calm-menu"
+                                role="menu"
+                                tabIndex={-1}
+                                aria-label={deck.deck}
+                                onKeyDown={(e) =>
+                                  handleMenuKeyDown(e, openMenuListRef.current, () =>
+                                    closeMenu(true),
+                                  )
+                                }
+                              >
+                                {isConfirming && source === "vault" && onDeleteDeck ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="pw-calm-menu-item is-danger"
+                                      aria-disabled={isDeleting || undefined}
+                                      onClick={() => {
+                                        if (deletingPath) return;
+                                        const fallbackDeck =
+                                          visibleDecks[deckIdx + 1]?.sourcePath ??
+                                          visibleDecks[deckIdx - 1]?.sourcePath ??
+                                          null;
+                                        setDeletingPath(deck.sourcePath);
+                                        let deletedOk = false;
+                                        void onDeleteDeck(deck.sourcePath)
+                                          .then(() => {
+                                            deletedOk = true;
+                                          })
+                                          .catch(() => {})
+                                          .finally(() => {
+                                            setDeletingPath((cur) =>
+                                              cur === deck.sourcePath ? null : cur,
+                                            );
+                                            setConfirmDeletePath((cur) =>
+                                              cur === deck.sourcePath ? null : cur,
+                                            );
+                                            setOpenMenuPath((cur) =>
+                                              cur === deck.sourcePath ? null : cur,
+                                            );
+                                            window.requestAnimationFrame(() => {
+                                              if (deletedOk) {
+                                                const neighbor = fallbackDeck
+                                                  ? deckListRef.current?.querySelector<HTMLElement>(
+                                                      `.pw-calm-row-main[data-deck-path="${CSS.escape(fallbackDeck)}"]`,
+                                                    )
+                                                  : null;
+                                                restoreFocus(
+                                                  neighbor ?? emptyBrowseBtnRef.current,
+                                                  deckSearchInputRef.current,
+                                                );
+                                              } else {
+                                                restoreFocus(
+                                                  openMenuTriggerRef.current,
+                                                  deckSearchInputRef.current,
+                                                );
+                                              }
+                                            });
+                                          });
+                                      }}
+                                    >
+                                      <span className="wb-btn-label-stack">
+                                        <span className={isDeleting ? "is-hidden" : undefined}>
+                                          移入回收站
+                                        </span>
+                                        {isDeleting ? (
+                                          <span className="wb-btn-pending">
+                                            <span className="wb-btn-spinner" aria-hidden="true" />
+                                            移入中…
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="pw-calm-menu-item"
+                                      aria-disabled={isDeleting || undefined}
+                                      onClick={() => {
+                                        if (!isDeleting) setConfirmDeletePath(null);
+                                      }}
+                                    >
+                                      保留题组
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    {fsrsQueue.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="pw-calm-menu-item"
+                                        onPointerDown={onPrefetchSession}
+                                        onClick={() => {
+                                          closeMenu();
+                                          onStartSession(
+                                            "fsrs",
+                                            `${deck.subject} · ${deck.deck}`,
+                                            fsrsQueue,
+                                            true,
+                                            { skipAutoFsrs: false },
+                                          );
+                                        }}
+                                      >
+                                        开始 FSRS 复习（{fsrsQueue.length}）
+                                      </button>
+                                    ) : null}
+                                    {onStartApproachDrill && deckApproachQueue.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="pw-calm-menu-item"
+                                        onPointerDown={onPrefetchApproach}
+                                        onClick={() => {
+                                          closeMenu();
+                                          onStartApproachDrill(deckApproachQueue);
+                                        }}
+                                      >
+                                        思路快练（{deckApproachQueue.length}）
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="pw-calm-menu-item"
+                                      onClick={() => toggleDeckInStart(deck.sourcePath)}
+                                    >
+                                      {isEnrolled ? "移出「开始」" : "加入「开始」"}
+                                    </button>
+                                    {source === "vault" && onDeleteDeck ? (
+                                      <>
+                                        <div className="pw-calm-menu-sep" role="separator" />
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          className="pw-calm-menu-item is-danger"
+                                          onClick={() => setConfirmDeletePath(deck.sourcePath)}
+                                        >
+                                          移入回收站…
+                                        </button>
+                                      </>
+                                    ) : null}
+                                  </>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            ) : null}
           </>
         ) : null}
 
@@ -261,7 +847,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <div className="pw-setting-rows">
                 <label className="pw-setting-row">
                   <div>
-                    <strong>自动将错题加入记忆卡</strong>
+                    <strong>错题自动加入 FSRS</strong>
                   </div>
                   <input
                     type="checkbox"
@@ -285,10 +871,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <strong>FSRS 评分按钮档位</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="FSRS 评分按钮档位">
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.ratingMode === "two" ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.ratingMode === "two"}
                       onClick={() => onUpdateSettings({ ratingMode: "two" })}
                     >
                       两档
@@ -296,6 +883,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.ratingMode === "four" ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.ratingMode === "four"}
                       onClick={() => onUpdateSettings({ ratingMode: "four" })}
                     >
                       四档
@@ -308,19 +896,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="pw-card">
               <div className="pw-card-subhead">
                 <h3>
-                  <PenTool size={16} /> 手绘板与书写习惯
+                  <PenTool size={16} /> 数位板与书写习惯
                 </h3>
               </div>
 
               <div className="pw-setting-rows">
                 <div className="pw-setting-row">
                   <div>
-                    <strong>手写工作区布局</strong>
+                    <strong>演草纸位置</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="演草纸位置">
                     <button
                       type="button"
                       className={`pw-chip ${(data.state.settings.handedness ?? "right") === "right" ? "is-active" : ""}`}
+                      aria-pressed={(data.state.settings.handedness ?? "right") === "right"}
                       onClick={() => onUpdateSettings({ handedness: "right" })}
                     >
                       右手
@@ -328,6 +917,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.handedness === "left" ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.handedness === "left"}
                       onClick={() => onUpdateSettings({ handedness: "left" })}
                     >
                       左手
@@ -339,7 +929,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <strong>防误触与输入模式</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="防误触与输入模式">
                     {(
                       [
                         ["auto", "自动"],
@@ -351,6 +941,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         key={val}
                         type="button"
                         className={`pw-chip ${(data.state.settings.penOnlyMode ?? "auto") === val ? "is-active" : ""}`}
+                        aria-pressed={(data.state.settings.penOnlyMode ?? "auto") === val}
                         onClick={() => onUpdateSettings({ penOnlyMode: val })}
                       >
                         {label}
@@ -363,10 +954,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <strong>手写笔侧键功能</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="手写笔侧键功能">
                     <button
                       type="button"
                       className={`pw-chip ${(data.state.settings.barrelAction ?? "eraser") === "eraser" ? "is-active" : ""}`}
+                      aria-pressed={(data.state.settings.barrelAction ?? "eraser") === "eraser"}
                       onClick={() => onUpdateSettings({ barrelAction: "eraser" })}
                     >
                       橡皮
@@ -374,6 +966,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.barrelAction === "pan" ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.barrelAction === "pan"}
                       onClick={() => onUpdateSettings({ barrelAction: "pan" })}
                     >
                       平移
@@ -383,20 +976,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                 <div className="pw-setting-row">
                   <div>
-                    <strong>蓝牙小板稳笔防抖</strong>
+                    <strong>笔迹防抖</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="笔迹防抖">
                     {(
                       [
                         ["off", "关闭"],
                         ["light", "轻度"],
-                        ["smooth", "小板加强"],
+                        ["smooth", "加强"],
                       ] as const
                     ).map(([val, label]) => (
                       <button
                         key={val}
                         type="button"
                         className={`pw-chip ${(data.state.settings.inkStabilizer ?? "smooth") === val ? "is-active" : ""}`}
+                        aria-pressed={(data.state.settings.inkStabilizer ?? "smooth") === val}
                         onClick={() => onUpdateSettings({ inkStabilizer: val })}
                       >
                         {label}
@@ -409,10 +1003,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <strong>演草纸大小</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="演草纸大小">
                     <button
                       type="button"
                       className={`pw-chip ${(data.state.settings.inkSheetMode ?? "fit") === "fit" ? "is-active" : ""}`}
+                      aria-pressed={(data.state.settings.inkSheetMode ?? "fit") === "fit"}
                       onClick={() => onUpdateSettings({ inkSheetMode: "fit" })}
                     >
                       铺满书写区
@@ -420,6 +1015,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.inkSheetMode === "physical" ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.inkSheetMode === "physical"}
                       onClick={() => onUpdateSettings({ inkSheetMode: "physical" })}
                     >
                       1:1 实体尺寸
@@ -429,19 +1025,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                 <div className="pw-setting-row">
                   <div>
-                    <strong>手绘板摆放方向</strong>
+                    <strong>数位板摆放方向</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="数位板摆放方向">
                     <button
                       type="button"
                       className={`pw-chip ${(data.state.settings.tabletOrientation ?? "landscape") === "landscape" ? "is-active" : ""}`}
+                      aria-pressed={
+                        (data.state.settings.tabletOrientation ?? "landscape") === "landscape"
+                      }
                       onClick={() => onUpdateSettings({ tabletOrientation: "landscape" })}
                     >
-                      正常横放
+                      横放
                     </button>
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.tabletOrientation === "portrait" && (data.state.settings.tabletPortraitRotation ?? 90) === 90 ? "is-active" : ""}`}
+                      aria-pressed={
+                        data.state.settings.tabletOrientation === "portrait" &&
+                        (data.state.settings.tabletPortraitRotation ?? 90) === 90
+                      }
                       onClick={() =>
                         onUpdateSettings({
                           tabletOrientation: "portrait",
@@ -454,6 +1057,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.tabletOrientation === "portrait" && data.state.settings.tabletPortraitRotation === 270 ? "is-active" : ""}`}
+                      aria-pressed={
+                        data.state.settings.tabletOrientation === "portrait" &&
+                        data.state.settings.tabletPortraitRotation === 270
+                      }
                       onClick={() =>
                         onUpdateSettings({
                           tabletOrientation: "portrait",
@@ -468,12 +1075,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                 <div className="pw-setting-row">
                   <div>
-                    <strong>自动锁在演草纸内</strong>
+                    <strong>数位板自动锁定到演草纸</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="数位板自动锁定到演草纸">
                     <button
                       type="button"
                       className={`pw-chip ${(data.state.settings.otdAutoLock ?? true) ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.otdAutoLock ?? true}
                       onClick={() => onUpdateSettings({ otdAutoLock: true })}
                     >
                       开启
@@ -481,6 +1089,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <button
                       type="button"
                       className={`pw-chip ${data.state.settings.otdAutoLock === false ? "is-active" : ""}`}
+                      aria-pressed={data.state.settings.otdAutoLock === false}
                       onClick={() => onUpdateSettings({ otdAutoLock: false })}
                     >
                       关闭
@@ -492,7 +1101,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div>
                     <strong>默认演草纸样式</strong>
                   </div>
-                  <div className="pw-pill-row">
+                  <div className="pw-pill-row" role="group" aria-label="默认演草纸样式">
                     {(
                       [
                         ["dot", "点阵"],
@@ -505,6 +1114,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         key={val}
                         type="button"
                         className={`pw-chip ${(data.state.settings.defaultPaper ?? "dot") === val ? "is-active" : ""}`}
+                        aria-pressed={(data.state.settings.defaultPaper ?? "dot") === val}
                         onClick={() => onUpdateSettings({ defaultPaper: val })}
                       >
                         {label}
@@ -542,7 +1152,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <code>{data.server.statePath}</code>
                 </div>
                 <div>
-                  <span>当前监听</span>
+                  <span>本机地址</span>
                   <code>
                     http://{data.server.host}:{data.server.port}
                   </code>

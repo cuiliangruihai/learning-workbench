@@ -31,9 +31,16 @@ function select(files) {
       scope.rust = true;
     } else if (path === 'web/tests/desktop-commands.json') {
       scope.code = scope.rust = true;
-    } else if (path.startsWith('packages/ink-kit/native/')) {
+    } else if (
+      path.startsWith('packages/ink-kit/native/') ||
+      path.startsWith('apps/quick-ink/tests/')
+    ) {
       scope.code = scope.native = true;
-    } else if (path.startsWith('apps/quick-ink/macos/')) {
+    } else if (
+      path.startsWith('apps/quick-ink/macos/') ||
+      path.startsWith('apps/markdown/') ||
+      path.startsWith('packages/mac-webview/')
+    ) {
       scope.native = true;
     } else if (path.startsWith('packages/ink-kit/src/')) {
       scope.code = scope.browser = true;
@@ -54,6 +61,31 @@ function select(files) {
       )
     ) {
       scope.code = scope.browser = true;
+    } else if (
+      path === 'scripts/typecheck.mjs' ||
+      path === 'scripts/format-check.mjs'
+    ) {
+      scope.code = true;
+    } else if (path === 'scripts/run-e2e.mjs') {
+      scope.code = scope.browser = true;
+    } else if (path === 'scripts/run-mutation.mjs') {
+      scope.code = scope.contracts = true;
+    } else if (path === 'scripts/vite-lucide-direct.mjs') {
+      scope.code = scope.browser = scope.native = true;
+    } else if (path === 'scripts/test-ipc.mjs') {
+      scope.code = scope.rust = true;
+    } else if (path === 'scripts/build-desktop.mjs') {
+      scope.code = scope.rust = true;
+    } else if (
+      [
+        'scripts/build-app-icons.mjs',
+        'scripts/build-quick-ink.mjs',
+        'scripts/build-webview-app.mjs',
+        'scripts/build-markdown.mjs',
+        'scripts/test-markdown.mjs',
+      ].includes(path)
+    ) {
+      scope.code = scope.native = true;
     } else if (path.startsWith('server/')) {
       scope.code = scope.contracts = true;
       if (!path.endsWith('.test.mjs')) scope.browser = true;

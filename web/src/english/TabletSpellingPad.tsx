@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, Pencil } from "lucide-react";
+import { isCoarsePointer, isInteractiveTarget, restoreFocus } from "@/design-system";
 import {
   createEmptyInkDocument,
   InkEngine,
@@ -41,6 +42,7 @@ export interface TabletSpellingPadProps {
   submitted: SpellingSubmission | null;
   submitting: boolean;
   rewriteCompleted: boolean;
+  isLastTask?: boolean;
   onSubmit: (submission: SpellingAnswer) => void;
   onRewriteComplete: () => void;
   onContinue?: () => void;
@@ -65,6 +67,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
   submitted,
   submitting,
   rewriteCompleted,
+  isLastTask = false,
   onSubmit,
   onRewriteComplete,
   onContinue,
@@ -75,9 +78,14 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
   const engineRef = useRef<InkEngine | null>(null);
   const keyboardInputRef = useRef<HTMLInputElement | null>(null);
   const editInputRef = useRef<HTMLInputElement | null>(null);
+  const editTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const baseId = useId();
+  const keyboardFormId = `${baseId}-keyboard-form`;
+  const keyboardFeedbackId = `${baseId}-keyboard-feedback`;
 
   const [engineState, setEngineState] = useState<InkEngineState | null>(null);
   const [keyboardText, setKeyboardText] = useState("");
+  const [keyboardError, setKeyboardError] = useState<string | null>(null);
   const [showGhostHint, setShowGhostHint] = useState(false);
   const [otdAutoLock, setOtdAutoLock] = useState(true);
 
@@ -119,7 +127,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     syncKey: `${task.id}|${submitted ? `${submitted.via}:${submitted.isCorrect}` : "open"}|${isRewritePhase}`,
     syncKeyDelayMs: 80,
     clientIdPrefix: "eng-spell",
-    defaultErrorMessage: "数位板锁定失败",
+    defaultErrorMessage: "无法锁定数位板区域",
     onLockError: () => setOtdAutoLock(false),
   });
 
@@ -130,20 +138,54 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
 
   const canSubmitInk = !submitting && (hasStrokes || Boolean(ocr.recognizedText.trim()));
   const checkRewrite = useCallback(
-    (answer: string) => {
+    (answer: string): boolean => {
       if (normalizeSpellingCompare(answer) === normalizeSpellingCompare(task.correct_answer)) {
+        setKeyboardError(null);
         onRewriteComplete();
+        return true;
       }
+      return false;
     },
     [onRewriteComplete, task.correct_answer],
+  );
+
+  const validateKeyboardValue = useCallback(
+    (raw: string): string | null => {
+      const trimmed = raw.trim();
+      if (!trimmed) return isRewritePhase ? "请按正确拼写重写" : "请输入英文拼写";
+      if (
+        isRewritePhase &&
+        normalizeSpellingCompare(trimmed) !== normalizeSpellingCompare(task.correct_answer)
+      ) {
+        return "拼写不一致，请按上方正确拼写重写";
+      }
+      return null;
+    },
+    [isRewritePhase, task.correct_answer],
   );
 
   const handleSubmitAttempt = useCallback(async () => {
     if (isLockedReadOnly || submitting) return;
     const keyboard = inputMode === "keyboard";
+    if (keyboard) {
+      const err = validateKeyboardValue(keyboardText);
+      if (err) {
+        setKeyboardError(err);
+        keyboardInputRef.current?.focus();
+        return;
+      }
+      setKeyboardError(null);
+    }
     const userAnswer = keyboard ? keyboardText.trim() : await resolveAnswerForSubmit(hasStrokes);
     if (!userAnswer) return;
-    if (isRewritePhase) return checkRewrite(userAnswer);
+    if (isRewritePhase) {
+      const matched = checkRewrite(userAnswer);
+      if (!matched && keyboard) {
+        setKeyboardError("拼写不一致，请按上方正确拼写重写");
+        keyboardInputRef.current?.focus();
+      }
+      return;
+    }
     onSubmit({ userAnswer, via: keyboard ? "keyboard" : "ocr" });
   }, [
     checkRewrite,
@@ -155,6 +197,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     onSubmit,
     resolveAnswerForSubmit,
     submitting,
+    validateKeyboardValue,
   ]);
 
   const handleSkipUnknown = useCallback(() => {
@@ -172,14 +215,14 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     isLockedReadOnly
       ? {
           id: "next",
-          label: "下一题",
+          label: isLastTask ? "完成本轮" : "下一题",
           angleDeg: -90,
           tone: "accent",
           disabled: !onContinue,
         }
       : {
           id: "submit",
-          label: isRewritePhase ? "确认重写" : "提交",
+          label: isRewritePhase ? "核对重写" : "提交拼写",
           angleDeg: -90,
           tone: "accent",
           disabled: !canSubmitInk,
@@ -193,14 +236,14 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     isLockedReadOnly
       ? {
           id: "audio",
-          label: "发音",
+          label: "播放发音",
           angleDeg: 90,
           disabled: !onPlayAudio,
         }
       : isRewritePhase
         ? {
             id: "ghost",
-            label: "临摹",
+            label: showGhostHint ? "隐藏临摹" : "显示临摹",
             angleDeg: 90,
           }
         : {
@@ -274,6 +317,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       defaultPaper: "blank",
       penOnlyMode: "auto",
       barrelAction: "eraser",
+      quickShape: false,
       stabilizer: "smooth",
       canvasLocked: true,
       singlePage: true,
@@ -327,6 +371,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
   useEffect(() => {
     clearCanvas();
     setKeyboardText("");
+    setKeyboardError(null);
     setShowGhostHint(false);
     closeRadialMenu();
   }, [task.id, clearCanvas, closeRadialMenu]);
@@ -335,6 +380,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
     if (!isRewritePhase) return;
     clearCanvas();
     setKeyboardText("");
+    setKeyboardError(null);
   }, [isRewritePhase, clearCanvas]);
 
   useEffect(() => {
@@ -343,27 +389,28 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       return;
     }
     const onDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab") {
-        e.preventDefault();
+      if (e.key === "Alt") {
         setShowGhostHint(true);
       }
     };
     const onUp = (e: KeyboardEvent) => {
-      if (e.key === "Tab") {
-        e.preventDefault();
+      if (e.key === "Alt") {
         setShowGhostHint(false);
       }
     };
-    window.addEventListener("keydown", onDown, true);
-    window.addEventListener("keyup", onUp, true);
+    const onBlur = () => setShowGhostHint(false);
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onDown, true);
-      window.removeEventListener("keyup", onUp, true);
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, [isRewritePhase]);
 
   useEffect(() => {
-    if (inputMode === "keyboard" && !isLockedReadOnly) {
+    if (inputMode === "keyboard" && !isLockedReadOnly && !isCoarsePointer()) {
       window.setTimeout(() => keyboardInputRef.current?.focus(), 0);
     }
   }, [inputMode, task.id, isRewritePhase, isLockedReadOnly]);
@@ -398,7 +445,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       } else if (key === "c") {
         e.preventDefault();
         clearCanvas();
-      } else if (e.key === "Enter" && canSubmitInk) {
+      } else if (e.key === "Enter" && canSubmitInk && !isInteractiveTarget(target)) {
         e.preventDefault();
         void handleSubmitAttempt();
       }
@@ -424,64 +471,96 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       <button
         type="button"
         className="eng-cand-chip is-good"
-        disabled={submitting}
-        onClick={() =>
+        aria-disabled={submitting || undefined}
+        onClick={() => {
+          if (submitting) return;
           onSubmit({
             userAnswer: task.correct_answer,
             via: "self-grade",
             selfRating: "success",
-          })
-        }
+          });
+        }}
       >
         写对了
       </button>
       <button
         type="button"
         className="eng-cand-chip is-bad"
-        disabled={submitting}
-        onClick={() =>
+        aria-disabled={submitting || undefined}
+        onClick={() => {
+          if (submitting) return;
           onSubmit({
             userAnswer: ocr.recognizedText,
             via: "self-grade",
             selfRating: "failed",
-          })
-        }
+          });
+        }}
       >
         写错了
       </button>
     </>
   );
 
+  const closeOcrEdit = useCallback(
+    (restore = true) => {
+      ocr.setEditing(false);
+      if (restore) {
+        window.requestAnimationFrame(() => restoreFocus(editTriggerRef.current));
+      }
+    },
+    [ocr],
+  );
+
   function renderOcrFeedback() {
     if (ocr.loading) return <span className="eng-ocr-hint is-accent">识别中…</span>;
     if (ocr.error) {
       return (
-        <span className="eng-ocr-hint is-error" role="alert">
-          {ocr.error}
-        </span>
+        <div className="eng-ocr-result-group">
+          <span className="eng-ocr-hint is-error" role="alert">
+            {ocr.error}
+          </span>
+          <button type="button" className="eng-link-muted" onClick={clearCanvas}>
+            重画
+          </button>
+          {!isRewritePhase && selfGradeButtons}
+        </div>
       );
     }
     if (ocr.editing) {
       return (
-        <input
-          ref={editInputRef}
-          type="text"
-          className="eng-ocr-edit-input"
-          value={ocr.recognizedText}
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          onChange={(e) => ocr.setRecognizedText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              ocr.setEditing(false);
-              void handleSubmitAttempt();
-            } else if (e.key === "Escape") {
-              ocr.setEditing(false);
-            }
+        <form
+          className="eng-ocr-edit-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            closeOcrEdit(false);
+            void handleSubmitAttempt();
           }}
-        />
+        >
+          <input
+            ref={editInputRef}
+            type="text"
+            className="eng-ocr-edit-input"
+            aria-label="修改识别结果"
+            value={ocr.recognizedText}
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => ocr.setRecognizedText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                closeOcrEdit(true);
+              }
+            }}
+          />
+          <button type="submit" className="eng-cand-chip is-good">
+            完成
+          </button>
+          <button type="button" className="eng-cand-chip" onClick={() => closeOcrEdit(true)}>
+            取消
+          </button>
+        </form>
       );
     }
     if (ocr.recognizedText) {
@@ -491,11 +570,12 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
             {ocr.recognizedText}
           </strong>
           <button
+            ref={editTriggerRef}
             type="button"
             className="eng-icon-ghost"
             onClick={() => ocr.setEditing(true)}
-            title="改字"
-            aria-label="改字"
+            title="修改识别结果"
+            aria-label="修改识别结果"
           >
             <Pencil size={12.5} aria-hidden="true" />
           </button>
@@ -527,11 +607,13 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
       );
     }
     if (!hasStrokes) return null;
-    if (ocr.pendingCountdown) return <span className="eng-ocr-hint">识别中…</span>;
+    if (ocr.pendingCountdown) return null;
     if (!ocr.result || ocr.result.text) return null;
     return (
       <div className="eng-ocr-result-group">
-        <span className="eng-ocr-hint">未认清</span>
+        <span className="eng-ocr-hint">
+          {isRewritePhase ? "未能识别，重画或切到键盘。" : "未能识别，重画或自评。"}
+        </span>
         {!isRewritePhase && selfGradeButtons}
       </div>
     );
@@ -586,7 +668,7 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
             </span>
           ) : (
             <span className="eng-rewrite-hint">
-              重写一遍 · <kbd>Tab</kbd>
+              重写一遍 · 按住 <kbd>Alt</kbd> 临摹
             </span>
           )}
         </div>
@@ -640,6 +722,8 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
           </div>
         ) : (
           <form
+            id={keyboardFormId}
+            noValidate
             className="eng-keyboard-form"
             onSubmit={(e) => {
               e.preventDefault();
@@ -651,17 +735,33 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
               type="text"
               className="eng-keyboard-input"
               value={keyboardText}
-              disabled={isLockedReadOnly || submitting}
+              disabled={isLockedReadOnly}
+              readOnly={submitting}
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="off"
               spellCheck={false}
+              enterKeyHint="done"
               aria-label="拼写英文"
+              aria-invalid={Boolean(keyboardError) || undefined}
+              aria-describedby={keyboardFeedbackId}
               placeholder={isRewritePhase ? task.correct_answer : ""}
               onChange={(e) => {
                 const next = e.target.value;
                 setKeyboardText(next);
+                if (keyboardError) {
+                  const nextErr = validateKeyboardValue(next);
+                  if (!nextErr || (!isRewritePhase && next.trim())) {
+                    setKeyboardError(null);
+                  }
+                }
                 if (isRewritePhase) checkRewrite(next);
+              }}
+              onBlur={() => {
+                if (isLockedReadOnly || submitting) return;
+                if (keyboardText.trim()) {
+                  setKeyboardError(validateKeyboardValue(keyboardText));
+                }
               }}
             />
           </form>
@@ -669,12 +769,32 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
 
         {inputMode === "tablet" && tablet.lockError && (
           <div className="eng-pad-alert" role="alert">
-            {tablet.lockError}。按 L 重试
+            <span>
+              {tablet.lockError.replace(/。$/, "")}
+              {tablet.available ? "，按 L 重试。" : "，检查连接后重试。"}
+            </span>
+            {tablet.available && (
+              <button type="button" className="eng-link-muted" onClick={() => setOtdAutoLock(true)}>
+                重试
+              </button>
+            )}
           </div>
         )}
         {showPadFoot && (
           <div className="eng-pad-foot">
-            <div className="eng-pad-foot-left">{ocrFeedback}</div>
+            <div className="eng-pad-foot-left">
+              {inputMode === "keyboard" ? (
+                <p
+                  id={keyboardFeedbackId}
+                  className={`wb-field-feedback eng-pad-feedback ${keyboardError ? "is-error" : ""}`}
+                  role={keyboardError ? "alert" : undefined}
+                >
+                  {keyboardError ?? ""}
+                </p>
+              ) : (
+                ocrFeedback
+              )}
+            </div>
 
             {inputMode === "keyboard" && (
               <div className="eng-pad-foot-right">
@@ -682,19 +802,29 @@ export const TabletSpellingPad: React.FC<TabletSpellingPadProps> = ({
                   <button
                     type="button"
                     className="eng-link-muted"
-                    disabled={submitting}
+                    aria-disabled={submitting || undefined}
                     onClick={handleSkipUnknown}
                   >
                     不会
                   </button>
                 )}
                 <button
-                  type="button"
+                  type="submit"
+                  form={keyboardFormId}
                   className="eng-btn eng-btn-primary"
-                  disabled={submitting || !keyboardText.trim()}
-                  onClick={() => void handleSubmitAttempt()}
+                  aria-disabled={submitting || undefined}
                 >
-                  <span>{isRewritePhase ? "确认重写" : "提交"}</span>
+                  <span className="wb-btn-label-stack">
+                    <span className={submitting ? "is-hidden" : undefined}>
+                      {isRewritePhase ? "核对重写" : "提交拼写"}
+                    </span>
+                    {submitting ? (
+                      <span className="wb-btn-pending">
+                        <span className="wb-btn-spinner" aria-hidden="true" />
+                        <span className="wb-sr-only">提交中…</span>
+                      </span>
+                    ) : null}
+                  </span>
                 </button>
               </div>
             )}

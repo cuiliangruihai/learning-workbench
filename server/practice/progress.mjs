@@ -1,4 +1,8 @@
-import { createInitialFsrsState, scheduleFsrs } from './fsrs.mjs';
+import {
+  createInitialFsrsState,
+  scheduleFsrs,
+  upgradeLegacyFsrsState,
+} from './fsrs.mjs';
 
 const ATTEMPT_LIMIT = 40;
 
@@ -16,7 +20,7 @@ function ratingForAttempt(input, enqueueMistake) {
 export function applyAttempt(
   progress,
   input,
-  { id, now, autoEnqueueMistakes },
+  { id, now, autoEnqueueMistakes, preserveAllAttempts = false },
 ) {
   const attempt = {
     id,
@@ -36,9 +40,12 @@ export function applyAttempt(
     note: input.note?.trim() || undefined,
     durationMs: input.durationMs,
   };
+  const nextAttempts = preserveAllAttempts
+    ? [...progress.attempts, attempt]
+    : [...progress.attempts.slice(1 - ATTEMPT_LIMIT), attempt];
   const next = {
     ...progress,
-    attempts: [...progress.attempts.slice(1 - ATTEMPT_LIMIT), attempt],
+    attempts: nextAttempts,
   };
 
   const mistake = input.outcome === 'wrong' || input.outcome === 'partial';
@@ -60,6 +67,8 @@ export function applyAttempt(
       now,
       reason,
     );
+  } else if (progress.fsrs) {
+    next.fsrs = upgradeLegacyFsrsState(progress.fsrs);
   }
   return next;
 }
@@ -89,7 +98,7 @@ export function setFsrsEnabled(progress, enabled, defaultInFsrs, now) {
     const reason = defaultInFsrs ? 'default' : 'manual';
     return { ...progress, fsrs: createInitialFsrsState(now, reason, enabled) };
   }
-  const fsrs = { ...progress.fsrs, enabled };
+  const fsrs = { ...upgradeLegacyFsrsState(progress.fsrs), enabled };
   if (enabled && !fsrs.enqueuedReason) fsrs.enqueuedReason = 'manual';
   return { ...progress, fsrs };
 }

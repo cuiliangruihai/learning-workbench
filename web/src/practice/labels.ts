@@ -14,7 +14,7 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatRelativeTime(iso?: string): string {
-  if (!iso) return "尚未复习";
+  if (!iso) return "尚未练习";
   const diff = Date.now() - new Date(iso).getTime();
   if (diff < 60_000) return "刚刚";
   if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
@@ -33,5 +33,6 @@ export function formatDueTime(iso?: string): string {
   const hours = Math.round(mins / 60);
   if (hours < 24) return `${hours} 小时后`;
   const days = Math.round(diff / 86_400_000);
-  return `${days} 天后`;
+  if (days < 30) return `${days} 天后`;
+  return new Date(iso).toLocaleDateString("zh-CN");
 }

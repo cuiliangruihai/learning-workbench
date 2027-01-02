@@ -31,6 +31,7 @@
   color: var(--mw-fb-text);
   background: var(--mw-fb-bg);
   font-family: var(--mw-fb-font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .mw-folder-browser,
@@ -104,17 +105,20 @@
     transform var(--wb-dur-snap) var(--wb-spring-snappy);
 }
 
-.mw-fb-up-btn:hover:not(:disabled) {
-  background: var(--mw-fb-hover);
-  color: var(--mw-fb-text);
+@media (hover: hover) {
+  .mw-fb-up-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--mw-fb-hover);
+    color: var(--mw-fb-text);
+  }
 }
 
-.mw-fb-up-btn:active:not(:disabled) {
+.mw-fb-up-btn:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(0.9);
   transition-duration: var(--wb-dur-press);
 }
 
-.mw-fb-up-btn:disabled {
+.mw-fb-up-btn:disabled,
+.mw-fb-up-btn[aria-disabled="true"] {
   opacity: 0.32;
   cursor: default;
 }
@@ -124,9 +128,10 @@
 .mw-fb-item:focus-visible,
 .mw-fb-delete-btn:focus-visible,
 .mw-fb-context-item:focus-visible,
-.mw-confirm-btn:focus-visible {
-  outline: 2px solid var(--mw-fb-focus-ring);
-  outline-offset: -1px;
+.mw-confirm-btn:focus-visible,
+.mw-fb-canvas-filter input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--mw-fb-accent);
+  outline-offset: 2px;
 }
 
 .mw-fb-breadcrumbs {
@@ -141,6 +146,9 @@
 }
 
 .mw-fb-crumb {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   padding: 2px 6px;
   border: 0;
   border-radius: 5px;
@@ -149,13 +157,15 @@
   font: inherit;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--wb-dur-hover) var(--wb-ease-out-expo),
+    color var(--wb-dur-hover) var(--wb-ease-out-expo);
 }
 
-.mw-fb-crumb:hover {
-  background: var(--mw-fb-hover);
-  color: var(--mw-fb-text);
+@media (hover: hover) {
+  .mw-fb-crumb:hover {
+    background: var(--mw-fb-hover);
+    color: var(--mw-fb-text);
+  }
 }
 
 .mw-fb-crumb.is-current {
@@ -175,7 +185,7 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   padding: 8px 8px 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb-bg, rgba(128, 124, 114, 0.35)) transparent;
@@ -205,6 +215,7 @@
 .mw-fb-canvas-filter label {
   display: inline-flex;
   align-items: center;
+  min-height: 24px;
   gap: 6px;
   cursor: pointer;
   user-select: none;
@@ -218,7 +229,7 @@
 .mw-fb-entry {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
 }
 
 .mw-fb-item {
@@ -227,7 +238,7 @@
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 8px 10px 8px 8px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -243,8 +254,10 @@
     transform var(--wb-dur-snap) var(--wb-spring-snappy);
 }
 
-.mw-fb-item:hover {
-  background: var(--mw-fb-hover);
+@media (hover: hover) {
+  .mw-fb-item:hover {
+    background: var(--mw-fb-hover);
+  }
 }
 
 .mw-fb-item:active {
@@ -264,7 +277,7 @@
   place-items: center;
   flex: 0 0 18px;
   color: var(--mw-fb-muted);
-  transition: color 110ms ease;
+  transition: color var(--wb-dur-hover) var(--wb-ease-out-expo);
 }
 
 .mw-fb-item[aria-current="true"] .mw-fb-item-icon {
@@ -317,7 +330,7 @@
   border: 1px solid var(--mw-fb-border);
   background: color-mix(in srgb, var(--mw-fb-elevated) 72%, transparent);
   color: var(--mw-fb-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -335,25 +348,43 @@
   opacity: 0;
   cursor: pointer;
   transition:
-    opacity 110ms ease,
-    color 110ms ease,
-    background-color 110ms ease;
+    opacity var(--wb-dur-hover) var(--wb-ease-out-expo),
+    color var(--wb-dur-hover) var(--wb-ease-out-expo),
+    background-color var(--wb-dur-hover) var(--wb-ease-out-expo);
 }
 
-.mw-fb-entry:is(:hover, :focus-within) .mw-fb-delete-btn {
+.mw-fb-entry:focus-within .mw-fb-delete-btn {
   opacity: 1;
 }
 
-.mw-fb-delete-btn:hover,
+@media (hover: hover) {
+  .mw-fb-entry:hover .mw-fb-delete-btn {
+    opacity: 1;
+  }
+
+  .mw-fb-delete-btn:hover {
+    color: var(--mw-fb-danger);
+    background: color-mix(in srgb, var(--mw-fb-danger) 12%, transparent);
+  }
+}
+
 .mw-fb-delete-btn:focus-visible {
   color: var(--mw-fb-danger);
   background: color-mix(in srgb, var(--mw-fb-danger) 12%, transparent);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .mw-fb-delete-btn {
+    opacity: 1;
+  }
 }
 
 .mw-fb-empty {
   padding: 20px 12px;
   color: var(--mw-fb-muted);
   font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
 }
 
 /* Context Menu */
@@ -371,7 +402,7 @@
     0 2px 6px rgba(15, 14, 12, 0.08);
   color: var(--mw-fb-text);
   transform-origin: top left;
-  animation: wb-popover-pop var(--wb-dur-snap) var(--wb-spring-bouncy) backwards;
+  animation: wb-popover-pop var(--wb-dur-snap) var(--wb-spring-snappy) backwards;
 }
 
 .mw-fb-context-item {
@@ -393,8 +424,10 @@
     transform var(--wb-dur-snap) var(--wb-spring-snappy);
 }
 
-.mw-fb-context-item:hover {
-  background: var(--mw-fb-hover);
+@media (hover: hover) {
+  .mw-fb-context-item:hover {
+    background: var(--mw-fb-hover);
+  }
 }
 
 .mw-fb-context-item:active {
@@ -406,8 +439,10 @@
   color: var(--mw-fb-danger);
 }
 
-.mw-fb-context-item.is-danger:hover {
-  background: color-mix(in srgb, var(--mw-fb-danger) 12%, transparent);
+@media (hover: hover) {
+  .mw-fb-context-item.is-danger:hover {
+    background: color-mix(in srgb, var(--mw-fb-danger) 12%, transparent);
+  }
 }
 
 .mw-fb-context-sep {
@@ -440,7 +475,12 @@
   background: var(--mw-fb-elevated);
   color: var(--mw-fb-text);
   box-shadow: var(--mw-shadow-modal, 0 24px 60px rgba(0, 0, 0, 0.28));
-  animation: wb-modal-pop var(--wb-dur-open) var(--wb-spring-bouncy) backwards;
+  animation: wb-modal-pop var(--wb-dur-open) var(--wb-spring-settle) backwards;
+}
+
+.mw-confirm-modal > .mw-confirm-actions {
+  animation: wb-child-settle var(--wb-dur-move) var(--wb-ease-out-expo) var(--wb-follow-delay)
+    backwards;
 }
 
 .mw-confirm-title {
@@ -448,7 +488,6 @@
   font-size: 16px;
   font-weight: 600;
   line-height: 1.35;
-  letter-spacing: -0.01em;
   text-wrap: balance;
 }
 
@@ -462,8 +501,10 @@
 }
 
 .mw-confirm-error {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
   color: var(--mw-fb-danger);
 }
 
@@ -485,12 +526,20 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    filter 120ms ease;
+    background-color var(--wb-dur-fast) var(--wb-ease-out-expo),
+    filter var(--wb-dur-fast) var(--wb-ease-out-expo),
+    transform var(--wb-dur-snap) var(--wb-spring-snappy);
 }
 
-.mw-confirm-btn:hover:not(:disabled) {
-  background: var(--mw-fb-hover);
+.mw-confirm-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.96);
+  transition-duration: var(--wb-dur-press);
+}
+
+@media (hover: hover) {
+  .mw-confirm-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--mw-fb-hover);
+  }
 }
 
 .mw-confirm-btn.is-danger {
@@ -499,11 +548,33 @@
   color: #ffffff;
 }
 
-.mw-confirm-btn.is-danger:hover:not(:disabled) {
-  filter: brightness(0.94);
+@media (hover: hover) {
+  .mw-confirm-btn.is-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+    filter: brightness(0.94);
+  }
 }
 
-.mw-confirm-btn:disabled {
+.mw-confirm-btn:disabled,
+.mw-confirm-btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
+}
+
+@media (pointer: coarse) {
+  .mw-fb-up-btn,
+  .mw-fb-delete-btn {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .mw-fb-crumb,
+  .mw-fb-canvas-filter label,
+  .mw-fb-item,
+  .mw-fb-context-item,
+  .mw-confirm-btn {
+    min-height: 44px;
+    min-width: 44px;
+    height: auto;
+  }
 }

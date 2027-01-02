@@ -95,10 +95,17 @@ func clamp01(_ value: Double) -> Double {
   return value
 }
 
+let tabletAspectEpsilon = 0.015
+let tabletMinActiveFraction = 0.3
+
+func normalizeTabletRotation(_ rotation: Int) -> Int {
+  return ((rotation % 360) + 360) % 360
+}
+
 func mapNormalizedPoint(u: Double, v: Double, maxX: Double, maxY: Double, rotation: Int) -> (Double, Double) {
   let cu = clamp01(u)
   let cv = clamp01(v)
-  let normRot = ((rotation % 360) + 360) % 360
+  let normRot = normalizeTabletRotation(rotation)
   let nativePortrait = maxX > 0 && maxY > 0 && maxX < maxY
 
   if nativePortrait {
@@ -119,6 +126,35 @@ func mapNormalizedPoint(u: Double, v: Double, maxX: Double, maxY: Double, rotati
     default:
       return (cu, cv)
     }
+  }
+}
+
+func applyAspectRatioLock(
+  rx: Double,
+  ry: Double,
+  spanX: Double,
+  spanY: Double,
+  rotation: Int,
+  displayWidth: Double,
+  displayHeight: Double
+) -> (Double, Double) {
+  guard displayWidth > 0, displayHeight > 0 else { return (rx, ry) }
+  let longSide = max(spanX, spanY)
+  let shortSide = min(spanX, spanY)
+  guard longSide > 0, shortSide > 0 else { return (rx, ry) }
+  let normRot = normalizeTabletRotation(rotation)
+  let isPortrait = normRot == 90 || normRot == 270
+  let tabletRatio = isPortrait ? (shortSide / longSide) : (longSide / shortSide)
+  let targetRatio = displayWidth / displayHeight
+  guard abs(targetRatio - tabletRatio) / tabletRatio >= tabletAspectEpsilon else {
+    return (rx, ry)
+  }
+  if targetRatio > tabletRatio {
+    let activeFracY = max(tabletMinActiveFraction, tabletRatio / targetRatio)
+    return (rx, clamp01((ry - 0.5) / activeFracY + 0.5))
+  } else {
+    let activeFracX = max(tabletMinActiveFraction, targetRatio / tabletRatio)
+    return (clamp01((rx - 0.5) / activeFracX + 0.5), ry)
   }
 }
 
@@ -205,24 +241,16 @@ func flushDeviceReport(_ dev: PenReport) {
     rotation: lock.rotation
   )
 
-  if lock.lockAspectRatio && lock.width > 0 && lock.height > 0 {
-    let longSide = max(spanX, spanY)
-    let shortSide = min(spanX, spanY)
-    if longSide > 0 && shortSide > 0 {
-      let normRot = ((lock.rotation % 360) + 360) % 360
-      let isPortrait = normRot == 90 || normRot == 270
-      let tabletRatio = isPortrait ? (shortSide / longSide) : (longSide / shortSide)
-      let targetRatio = lock.width / lock.height
-      if abs(targetRatio - tabletRatio) / tabletRatio >= 0.015 {
-        if targetRatio > tabletRatio {
-          let activeFracY = max(0.3, tabletRatio / targetRatio)
-          ry = clamp01((ry - 0.5) / activeFracY + 0.5)
-        } else {
-          let activeFracX = max(0.3, targetRatio / tabletRatio)
-          rx = clamp01((rx - 0.5) / activeFracX + 0.5)
-        }
-      }
-    }
+  if lock.lockAspectRatio {
+    (rx, ry) = applyAspectRatioLock(
+      rx: rx,
+      ry: ry,
+      spanX: spanX,
+      spanY: spanY,
+      rotation: lock.rotation,
+      displayWidth: lock.width,
+      displayHeight: lock.height
+    )
   }
 
   // The right and bottom edges are exclusive for browser hit testing.
@@ -469,7 +497,7 @@ func installFlushObserver() {
 func ensureEmbeddedTabletMapperStarted() -> (ok: Bool, error: String?) {
   if state.started { return (true, nil) }
   if !CGPreflightPostEventAccess() || IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeDenied {
-    return (false, "需要在系统设置中开启「辅助功能」和「输入监控」权限以锁定蓝牙手绘板区域")
+    return (false, "需要在系统设置中开启「辅助功能」和「输入监控」权限以锁定蓝牙数位板区域")
   }
   let src = CGEventSource(stateID: .hidSystemState)
   src?.localEventsSuppressionInterval = 0.0
@@ -494,7 +522,7 @@ func lockEmbeddedBluetoothTablet(
 ) -> (ok: Bool, error: String?) {
   let initResult = ensureEmbeddedTabletMapperStarted()
   if !initResult.ok { return initResult }
-  guard width > 0, height > 0 else { return (false, "无效的画布区域") }
+  guard width > 0, height > 0 else { return (false, "画布区域无效，调整窗口大小后重试") }
   state.lock = LockConfig(
     left: left,
     top: top,
@@ -507,7 +535,7 @@ func lockEmbeddedBluetoothTablet(
   if !seizeAllDevices() {
     state.locked = false
     state.lock = nil
-    return (false, "未检测到已连接的蓝牙手绘板，或缺少「输入监控」权限")
+    return (false, "未检测到已连接的蓝牙数位板，检查蓝牙连接和「输入监控」权限后重试")
   }
   return (true, nil)
 }

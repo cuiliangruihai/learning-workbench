@@ -1,22 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { loadPanel } from "@/loadPanel";
+import { formatPracticeError } from "./api";
 import { CreateQuestionModal } from "./components/CreateQuestionModal";
 import { Dashboard } from "./components/Dashboard";
 import { KnowledgeDrawer } from "./components/KnowledgeDrawer";
+import { postStudyContext } from "./components/ProposalInbox";
 import type { ActiveSession } from "./components/SessionRunner";
 import "./practice.css";
-import { buildStrategyPlans, type LearningStrategyKey } from "./strategies";
-import type { PracticeSettings, QuestionType } from "./types";
+import { buildDeckFsrsQueue, buildStrategyPlans, type LearningStrategyKey } from "./strategies";
+import type { PracticeSettings, QuestionItem, QuestionType } from "./types";
 import type { Practice } from "./usePractice";
 import type { RemoteNavigationCommand } from "./useRemoteNavigation";
 
 const SessionRunner = loadPanel(() =>
   import("./components/SessionRunner").then((module) => module.SessionRunner),
 );
+const ApproachDrillRunner = loadPanel(() =>
+  import("./components/ApproachDrillRunner").then((module) => module.ApproachDrillRunner),
+);
 
 export interface InitialStrategyRequest {
-  key: LearningStrategyKey;
+  key: LearningStrategyKey | "today";
   token: number;
+  deckSourcePath?: string;
+  deckLabel?: string;
 }
 
 export interface PracticeViewProps {
@@ -40,6 +47,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 }) => {
   const { source, data, loading, refreshing, error } = practice;
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const [approachQuestions, setApproachQuestions] = useState<QuestionItem[] | null>(null);
   const [knowledgeTitle, setKnowledgeTitle] = useState<string | null>(null);
   const [createDefaults, setCreateDefaults] = useState<{
     kind?: QuestionType;
@@ -53,6 +61,52 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     if (!initialStrategy || !data) return;
     if (handledStrategyToken.current === initialStrategy.token) return;
     handledStrategyToken.current = initialStrategy.token;
+    if (initialStrategy.key === "fsrs" && initialStrategy.deckSourcePath) {
+      const deckQueue = buildDeckFsrsQueue(
+        data.questions,
+        data.state.progress,
+        initialStrategy.deckSourcePath,
+      );
+      if (deckQueue.length > 0) {
+        setActiveSession({
+          mode: "fsrs",
+          label: initialStrategy.deckLabel || deckQueue[0].deck,
+          questions: deckQueue,
+          hasFilter: true,
+          skipAutoFsrs: false,
+        });
+      }
+      onInitialStrategyHandled?.();
+      return;
+    }
+    if (initialStrategy.key === "today") {
+      const configured = new Set(data.state.settings.activeStudyDecks ?? []);
+      const configuredQuestions =
+        configured.size > 0 ? data.questions.filter((q) => configured.has(q.sourcePath)) : [];
+      if (configuredQuestions.length === 0) {
+        setActionError("尚未加入「开始」题组，在下方题库菜单中将题组加入「开始」。");
+        onInitialStrategyHandled?.();
+        return;
+      }
+      const configuredPlans = buildStrategyPlans(configuredQuestions, data.state);
+      const chosen =
+        configuredPlans.find((entry) => entry.key === "fsrs" && entry.queue.length > 0) ??
+        configuredPlans.find((entry) => entry.key === "once" && entry.queue.length > 0);
+      if (chosen && chosen.queue.length > 0) {
+        setActionError(null);
+        setActiveSession({
+          mode: chosen.sessionMode,
+          label: chosen.sessionLabel,
+          questions: chosen.queue,
+          hasFilter: true,
+          skipAutoFsrs: chosen.skipAutoFsrs,
+        });
+      } else {
+        setActionError("已加入「开始」的题组暂无待练题目，可直接点选题组重练或加入更多题组。");
+      }
+      onInitialStrategyHandled?.();
+      return;
+    }
     const plan = buildStrategyPlans(data.questions, data.state).find(
       (entry) => entry.key === initialStrategy.key,
     );
@@ -91,6 +145,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     }
 
     setActiveSession(null);
+    setApproachQuestions(null);
     setRoadmapNav(navigationRequest);
     onNavigationHandled?.(navigationRequest.id);
   }, [navigationRequest, source, loading, refreshing, data, onNavigationHandled]);
@@ -99,31 +154,63 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     void SessionRunner.preload();
   }, []);
 
+  const handlePrefetchApproach = useCallback(() => {
+    void ApproachDrillRunner.preload();
+  }, []);
+
+  useEffect(() => {
+    if (approachQuestions && approachQuestions.length > 0) {
+      void postStudyContext({
+        source,
+        view: "practice",
+        questionId: approachQuestions[0]?.id ?? null,
+        phase: "approach_drill",
+      });
+    } else if (!activeSession) {
+      void postStudyContext({
+        source,
+        view: "practice",
+        questionId: null,
+        phase: "idle",
+      });
+    }
+  }, [activeSession, approachQuestions, source]);
+
   function runAction(action: Promise<void>, fallback: string) {
     setActionError(null);
-    void action.catch((err) => setActionError(err instanceof Error ? err.message : fallback));
+    void action.catch((err) => setActionError(formatPracticeError(err, fallback)));
   }
 
   function handleUpdateSettings(patch: Partial<PracticeSettings>) {
-    runAction(practice.updateSettings(patch), "保存练习设置失败。");
+    runAction(practice.updateSettings(patch), "无法保存练习设置，重试一次。");
+  }
+
+  async function handleDeleteDeck(sourcePath: string) {
+    setActionError(null);
+    try {
+      await practice.deleteDeck(sourcePath);
+    } catch (err) {
+      setActionError(formatPracticeError(err, "无法将题组移入回收站，重试一次。"));
+      throw err;
+    }
   }
 
   return (
     <div className="pw-root" data-testid="practice-view">
       {loading && !data ? (
         <div className="pw-center-state">
-          <p className="pw-muted">正在加载题库与练习状态…</p>
+          <p className="pw-muted">正在加载题库…</p>
         </div>
       ) : error || !data ? (
         <div className="pw-center-state">
-          <h2>无法加载统一练习器</h2>
-          <p className="pw-muted">{error || "未知错误"}</p>
+          <h2>无法加载统一练习</h2>
+          <p className="pw-muted">{error || "未能连接练习服务，确认工作台服务已启动后重试。"}</p>
           <button
             type="button"
             className="pw-btn pw-btn-primary"
             onClick={() => void practice.reload(true)}
           >
-            重试连接
+            重新加载
           </button>
         </div>
       ) : (
@@ -134,7 +221,18 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             </div>
           ) : null}
 
-          {activeSession ? (
+          {approachQuestions ? (
+            <ApproachDrillRunner
+              questions={approachQuestions}
+              source={source}
+              onProgressChange={practice.applyProgress}
+              onSessionFinished={(summary) => void practice.recordSession(summary).catch(() => {})}
+              onExit={() => {
+                setApproachQuestions(null);
+                void practice.reload(false);
+              }}
+            />
+          ) : activeSession ? (
             <SessionRunner
               session={activeSession}
               source={source}
@@ -154,7 +252,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               onStartTransferVariant={(question) =>
                 setActiveSession({
                   mode: "drill",
-                  label: `迁移检验 / ${question.deck}`,
+                  label: `同类变式 · ${question.deck}`,
                   questions: [question],
                   hasFilter: true,
                 })
@@ -175,19 +273,27 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               onSwitchSource={practice.switchSource}
               onResetMock={practice.resetMock}
               onRefresh={() => void practice.reload(true)}
-              onStartSession={(mode, label, questions, hasFilter, options) =>
+              onStartSession={(mode, label, questions, hasFilter, options) => {
+                setApproachQuestions(null);
                 setActiveSession({
                   mode,
                   label,
                   questions,
                   hasFilter,
                   skipAutoFsrs: options?.skipAutoFsrs,
-                })
-              }
+                });
+              }}
+              onStartApproachDrill={(questions) => {
+                if (questions.length === 0) return;
+                setActiveSession(null);
+                setApproachQuestions(questions);
+              }}
               onOpenCreate={(kind, subject) => setCreateDefaults({ kind, subject })}
+              onDeleteDeck={handleDeleteDeck}
               onOpenKnowledge={(title) => setKnowledgeTitle(title)}
               onUpdateSettings={handleUpdateSettings}
               onPrefetchSession={handlePrefetchSession}
+              onPrefetchApproach={handlePrefetchApproach}
             />
           )}
 

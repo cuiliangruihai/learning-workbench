@@ -116,9 +116,9 @@ describe("快速切换笔记", () => {
     const { backend, type, enter, onSelectPath, input } = await setup();
     type("无匹配");
     enter();
-    expect(screen.queryByText("没有找到匹配结果")).toBeNull();
+    expect(screen.queryByText("没有匹配的笔记")).toBeNull();
     await runSearch();
-    expect(screen.getByText("没有找到匹配结果")).toBeVisible();
+    expect(screen.getByText("没有匹配的笔记")).toBeVisible();
     expect(input).toHaveFocus();
 
     vi.spyOn(backend, "searchVault").mockRejectedValueOnce(new Error("offline"));

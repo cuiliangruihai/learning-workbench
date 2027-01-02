@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { practiceApi } from "./api";
+import { formatPracticeError, practiceApi } from "./api";
 import type {
   BootstrapPayload,
   CreateQuestionInput,
@@ -12,6 +12,7 @@ import type {
 } from "./types";
 
 const SOURCE_KEY = "practice-workbench-source";
+const INACTIVE_LIBRARY_TTL_MS = 60_000;
 
 function storedSource(): DataSourceMode {
   try {
@@ -25,7 +26,7 @@ interface PracticeSnapshot {
   source: DataSourceMode;
   payload: PracticeOverview | BootstrapPayload | null;
   summaryOnly: boolean;
-  status: "loading" | "refreshing" | "idle";
+  status: "loading" | "refreshing" | "idle" | "releasing";
   error: string | null;
   scopeId: number;
   requestId: number;
@@ -48,7 +49,8 @@ export function usePractice(active = true) {
   });
   const latest = useRef(0);
   const { source, payload, summaryOnly, status, error, scopeId, requestId } = snapshot;
-  const data = payload && "questions" in payload ? payload : null;
+  // Callbacks in other panels can outlive the cache. Never expose the full payload there.
+  const data = active && payload && "questions" in payload ? payload : null;
   const api = practiceApi[source];
 
   const load = useCallback(
@@ -80,7 +82,7 @@ export function usePractice(active = true) {
               ? await practiceApi[target].overview(action === "refresh")
               : await practiceApi[target].bootstrap(action === "refresh", previous);
         if (id !== latest.current) return;
-        if (result.source !== target) throw new Error("题库来源不匹配，请重试。");
+        if (result.source !== target) throw new Error("返回的题库与当前选择不一致，重新加载重试。");
         setSnapshot((prev) => ({
           ...prev,
           payload: result,
@@ -95,11 +97,14 @@ export function usePractice(active = true) {
         }
       } catch (err) {
         if (id !== latest.current) return;
-        const fallback = action === "reset" ? "重置模拟数据失败" : "加载练习数据失败";
+        const fallback =
+          action === "reset"
+            ? "无法重置模拟演练库，检查工作台服务后重试。"
+            : "无法加载题库，检查工作台服务后重试。";
         setSnapshot((prev) => ({
           ...prev,
           status: "idle",
-          error: err instanceof Error ? err.message : fallback,
+          error: formatPracticeError(err, fallback),
         }));
       }
     },
@@ -117,6 +122,36 @@ export function usePractice(active = true) {
   useEffect(() => {
     if (active && summaryOnly) void load(source, "load");
   }, [active, summaryOnly, source, load]);
+
+  // Keep quick trips to another panel free. The home view only needs subject counts.
+  const hasFullLibrary = payload !== null && "questions" in payload;
+  useEffect(() => {
+    if (status === "releasing") {
+      // React keeps the previous committed state. Finish with a second lightweight
+      // snapshot so an otherwise idle window can collect the last full library.
+      setSnapshot((prev) => (prev.status === "releasing" ? { ...prev, status: "idle" } : prev));
+      return;
+    }
+    if (active || !hasFullLibrary || status !== "idle") return;
+    const timer = window.setTimeout(() => {
+      setSnapshot((prev) => {
+        if (prev.requestId !== requestId || !prev.payload || !("questions" in prev.payload)) {
+          return prev;
+        }
+        const subjects = prev.payload.subjects.map(({ decks, ...counts }) => ({
+          ...counts,
+          deckCount: decks.length,
+        }));
+        return {
+          ...prev,
+          status: "releasing",
+          summaryOnly: true,
+          payload: { source: prev.source, subjects },
+        };
+      });
+    }, INACTIVE_LIBRARY_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [active, hasFullLibrary, status, requestId]);
 
   // A refresh keeps the current session. Switching libraries or resetting mock data
   // invalidates callbacks from the old session, even if we switch back to the same source.
@@ -148,7 +183,7 @@ export function usePractice(active = true) {
   const reload = useCallback(
     (refresh = false, forceFull = false) => {
       if (requestId === latest.current)
-        return load(source, refresh ? "refresh" : "load", !active && !data && !forceFull, data);
+        return load(source, refresh ? "refresh" : "load", !active && !forceFull, data);
     },
     [active, data, load, requestId, source],
   );
@@ -179,9 +214,20 @@ export function usePractice(active = true) {
 
   const createQuestion = useCallback(
     async (input: CreateQuestionInput) => {
-      if (source !== "vault") throw new Error("请切换到真实题库后录入新题。");
+      if (source !== "vault") throw new Error("模拟演练库不支持录入新题，切换到真实题库后再试。");
       const { questionsVersion, questions, subjects, state } =
         await practiceApi.createQuestion(input);
+      updateData((current) => ({ ...current, questionsVersion, questions, subjects, state }));
+    },
+    [source, updateData],
+  );
+
+  const deleteDeck = useCallback(
+    async (sourcePath: string) => {
+      if (source !== "vault")
+        throw new Error("模拟演练库不支持移入回收站，切换到真实题库后再操作。");
+      const { questionsVersion, questions, subjects, state } =
+        await practiceApi.deleteDeck(sourcePath);
       updateData((current) => ({ ...current, questionsVersion, questions, subjects, state }));
     },
     [source, updateData],
@@ -226,12 +272,14 @@ export function usePractice(active = true) {
       recordSession,
       updateSettings,
       createQuestion,
+      deleteDeck,
       resolveMistake,
       toggleFsrs,
     }),
     [
       applyProgress,
       createQuestion,
+      deleteDeck,
       data,
       error,
       loading,

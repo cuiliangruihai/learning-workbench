@@ -5,7 +5,7 @@ async function configurePaper(page, setting) {
   await page.getByTestId('ink-otd-toggle').click();
   const panel = page.getByTestId('ink-otd-popover');
   await panel.getByRole('button', { name: setting }).click();
-  await panel.getByRole('button', { name: '关闭手绘板设置面板' }).click();
+  await panel.getByRole('button', { name: '关闭数位板设置' }).click();
 }
 
 async function addPage(page) {
@@ -76,7 +76,7 @@ async function openDeck(page, connectEnglish, deck = '多元微积分') {
   await connectEnglish();
   await page
     .getByRole('region', { name: '统一练习' })
-    .getByRole('button', { name: /数学/ })
+    .getByRole('button', { name: '数学', exact: true })
     .click();
   await page.getByRole('button', { name: '体验 3 题' }).click();
 }
@@ -126,7 +126,7 @@ test('数学演草纸排版、1:1实体尺寸、横竖屏切换、Q收起侧栏�
   await expectZeroButtonsOverlappingSheet(page);
 
   // Toggle landscape -> portrait (100x160mm -> ~506x809px)
-  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /竖放 · 线朝上/);
   await expect(sheet).toHaveAttribute('data-orientation', 'portrait');
   const physicalBox = await sheet.boundingBox();
   expect(physicalBox.width).toBeGreaterThanOrEqual(495);
@@ -144,7 +144,7 @@ test('数学演草纸排版、1:1实体尺寸、横竖屏切换、Q收起侧栏�
   });
 
   // Switch back to full-bleed landscape paper
-  await configurePaper(page, /正常横放/);
+  await configurePaper(page, '横放');
   await expect(sheet).toHaveAttribute('data-orientation', 'landscape');
   await configurePaper(page, /铺满书写区/);
   await expect(sheet).toHaveAttribute('data-sheet-mode', 'fit');
@@ -161,7 +161,7 @@ test('数学演草纸排版、1:1实体尺寸、横竖屏切换、Q收起侧栏�
   await expect(page.locator('.pw-question-pane')).toBeVisible();
 
   // Toggle back to exact Portrait 1:1 physical size
-  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /竖放 · 线朝上/);
   await configurePaper(page, /1:1 实体尺寸/);
   await expect(sheet).toHaveAttribute('data-sheet-mode', 'physical');
   await expect(sheet).toHaveAttribute('data-physical-scale', '1');
@@ -188,7 +188,7 @@ test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专�
 
   const sheet = page.getByTestId('ink-sheet');
   const stage = page.getByTestId('ink-canvas-stage');
-  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /竖放 · 线朝上/);
   await configurePaper(page, /1:1 实体尺寸/);
   await expect(sheet).toHaveAttribute('data-sheet-mode', 'physical');
   await expect(sheet).toHaveAttribute('data-physical-scale', '1');
@@ -274,7 +274,7 @@ test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专�
     [260, 220],
     [230, 200],
   ]);
-  await expect(page.getByText('采分点自查清单')).toHaveCount(0);
+  await expect(page.getByText('关键步骤')).toHaveCount(0);
   await expect(sheet).toHaveAttribute('data-strokes', '2');
   await page.keyboard.up('Space');
   await expect(page.getByText('抓手平移')).toHaveCount(0);
@@ -310,7 +310,7 @@ test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专�
 
   // Tab reveals reference answer + checkpoints & lifts anti-peek guard
   await page.keyboard.press('Tab');
-  await expect(page.getByText('采分点自查清单')).toBeVisible();
+  await expect(page.getByText('关键步骤')).toBeVisible();
   await expect(page.getByTestId('anti-peek-banner')).toHaveCount(0);
 
   // Preset 3 red-pen annotation after reveal
@@ -362,7 +362,7 @@ test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专�
   expect(previewBox.height).toBeGreaterThan(20);
   await expectZeroButtonsOverlappingSheet(page);
   // Switch to Dark (Chalkboard #1D1F1E -> rgb(29, 31, 30)) theme & capture Dark screenshot
-  await page.getByRole('button', { name: '切换主题' }).click();
+  await page.getByRole('button', { name: '切换到深色主题' }).click();
   await expect(page.locator('html')).toHaveClass(/theme-dark/);
   await expect
     .poll(async () =>
@@ -389,7 +389,7 @@ test('数学手绘板 Pen手写、快捷键、矢量快照、深浅主题、专�
     'true',
   );
   await expect(
-    page.getByRole('button', { name: '退出专注 (F)' }),
+    page.getByRole('button', { name: '退出专注（F）' }),
   ).toBeVisible();
   await expect(page.getByTestId('ink-clear-page')).toHaveCount(0);
   await expect(page.getByTestId('ink-sheet-question')).toBeVisible();
@@ -433,13 +433,13 @@ test('数学填空题无提示答对后可直接一键跳转同类迁移变式',
   // Fill in math blanks without revealing hints -> clean pass surfaces transfer CTA
   await page.getByLabel('填空 1').fill('x');
   await page.getByLabel('填空 2').fill('(e-1)/2');
-  await page.getByRole('button', { name: /提交核对/ }).click();
+  await page.getByRole('button', { name: /核对答案/ }).click();
 
   const transferBtn = page.getByTestId('transfer-variant-btn');
   await expect(transferBtn).toBeVisible();
   await transferBtn.click();
 
-  await expect(page.locator('.pw-runner-title')).toContainText('迁移检验');
+  await expect(page.locator('.pw-runner-title')).toContainText('同类变式');
   await expect(page.getByTestId('math-ink-board')).toBeVisible();
 });
 
@@ -507,7 +507,7 @@ test('数学选择题自动隐藏左侧冗余面板，在纸面括号内手写 B
   });
 
   // Switch to dark theme and capture clean centered choice carousel
-  await page.getByRole('button', { name: '切换主题' }).click();
+  await page.getByRole('button', { name: '切换到深色主题' }).click();
   await expect(page.locator('html')).toHaveClass(/theme-dark/);
   await page.screenshot({
     path: test.info().outputPath('math-choice-dark.png'),
@@ -699,7 +699,10 @@ test('OTD 自动锁板在进入演草纸时锁定、L 切换、1:1 重同步、�
 
   const lockToggle = page.getByTestId('ink-otd-toggle');
   await expect(lockToggle).toBeVisible();
-  await expect(lockToggle).toContainText('已锁');
+  await expect(lockToggle).toHaveAttribute(
+    'aria-label',
+    '数位板设置（已锁定区域）',
+  );
   await expect(page.getByTestId('ink-sheet')).toHaveAttribute(
     'data-otd-locked',
     'true',
@@ -723,24 +726,27 @@ test('OTD 自动锁板在进入演草纸时锁定、L 切换、1:1 重同步、�
   );
   await checkMapping(0, [809, 506]);
 
-  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /竖放 · 线朝上/);
   await expect(page.getByTestId('ink-sheet')).toHaveAttribute(
     'data-orientation',
     'portrait',
   );
   await checkMapping(90, [506, 809]);
-  await configurePaper(page, /竖放·线朝下/);
+  await configurePaper(page, /竖放 · 线朝下/);
   await checkMapping(270, [506, 809]);
-  await configurePaper(page, /竖放·线朝上/);
+  await configurePaper(page, /竖放 · 线朝上/);
   await checkMapping(90, [506, 809]);
 
   // Toggle off and on with L
   await page.keyboard.press('l');
-  await expect(lockToggle).toContainText('手绘板');
+  await expect(lockToggle).toHaveAttribute('aria-label', '数位板设置');
   await expect.poll(() => state).toEqual(trace.before);
 
   await page.keyboard.press('l');
-  await expect(lockToggle).toContainText('已锁');
+  await expect(lockToggle).toHaveAttribute(
+    'aria-label',
+    '数位板设置（已锁定区域）',
+  );
 
   // Switch back to full-bleed mode -> re-locks with new larger sheet rect
   await configurePaper(page, /铺满书写区/);
@@ -765,7 +771,7 @@ test('OTD 自动锁板在进入演草纸时锁定、L 切换、1:1 重同步、�
 
   // Exiting session restores OTD
   await checkMapping(90);
-  await page.getByRole('button', { name: '退出', exact: true }).click();
+  await page.getByRole('button', { name: '退出练习', exact: true }).click();
   await expect(page.getByTestId('practice-dashboard')).toBeVisible();
   await expect.poll(() => state).toEqual(trace.before);
 });
@@ -792,7 +798,7 @@ test('OTD 重映射失败撤销锁定提示，L 重试后能正常书写', async
   await expect(page.getByTestId('ink-otd-popover')).toContainText(
     '写入 OpenTabletDriver 映射区域失败',
   );
-  await page.getByLabel('关闭手绘板设置面板').press('Enter');
+  await page.getByLabel('关闭数位板设置').press('Enter');
   await page.keyboard.press('l');
   await page.keyboard.press('l');
   await expect(sheet).toHaveAttribute('data-otd-locked', 'true');

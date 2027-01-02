@@ -401,6 +401,26 @@ function makeAttemptLite(input: CreateAttemptInput): LearningAttemptRecord {
   };
 }
 
+// A file sync can emit hundreds of events while a vault-wide read is still running.
+// Share one trailing read so every caller gets data fetched after its own event.
+function coalesceVaultReads<T>(read: () => Promise<T>) {
+  let running: Promise<T> | undefined;
+  let queued: Promise<T> | undefined;
+  function start() {
+    queued = undefined;
+    running = Promise.resolve(read()).finally(() => {
+      running = undefined;
+    });
+    return running;
+  }
+  return () => {
+    if (queued) return queued;
+    if (!running) return start();
+    queued = running.then(start, start);
+    return queued;
+  };
+}
+
 /**
  * Desktop backend backed by slimmed Tauri 2 + Rust (`mw-vault` + `mw-index`).
  */
@@ -415,13 +435,8 @@ export class TauriAdapter implements WorkbenchBackend {
     return invoke<VaultStats>("open_vault", { vaultPath: vaultPath ?? "" });
   }
 
-  getVaultStats(): Promise<VaultStats> {
-    return invoke<VaultStats>("get_vault_stats");
-  }
-
-  listNotes(): Promise<NoteRecord[]> {
-    return invoke<NoteRecord[]>("list_all_notes");
-  }
+  getVaultStats = coalesceVaultReads(() => invoke<VaultStats>("get_vault_stats"));
+  listNotes = coalesceVaultReads(() => invoke<NoteRecord[]>("list_all_notes"));
 
   listFolder(folder: string): Promise<FolderEntry[]> {
     return invoke<FolderEntry[]>("list_folder", { folder });
@@ -459,9 +474,7 @@ export class TauriAdapter implements WorkbenchBackend {
     return invoke<SearchHit[]>("search_notes", { query });
   }
 
-  getAllProperties(): Promise<string[]> {
-    return invoke<string[]>("get_all_properties");
-  }
+  getAllProperties = coalesceVaultReads(() => invoke<string[]>("get_all_properties"));
 
   getBacklinks(path: string): Promise<BacklinkEntry[]> {
     return invoke<BacklinkEntry[]>("get_backlinks", { path });

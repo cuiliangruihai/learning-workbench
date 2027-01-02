@@ -1,4 +1,4 @@
-import { Eraser, Highlighter, Plus, Redo2, Undo2 } from "lucide-react";
+import { BoxSelect, Eraser, Highlighter, Plus, Redo2, Undo2 } from "lucide-react";
 import type { InkColorRole, InkEngineState } from "@/practice/ink";
 import {
   RadialMenu,
@@ -8,12 +8,19 @@ import {
 import "@workbench/ink-kit/radial.css";
 
 export type RadialActionId =
-  "preset-1" | "preset-2" | "preset-3" | "preset-4" | "eraser" | "add-page" | "redo" | "undo";
+  | "preset-1"
+  | "preset-2"
+  | "preset-3"
+  | "preset-4"
+  | "eraser"
+  | "select"
+  | "add-page"
+  | "redo"
+  | "undo";
 
 export interface RadialSectorSpec {
   id: RadialActionId;
   label: string;
-  angleDeg: number;
   swatchLight?: string;
   swatchDark?: string;
   presetKey?: "1" | "2" | "3" | "4";
@@ -25,7 +32,6 @@ export const RADIAL_SECTORS: readonly RadialSectorSpec[] = [
   {
     id: "preset-1",
     label: "墨黑",
-    angleDeg: -90,
     swatchLight: "#23221F",
     swatchDark: "#ECEAE2",
     presetKey: "1",
@@ -35,7 +41,6 @@ export const RADIAL_SECTORS: readonly RadialSectorSpec[] = [
   {
     id: "preset-2",
     label: "推演蓝",
-    angleDeg: -45,
     swatchLight: "#1E56A0",
     swatchDark: "#6AA6F8",
     presetKey: "2",
@@ -45,7 +50,6 @@ export const RADIAL_SECTORS: readonly RadialSectorSpec[] = [
   {
     id: "preset-3",
     label: "批注红",
-    angleDeg: 0,
     swatchLight: "#C44525",
     swatchDark: "#F07855",
     presetKey: "3",
@@ -55,25 +59,25 @@ export const RADIAL_SECTORS: readonly RadialSectorSpec[] = [
   {
     id: "preset-4",
     label: "荧光笔",
-    angleDeg: 45,
     swatchLight: "#EBBD34",
     swatchDark: "#F5C842",
     presetKey: "4",
     color: "highlight",
     tool: "highlighter",
   },
-  { id: "eraser", label: "橡皮", angleDeg: 90 },
-  { id: "add-page", label: "加页", angleDeg: 135 },
-  { id: "redo", label: "重做", angleDeg: 180 },
-  { id: "undo", label: "撤销", angleDeg: -135 },
+  { id: "eraser", label: "橡皮" },
+  { id: "select", label: "框选" },
+  { id: "add-page", label: "加页" },
+  { id: "redo", label: "重做" },
+  { id: "undo", label: "撤销" },
 ];
 
-export const RADIAL_OUTER_RADIUS = 92;
-export const RADIAL_INNER_RADIUS = 33;
-export const RADIAL_ICON_RADIUS = 62;
+export const RADIAL_OUTER_RADIUS = 96;
+export const RADIAL_INNER_RADIUS = 34;
+export const RADIAL_ICON_RADIUS = 65;
 export const RADIAL_DEADZONE_RADIUS = 24;
 
-/** Maps a pointer delta (dx, dy) from the ring center to sector index 0..7, or null in dead zone. */
+/** Maps a pointer delta (dx, dy) from the ring center to sector index 0..8, or null in dead zone. */
 export function sectorIndexFromDelta(dx: number, dy: number): number | null {
   return baseSectorIndexFromDelta(dx, dy, RADIAL_SECTORS.length, RADIAL_DEADZONE_RADIUS);
 }
@@ -110,12 +114,14 @@ export function PenRadialPalette({
     const active =
       sector.id === "eraser"
         ? isEraserActive
-        : Boolean(
-            sector.tool &&
-            sector.color &&
-            engineState.tool === sector.tool &&
-            engineState.color === sector.color,
-          );
+        : sector.id === "select"
+          ? engineState.tool === "select"
+          : Boolean(
+              sector.tool &&
+              sector.color &&
+              engineState.tool === sector.tool &&
+              engineState.color === sector.color,
+            );
     const swatch = theme === "dark" ? sector.swatchDark : sector.swatchLight;
     const icon = swatch ? (
       sector.tool === "highlighter" ? (
@@ -123,6 +129,8 @@ export function PenRadialPalette({
       ) : null
     ) : sector.id === "eraser" ? (
       <Eraser size={16} />
+    ) : sector.id === "select" ? (
+      <BoxSelect size={15} />
     ) : sector.id === "add-page" ? (
       <Plus size={17} />
     ) : sector.id === "redo" ? (
@@ -134,7 +142,6 @@ export function PenRadialPalette({
     return {
       id: sector.id,
       label: sector.label,
-      angleDeg: sector.angleDeg,
       swatch,
       isHighlighter: sector.tool === "highlighter",
       icon,

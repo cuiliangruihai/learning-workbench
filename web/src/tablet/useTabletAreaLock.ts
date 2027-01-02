@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { isTauriRuntime } from "@/contracts/ipc";
 import { tabletApi } from "./api";
 import type { OtdRect, OtdStatus, TabletDriverPort, ViewportOriginSample } from "./types";
 import {
   measureElementScreenRect,
   rectsWithinTolerance,
   sampleViewportOrigin,
+  type WindowGeometrySnapshot,
 } from "./viewportGeometry";
 
 const SYNC_DEBOUNCE_MS = 120;
@@ -24,6 +26,26 @@ function createTabletClientId(prefix: string): string {
     return crypto.randomUUID();
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function readTauriWindowGeometry(): Promise<WindowGeometrySnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const win = getCurrentWindow();
+    const [pos, scale] = await Promise.all([win.innerPosition(), win.scaleFactor()]);
+    const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    return {
+      screenX: pos.x / factor,
+      screenY: pos.y / factor,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      outerWidth: window.innerWidth,
+      outerHeight: window.innerHeight,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export interface UseTabletAreaLockOptions {
@@ -87,7 +109,7 @@ export function useTabletAreaLock({
   syncKey,
   syncKeyDelayMs = SYNC_DEBOUNCE_MS,
   clientIdPrefix = "tablet",
-  defaultErrorMessage = "同步 OTD 映射失败",
+  defaultErrorMessage = "无法锁定数位板区域，检查连接后重试。",
   driver = tabletApi,
   onLockError,
   onViewportOriginSampled,
@@ -98,6 +120,7 @@ export function useTabletAreaLock({
 
   const clientIdRef = useRef<string>(createTabletClientId(clientIdPrefix));
   const viewportOriginRef = useRef<ViewportOriginSample | null>(null);
+  const nativeWinRef = useRef<WindowGeometrySnapshot | null>(null);
   const lastSentRectRef = useRef<OtdRect | null>(null);
   const lastSentRotationRef = useRef<0 | 90 | 270 | null>(null);
   const lastSentAspectLockRef = useRef<boolean | null>(null);
@@ -127,11 +150,13 @@ export function useTabletAreaLock({
     };
   }, []);
 
-  const measureRect = useCallback(
-    (): OtdRect | null =>
-      measureElementScreenRect(targetRef.current, viewportOriginRef.current, offsetY),
-    [targetRef, offsetY],
-  );
+  const measureRect = useCallback((): OtdRect | null => {
+    const nativeWin = nativeWinRef.current;
+    if (nativeWin) {
+      return measureElementScreenRect(targetRef.current, null, offsetY, nativeWin, true);
+    }
+    return measureElementScreenRect(targetRef.current, viewportOriginRef.current, offsetY);
+  }, [targetRef, offsetY]);
   const measureRectRef = useRef(measureRect);
   measureRectRef.current = measureRect;
 
@@ -215,8 +240,10 @@ export function useTabletAreaLock({
   }, [status?.enabled, available, autoLockDesired, refresh]);
 
   // Sample exact browser viewport screen origin from trusted pointer events.
+  // Inside Tauri desktop WKWebView, native `innerPosition()` is used instead because WebKit
+  // reports inverted `window.screenY` and zero outer dimensions.
   useEffect(() => {
-    if (!observeViewportOrigin) return;
+    if (!observeViewportOrigin || isTauriRuntime()) return;
     const onPointerSample = (e: PointerEvent) => {
       const sample = sampleViewportOrigin(e);
       if (!sample) return;
@@ -286,6 +313,15 @@ export function useTabletAreaLock({
 
     const runSyncNow = () => {
       if (cancelled || !inForeground()) return;
+      if (isTauriRuntime() && !nativeWinRef.current) {
+        void readTauriWindowGeometry().then((geom) => {
+          if (cancelled || !geom) return;
+          nativeWinRef.current = geom;
+          lastWindowPos = { x: geom.screenX, y: geom.screenY };
+          runSyncNow();
+        });
+        return;
+      }
       const measured = measureRectRef.current();
       if (!measured) return;
       const rot = rotationRef.current;
@@ -354,6 +390,15 @@ export function useTabletAreaLock({
 
     const onResize = () => {
       viewportOriginRef.current = null;
+      if (isTauriRuntime()) {
+        void readTauriWindowGeometry().then((geom) => {
+          if (cancelled || !geom) return;
+          nativeWinRef.current = geom;
+          lastWindowPos = { x: geom.screenX, y: geom.screenY };
+          scheduleSync(SYNC_DEBOUNCE_MS);
+        });
+        return;
+      }
       scheduleSync(SYNC_DEBOUNCE_MS);
     };
 
@@ -370,6 +415,7 @@ export function useTabletAreaLock({
     const onFocus = () => {
       clearBlurTimer();
       startPolling();
+      nativeWinRef.current = null;
       lastSentRectRef.current = null;
       scheduleSync(SYNC_DEBOUNCE_MS);
     };
@@ -401,6 +447,23 @@ export function useTabletAreaLock({
     };
 
     const checkWindowPosition = () => {
+      if (isTauriRuntime()) {
+        void readTauriWindowGeometry().then((geom) => {
+          if (cancelled || !geom) return;
+          const prev = nativeWinRef.current;
+          nativeWinRef.current = geom;
+          if (
+            !prev ||
+            Math.abs(geom.screenX - prev.screenX) > 0 ||
+            Math.abs(geom.screenY - prev.screenY) > 0
+          ) {
+            lastWindowPos = { x: geom.screenX, y: geom.screenY };
+            lastSentRectRef.current = null;
+            scheduleSync(SYNC_DEBOUNCE_MS);
+          }
+        });
+        return;
+      }
       if (window.screenX !== lastWindowPos.x || window.screenY !== lastWindowPos.y) {
         lastWindowPos = { x: window.screenX, y: window.screenY };
         lastSentRectRef.current = null;
@@ -481,7 +544,11 @@ export function useTabletAreaLock({
       setLockError(null);
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      setLockError(err instanceof Error ? err.message : "恢复 OTD 全屏失败");
+      const message =
+        err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
+          ? err.message
+          : "无法恢复数位板全屏映射，检查连接后重试。";
+      setLockError(message);
     }
   }, []);
 
@@ -500,7 +567,11 @@ export function useTabletAreaLock({
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      setLockError(err instanceof Error ? err.message : "重启 OTD 同步双屏失败");
+      const message =
+        err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
+          ? err.message
+          : "无法重启数位板驱动，检查驱动运行状态后重试。";
+      setLockError(message);
     } finally {
       if (mountedRef.current) setRestarting(false);
     }

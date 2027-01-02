@@ -1,29 +1,35 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
 } from 'react';
 import {
+  BoxSelect,
   Check,
   Copy,
   Eraser,
-  Eye,
-  EyeOff,
   Grid,
   Monitor,
-  Pin,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import {
-  createEmptyInkDocument,
+  clearImageCache,
+  countDocumentImages,
+  countDocumentStrokes,
+  countDocumentTexts,
+  ensureImagesLoaded,
   exportInkDocumentToPng,
   exportStrokesToOcrPng,
+  extractImageBlobFromClipboardEvent,
+  extractReadableTextFromClipboard,
   InkEngine,
+  readImageBlob,
   type InkColorRole,
   type InkDocumentV1,
   type InkEngineState,
@@ -33,6 +39,7 @@ import {
 import {
   RadialMenu,
   sectorIndexFromDelta,
+  SelectionActionBar,
   type RadialMenuItem,
 } from '@workbench/ink-kit/radial';
 import '@workbench/ink-kit/radial.css';
@@ -66,6 +73,7 @@ const PEN_SWATCHES: readonly {
   color: InkColorRole;
   tool: 'pen' | 'highlighter';
   label: string;
+  shortcut: string;
   light: string;
   dark: string;
 }[] = [
@@ -74,6 +82,7 @@ const PEN_SWATCHES: readonly {
     color: 'ink',
     tool: 'pen',
     label: '墨黑',
+    shortcut: '1',
     light: '#23221F',
     dark: '#ECEAE2',
   },
@@ -82,6 +91,7 @@ const PEN_SWATCHES: readonly {
     color: 'blue',
     tool: 'pen',
     label: '推演蓝',
+    shortcut: '2',
     light: '#1E56A0',
     dark: '#6AA6F8',
   },
@@ -90,6 +100,7 @@ const PEN_SWATCHES: readonly {
     color: 'accent',
     tool: 'pen',
     label: '批注红',
+    shortcut: '3',
     light: '#C44525',
     dark: '#F07855',
   },
@@ -98,12 +109,26 @@ const PEN_SWATCHES: readonly {
     color: 'highlight',
     tool: 'highlighter',
     label: '荧光笔',
+    shortcut: '4',
     light: '#EBBD34',
     dark: '#F5C842',
   },
 ];
 
-const DEFAULT_SCREEN_OPACITY = 0.4;
+function formatQuickInkError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const msg = err.message.trim();
+    if (/[\u4e00-\u9fff]/.test(msg)) return msg;
+  }
+  console.warn('[QuickInk]', err);
+  return fallback;
+}
+
+// Underlay opacity corresponding to canvas translucency modes:
+// 'semi' lets 40% of the captured screen bleed through the paper;
+// 'opaque' hides the screen completely behind 100% solid paper.
+const SEMI_CANVAS_UNDERLAY_OPACITY = 0.4;
+type BoardOpacityMode = 'semi' | 'opaque';
 
 const INITIAL_ENGINE_STATE: InkEngineState = {
   tool: 'pen',
@@ -124,6 +149,10 @@ const INITIAL_ENGINE_STATE: InkEngineState = {
   activePageId: 'page-1',
   pages: [{ id: 'page-1', role: 'scratch', label: '演草', strokeCount: 0 }],
   totalStrokes: 0,
+  totalTexts: 0,
+  totalImages: 0,
+  selectionCount: 0,
+  selectionScreenRect: null,
   isDirty: false,
   activeModifier: 'none',
 };
@@ -152,11 +181,23 @@ interface RadialState {
 export function App() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<InkEngine | null>(null);
+  const brushRef = useRef({
+    tool: INITIAL_ENGINE_STATE.tool,
+    color: INITIAL_ENGINE_STATE.color,
+    penWidth: INITIAL_ENGINE_STATE.penWidth,
+  });
   const underlayImgRef = useRef<HTMLImageElement | null>(null);
-  const savedFloatDocRef = useRef<InkDocumentV1 | null>(null);
-  const lastNonZeroOpacityRef = useRef(DEFAULT_SCREEN_OPACITY);
+  const lastDismissedSessionRef = useRef<{
+    doc: InkDocumentV1;
+    capture: ScreenCaptureResult;
+    boardOpacityMode: BoardOpacityMode;
+  } | null>(null);
+  const pendingRestoreDocRef = useRef<InkDocumentV1 | null>(null);
+  const settingsOnlyRef = useRef(false);
   const capturingRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 320, y: 240 });
+  const hasPointerPosRef = useRef(false);
+  const lastPasteAtRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
   const [config, setConfig] = useState<QuickInkConfig>(DEFAULT_CONFIG);
@@ -199,20 +240,17 @@ export function App() {
   );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [settingsOnly, setSettingsOnly] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [screenCapture, setScreenCapture] =
     useState<ScreenCaptureResult | null>(null);
-  const [screenVisible, setScreenVisible] = useState(true);
-  const [screenOpacity, setScreenOpacity] = useState(DEFAULT_SCREEN_OPACITY);
-  const [scrubbingOpacity, setScrubbingOpacity] = useState(false);
+  const [boardOpacityMode, setBoardOpacityMode] =
+    useState<BoardOpacityMode>('semi');
   const screenCaptureRef = useRef(screenCapture);
   screenCaptureRef.current = screenCapture;
-  const screenVisibleRef = useRef(screenVisible);
-  screenVisibleRef.current = screenVisible;
-  const screenOpacityRef = useRef(screenOpacity);
-  screenOpacityRef.current = screenOpacity;
+  const boardOpacityModeRef = useRef(boardOpacityMode);
+  boardOpacityModeRef.current = boardOpacityMode;
 
   const showToast = useCallback((message: string, durationMs = 1800) => {
     setToast(message);
@@ -243,7 +281,9 @@ export function App() {
   useEffect(() => {
     let alive = true;
     void nativeBridge.loadConfig().then((loaded) => {
-      if (!alive || configDirtyRef.current) return;
+      if (!alive) return;
+      void nativeBridge.ready().catch(() => {});
+      if (configDirtyRef.current) return;
       setConfig(loaded);
       engineRef.current?.setPaper(loaded.paper);
       engineRef.current?.setStabilizer(loaded.stabilizer);
@@ -267,7 +307,9 @@ export function App() {
         .updateHotkey(hotkey)
         .then(() => showToast(`快捷键已更新：${hotkey.label}`))
         .catch((err: unknown) =>
-          showToast(err instanceof Error ? err.message : '快捷键更新失败'),
+          showToast(
+            formatQuickInkError(err, '无法更新快捷键，换一个组合键重试'),
+          ),
         );
     },
     [persistConfig, showToast],
@@ -306,71 +348,110 @@ export function App() {
           lockAspectRatio: configRef.current.tabletAspectLock,
         })
         .catch((err: unknown) => ({
-          error: err instanceof Error ? err.message : '数位板锁区失败',
+          error: formatQuickInkError(
+            err,
+            '无法锁定数位板区域，重新唤出画板重试',
+          ),
         }));
       if (status.error) showToast(status.error, 2600);
     },
     [showToast],
   );
 
-  // Always lock tablet while canvas is active outside settings modal
+  // AppKit owns activation and window geometry. Only resume a lock paused by settings here.
+  const pausedForSettings = useRef(false);
   useEffect(() => {
     if (!nativeBridge.isNative) return;
-    if (settingsOpen) {
-      void syncTabletLock(false);
+    if (!screenCapture) {
+      pausedForSettings.current = false;
       return;
     }
-    const timer = window.setTimeout(() => void syncTabletLock(true), 80);
-    return () => window.clearTimeout(timer);
-  }, [
-    config.tabletRotation,
-    config.tabletAspectLock,
-    settingsOpen,
-    syncTabletLock,
-  ]);
+    if (pausedForSettings.current === settingsOpen) return;
+    pausedForSettings.current = settingsOpen;
+    void syncTabletLock(!settingsOpen);
+  }, [screenCapture, settingsOpen, syncTabletLock]);
+
+  const snapshotActiveSession = useCallback((): boolean => {
+    const capture = screenCaptureRef.current;
+    const engine = engineRef.current;
+    if (!capture || !engine) return false;
+    const doc = engine.getDocument();
+    const hasAny =
+      countDocumentStrokes(doc) > 0 ||
+      countDocumentTexts(doc) > 0 ||
+      countDocumentImages(doc) > 0;
+    if (hasAny) {
+      lastDismissedSessionRef.current = {
+        doc,
+        capture,
+        boardOpacityMode: boardOpacityModeRef.current,
+      };
+    }
+    return hasAny;
+  }, []);
 
   // Listen to native panel lifecycle events
   useEffect(() => {
-    const offShown = nativeBridge.on('panelShown', () => {
-      if (!settingsOpen) {
-        window.setTimeout(() => void syncTabletLock(true), 60);
-      }
+    const offStatus = nativeBridge.on('tabletStatus', (status) => {
+      const error = (status as { error?: unknown } | null)?.error;
+      if (typeof error === 'string') showToast(error, 2600);
     });
     const offHidden = nativeBridge.on('panelHidden', () => {
       setRadialMenu(null);
+      setSettingsOpen(false);
+      settingsOnlyRef.current = false;
+      setSettingsOnly(false);
+      if (screenCaptureRef.current) {
+        snapshotActiveSession();
+        screenCaptureRef.current = null;
+        setScreenCapture(null);
+        setBoardOpacityMode('semi');
+      }
+    });
+    const offRestore = nativeBridge.on('restoreLastAnnotation', (payload) => {
+      const saved = lastDismissedSessionRef.current;
+      if (!saved) return;
+      const nextUrl = (payload as { dataUrl?: unknown } | null)?.dataUrl;
+      pendingRestoreDocRef.current = saved.doc;
+      setRadialMenu(null);
+      setSettingsOpen(false);
+      settingsOnlyRef.current = false;
+      setSettingsOnly(false);
+      setBoardOpacityMode(saved.boardOpacityMode);
+      setScreenCapture(
+        typeof nextUrl === 'string' && nextUrl
+          ? { ...saved.capture, dataUrl: nextUrl }
+          : saved.capture,
+      );
+      showToast('已恢复上次批注', 1400);
     });
     const offOpenSettings = nativeBridge.on('openSettings', () => {
       setRadialMenu(null);
+      if (!screenCaptureRef.current) {
+        settingsOnlyRef.current = true;
+        setSettingsOnly(true);
+      }
       setSettingsOpen(true);
     });
-    const onResize = () => {
-      if (!settingsOpen) {
-        void syncTabletLock(true);
-      }
-    };
-    window.addEventListener('resize', onResize);
     return () => {
-      offShown();
+      offStatus();
       offHidden();
+      offRestore();
       offOpenSettings();
-      window.removeEventListener('resize', onResize);
     };
-  }, [settingsOpen, syncTabletLock]);
+  }, [setRadialMenu, showToast, snapshotActiveSession]);
 
-  const clearCanvas = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    const capture = screenCaptureRef.current;
-    const width = capture
-      ? Math.max(320, Math.round(capture.width))
-      : Math.max(640, stageRef.current?.clientWidth || 880);
-    const height = capture
-      ? Math.max(240, Math.round(capture.height))
-      : Math.max(400, stageRef.current?.clientHeight || 560);
-    engine.loadDocument(
-      createEmptyInkDocument(configRef.current.paper, { width, height }),
-    );
-  }, []);
+  const clearCanvas = useCallback(
+    (opts?: { silent?: boolean }) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.clearActivePage();
+      if (!opts?.silent) {
+        showToast('已清空画布，按 ⌘Z 撤销', 2400);
+      }
+    },
+    [showToast],
+  );
 
   const exportCurrentPng = useCallback(
     async (backgroundOverride?: 'transparent' | 'paper') => {
@@ -379,10 +460,12 @@ export function App() {
       const doc = engine.getDocument();
       const background = backgroundOverride ?? configRef.current.copyBackground;
       const capture = screenCaptureRef.current;
-      const visible = screenVisibleRef.current;
-      const opacity = screenOpacityRef.current;
+      const opacity =
+        boardOpacityModeRef.current === 'semi'
+          ? SEMI_CANVAS_UNDERLAY_OPACITY
+          : 0;
 
-      if (capture && visible && opacity > 0) {
+      if (capture && opacity > 0) {
         return exportScreenCompositeToPng(doc, {
           theme: resolvedThemeRef.current,
           background,
@@ -392,6 +475,9 @@ export function App() {
         });
       }
 
+      const activePage =
+        doc.pages.find((p) => p.id === doc.activePageId) ?? doc.pages[0];
+      await ensureImagesLoaded(activePage?.images);
       return exportInkDocumentToPng(doc, {
         theme: resolvedThemeRef.current,
         background,
@@ -408,27 +494,17 @@ export function App() {
     capturingRef.current = true;
     setRadialMenu(null);
     setSettingsOpen(false);
+    settingsOnlyRef.current = false;
+    setSettingsOnly(false);
     try {
       const capture = await nativeBridge.captureScreen();
-      const engine = engineRef.current;
-      if (engine && !screenCaptureRef.current) {
-        savedFloatDocRef.current = engine.getDocument();
-      }
-      lastNonZeroOpacityRef.current = DEFAULT_SCREEN_OPACITY;
       setScreenCapture(capture);
-      setScreenVisible(true);
-      setScreenOpacity(DEFAULT_SCREEN_OPACITY);
-      setScrubbingOpacity(false);
-      if (engine) {
-        engine.loadDocument(
-          createEmptyInkDocument(configRef.current.paper, {
-            width: Math.max(320, Math.round(capture.width)),
-            height: Math.max(240, Math.round(capture.height)),
-          }),
-        );
-      }
+      setBoardOpacityMode('semi');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '屏幕截取失败', 3200);
+      showToast(
+        formatQuickInkError(err, '无法截取屏幕，检查屏幕录制权限后重试'),
+        3200,
+      );
     } finally {
       capturingRef.current = false;
     }
@@ -442,74 +518,41 @@ export function App() {
 
   const toggleScreenUnderlay = useCallback(() => {
     if (!screenCaptureRef.current) return;
-    if (screenVisibleRef.current && screenOpacityRef.current > 0) {
-      setScreenVisible(false);
-      return;
-    }
-    if (screenOpacityRef.current <= 0) {
-      const restored =
-        lastNonZeroOpacityRef.current > 0
-          ? lastNonZeroOpacityRef.current
-          : DEFAULT_SCREEN_OPACITY;
-      setScreenOpacity(restored);
-    }
-    setScreenVisible(true);
+    setBoardOpacityMode((prev) => (prev === 'semi' ? 'opaque' : 'semi'));
   }, []);
 
-  const handleScreenOpacityChange = useCallback((value: number) => {
-    const clamped = Math.max(0, Math.min(1, value));
-    if (clamped > 0) {
-      lastNonZeroOpacityRef.current = clamped;
-      setScreenOpacity(clamped);
-      setScreenVisible(true);
-    } else {
-      setScreenOpacity(0);
-      setScreenVisible(false);
-    }
-  }, []);
-
-  const exitScreenAnnotation = useCallback((opts?: { hideAfter?: boolean }) => {
+  const exitScreenAnnotation = useCallback(() => {
     if (!screenCaptureRef.current) return;
+    const hadContent = snapshotActiveSession();
+    screenCaptureRef.current = null;
     setRadialMenu(null);
     setScreenCapture(null);
-    setScreenVisible(true);
-    setScreenOpacity(DEFAULT_SCREEN_OPACITY);
-    setScrubbingOpacity(false);
-    const engine = engineRef.current;
-    if (engine) {
-      const saved = savedFloatDocRef.current;
-      savedFloatDocRef.current = null;
-      engine.loadDocument(saved);
-    }
-    if (opts?.hideAfter) {
-      void nativeBridge
-        .hideWindow()
-        .catch(() => {})
-        .finally(() => {
-          void nativeBridge.exitScreenMode().catch(() => {});
-        });
-      return;
-    }
-    void nativeBridge.exitScreenMode().catch(() => {});
-  }, []);
+    setBoardOpacityMode('semi');
+    void nativeBridge
+      .hideWindow(hadContent)
+      .catch(() => {})
+      .finally(() => {
+        void nativeBridge.exitScreenMode(hadContent).catch(() => {});
+      });
+  }, [snapshotActiveSession]);
 
   const finishScreenAnnotationToClipboard = useCallback(async () => {
     if (!screenCaptureRef.current) return;
     const exported = await exportCurrentPng().catch((err: unknown) => {
-      showToast(err instanceof Error ? err.message : '导出失败', 2400);
+      showToast(formatQuickInkError(err, '无法导出图片，重试一次'), 2400);
       return undefined;
     });
     if (exported === undefined) return;
     if (exported) {
       try {
         await nativeBridge.copyPng(exported.base64);
-        showToast('已复制到剪贴板');
+        showToast('已复制图片');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '复制失败', 2400);
+        showToast(formatQuickInkError(err, '无法复制图片，重试一次'), 2400);
         return;
       }
     }
-    exitScreenAnnotation({ hideAfter: true });
+    exitScreenAnnotation();
   }, [exitScreenAnnotation, exportCurrentPng, showToast]);
 
   const copyCanvasPng = useCallback(
@@ -522,7 +565,7 @@ export function App() {
       if (!engine) return false;
       const exported = await exportCurrentPng(opts?.background).catch(
         (err: unknown) => {
-          showToast(err instanceof Error ? err.message : '导出失败', 2400);
+          showToast(formatQuickInkError(err, '无法导出图片，重试一次'), 2400);
           return undefined;
         },
       );
@@ -535,7 +578,7 @@ export function App() {
         await nativeBridge.copyPng(exported.base64);
         setCopiedFlash(true);
         window.setTimeout(() => setCopiedFlash(false), 900);
-        if (opts?.clearAfter) clearCanvas();
+        if (opts?.clearAfter) clearCanvas({ silent: true });
         if (opts?.hideAfter && nativeBridge.isNative) {
           await nativeBridge.hideWindow();
         } else {
@@ -543,7 +586,7 @@ export function App() {
         }
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '复制失败', 2400);
+        showToast(formatQuickInkError(err, '无法复制图片，重试一次'), 2400);
         return false;
       }
     },
@@ -573,11 +616,10 @@ export function App() {
         if (hideAfter && nativeBridge.isNative) {
           await nativeBridge.hideWindow();
         } else {
-          const preview = text.length > 18 ? `${text.slice(0, 18)}…` : text;
-          showToast(`已复制：${preview}`, 2200);
+          showToast(`已复制：${text.replace(/\s+/g, ' ')}`, 2200);
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '手写识别失败', 2600);
+        showToast(formatQuickInkError(err, '无法识别手写文字，重试一次'), 2600);
       }
     },
     [showToast],
@@ -587,7 +629,7 @@ export function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const exported = await exportCurrentPng().catch((err: unknown) => {
-      showToast(err instanceof Error ? err.message : '导出失败', 2400);
+      showToast(formatQuickInkError(err, '无法导出图片，重试一次'), 2400);
       return undefined;
     });
     if (exported === undefined) return;
@@ -597,9 +639,12 @@ export function App() {
     }
     try {
       await nativeBridge.savePng(exported.base64);
-      showToast('已保存 PNG 到桌面');
+      showToast(nativeBridge.isNative ? '已保存 PNG 到桌面' : '已下载 PNG');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '保存失败', 2400);
+      showToast(
+        formatQuickInkError(err, '无法保存 PNG，检查桌面权限后重试'),
+        2400,
+      );
     }
   }, [exportCurrentPng, showToast]);
 
@@ -655,6 +700,9 @@ export function App() {
           break;
         case 'eraser':
           engine?.setTool('eraser-stroke');
+          break;
+        case 'select':
+          engine?.setTool('select');
           break;
         case 'undo':
           engine?.undo();
@@ -776,12 +824,21 @@ export function App() {
     }
   };
 
-  // Mount shared InkEngine once
-  useEffect(() => {
+  // Native settings and the hidden menu-bar app don't need a canvas backing store.
+  // Each successful capture starts a fresh document, retaining the selected brush.
+  useLayoutEffect(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
-    const width = Math.max(640, stageEl.clientWidth || 880);
-    const height = Math.max(400, stageEl.clientHeight || 560);
+    if (!screenCapture && nativeBridge.isNative) {
+      setEngineState(INITIAL_ENGINE_STATE);
+      return;
+    }
+    const width = screenCapture
+      ? Math.round(screenCapture.width)
+      : Math.max(640, stageEl.clientWidth || 880);
+    const height = screenCapture
+      ? Math.round(screenCapture.height)
+      : Math.max(400, stageEl.clientHeight || 560);
 
     const engine = new InkEngine(stageEl, {
       theme: resolveTheme(configRef.current.theme),
@@ -796,19 +853,86 @@ export function App() {
       fullBleed: true,
       pageWidth: width,
       pageHeight: height,
-      initialPenWidth: 3.0,
+      initialTool: brushRef.current.tool,
+      initialColor: brushRef.current.color,
+      initialPenWidth: brushRef.current.penWidth,
       onStateChange: (next) => setEngineState(next),
       onSecondaryBarrel: (ev) => handleSecondaryBarrelRef.current(ev),
     });
 
     engineRef.current = engine;
+    if (pendingRestoreDocRef.current) {
+      engine.loadDocument(pendingRestoreDocRef.current);
+      pendingRestoreDocRef.current = null;
+    }
     setEngineState(engine.getState());
 
     return () => {
+      const { tool, color, penWidth } = engine.getState();
+      brushRef.current = { tool, color, penWidth };
       engine.destroy();
       engineRef.current = null;
+      clearImageCache();
     };
+  }, [screenCapture]);
+
+  const pasteTextToCanvas = useCallback((rawText: string, rawHtml?: string) => {
+    const engine = engineRef.current;
+    if (!engine) return false;
+    const cleaned = extractReadableTextFromClipboard(rawText, rawHtml);
+    if (!cleaned) return false;
+    const pos = hasPointerPosRef.current ? lastPointerRef.current : undefined;
+    const capture = screenCaptureRef.current;
+    const safeTop = capture ? Math.max(0, capture.topInset ?? 0) + 60 : 16;
+    const item = engine.addText(cleaned, {
+      ...(pos ? { cssX: pos.x, cssY: pos.y } : {}),
+      safeTop,
+    });
+    if (!item) return false;
+    return true;
   }, []);
+
+  const pasteImageToCanvas = useCallback(
+    (src: string, width: number, height: number) => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const pos = hasPointerPosRef.current ? lastPointerRef.current : undefined;
+      const capture = screenCaptureRef.current;
+      const safeTop = capture ? Math.max(0, capture.topInset ?? 0) + 60 : 16;
+      const item = engine.addImage(
+        { src, width, height },
+        {
+          ...(pos ? { cssX: pos.x, cssY: pos.y } : {}),
+          safeTop,
+          selectAfter: true,
+        },
+      );
+      return Boolean(item);
+    },
+    [],
+  );
+
+  const pasteFromClipboard = useCallback(async () => {
+    try {
+      const { imageDataUrl, imageWidth, imageHeight, text, html } =
+        await nativeBridge.readClipboardPayload();
+      if (
+        imageDataUrl &&
+        pasteImageToCanvas(
+          imageDataUrl,
+          imageWidth > 0 ? imageWidth : 400,
+          imageHeight > 0 ? imageHeight : 300,
+        )
+      ) {
+        return;
+      }
+      if (!pasteTextToCanvas(text, html)) {
+        showToast('剪贴板无图片或文字');
+      }
+    } catch (err) {
+      showToast(formatQuickInkError(err, '无法读取剪贴板，重新复制后重试'));
+    }
+  }, [pasteImageToCanvas, pasteTextToCanvas, showToast]);
 
   // Track pointer position & Tab-key radial ring + keyboard shortcuts
   useEffect(() => {
@@ -819,6 +943,8 @@ export function App() {
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
       lastPointerRef.current = { x, y };
+      hasPointerPosRef.current =
+        x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
       const active = radialMenuRef.current;
       if (active && active.mode === 'holding') {
         const count = configRef.current.radialSlotCount;
@@ -845,6 +971,11 @@ export function App() {
         if (radialMenuRef.current) {
           e.preventDefault();
           setRadialMenu(null);
+          return;
+        }
+        if ((engineRef.current?.getState().selectionCount ?? 0) > 0) {
+          e.preventDefault();
+          engineRef.current?.clearSelection();
           return;
         }
         if (screenCaptureRef.current) {
@@ -881,6 +1012,29 @@ export function App() {
         } else if (k === 'c') {
           e.preventDefault();
           void copyCanvasPng({ hideAfter: false });
+        } else if (k === 'd') {
+          if ((engineRef.current?.getState().selectionCount ?? 0) > 0) {
+            e.preventDefault();
+            engineRef.current?.duplicateSelected();
+          }
+        } else if (k === 'v') {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
+          if (nativeBridge.isNative) {
+            const stamp = Date.now();
+            window.setTimeout(() => {
+              if (lastPasteAtRef.current < stamp) {
+                void pasteFromClipboard();
+              }
+            }, 50);
+          }
         } else if (k === ',') {
           e.preventDefault();
           setSettingsOpen(true);
@@ -888,13 +1042,35 @@ export function App() {
         return;
       }
       if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (
+          (e.key === 'Backspace' || e.key === 'Delete') &&
+          (engineRef.current?.getState().selectionCount ?? 0) > 0
+        ) {
+          e.preventDefault();
+          engineRef.current?.deleteSelected();
+          return;
+        }
         const k = e.key.toLowerCase();
         if (k === '1') executeAction('pen-ink');
         else if (k === '2') executeAction('pen-blue');
         else if (k === '3') executeAction('pen-red');
         else if (k === '4') executeAction('pen-highlight');
         else if (k === 'e') executeAction('eraser');
-        else if (k === 'h' && screenCaptureRef.current) toggleScreenUnderlay();
+        else if (k === 'v') executeAction('select');
+        else if (
+          (k === '=' || k === '+') &&
+          (engineRef.current?.getState().selectionCount ?? 0) > 0
+        ) {
+          e.preventDefault();
+          engineRef.current?.scaleSelected(1.16);
+        } else if (
+          (k === '-' || k === '_') &&
+          (engineRef.current?.getState().selectionCount ?? 0) > 0
+        ) {
+          e.preventDefault();
+          engineRef.current?.scaleSelected(0.86);
+        } else if ((k === 'h' || k === 'o') && screenCaptureRef.current)
+          toggleScreenUnderlay();
       }
     };
 
@@ -916,30 +1092,71 @@ export function App() {
       }
     };
 
+    const onPaste = (e: ClipboardEvent) => {
+      if (settingsOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const imageBlob = extractImageBlobFromClipboardEvent(e);
+      if (imageBlob) {
+        e.preventDefault();
+        lastPasteAtRef.current = Date.now();
+        void readImageBlob(imageBlob).then((decoded) => {
+          if (decoded) {
+            pasteImageToCanvas(decoded.src, decoded.width, decoded.height);
+          } else {
+            showToast('不支持此图片格式，改用 PNG、JPEG、WebP 或 GIF');
+          }
+        });
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      const html = e.clipboardData?.getData('text/html') ?? '';
+      if (!text && !html) return;
+      lastPasteAtRef.current = Date.now();
+      if (pasteTextToCanvas(text, html)) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('paste', onPaste);
     };
   }, [
     copyCanvasPng,
     executeAction,
     finishScreenAnnotationToClipboard,
     openRadialAt,
+    pasteFromClipboard,
+    pasteImageToCanvas,
+    pasteTextToCanvas,
     settingsOpen,
+    showToast,
     toggleScreenUnderlay,
   ]);
 
   const radialItems: RadialMenuItem[] = useMemo(() => {
     const slots = config.radialSlots.slice(0, config.radialSlotCount);
     const hasStrokes = engineState.totalStrokes > 0;
+    const hasContent =
+      hasStrokes || engineState.totalTexts > 0 || engineState.totalImages > 0;
     const isUnderlayVisible = Boolean(
-      screenCapture && screenVisible && screenOpacity > 0,
+      screenCapture && boardOpacityMode === 'semi',
     );
-    const canExport = hasStrokes || isUnderlayVisible;
+    const canExport = hasContent || isUnderlayVisible;
     const isEraser =
       engineState.tool === 'eraser-stroke' ||
       engineState.tool === 'eraser-split';
@@ -953,8 +1170,8 @@ export function App() {
         (id === 'undo' && !engineState.canUndo) ||
         (id === 'redo' && !engineState.canRedo) ||
         (id === 'toggle-screen-underlay' && !screenCapture) ||
-        ((id === 'clear' || id === 'ocr-copy' || id === 'ocr-copy-hide') &&
-          !hasStrokes) ||
+        (id === 'clear' && !hasContent) ||
+        ((id === 'ocr-copy' || id === 'ocr-copy-hide') && !hasStrokes) ||
         ((id === 'copy-image' ||
           id === 'copy-image-hide' ||
           id === 'copy-image-clear-hide' ||
@@ -964,6 +1181,7 @@ export function App() {
 
       const active =
         (id === 'eraser' && isEraser) ||
+        (id === 'select' && engineState.tool === 'select') ||
         (id === 'pen-ink' &&
           engineState.tool === 'pen' &&
           engineState.color === 'ink') ||
@@ -996,24 +1214,38 @@ export function App() {
     engineState,
     resolvedTheme,
     screenCapture,
-    screenOpacity,
-    screenVisible,
+    boardOpacityMode,
   ]);
 
   const isEraserActive =
     engineState.tool === 'eraser-stroke' || engineState.tool === 'eraser-split';
+  const isSelectActive = engineState.tool === 'select';
   const hasStrokes = engineState.totalStrokes > 0;
-  const isUnderlayVisible = Boolean(
-    screenCapture && screenVisible && screenOpacity > 0,
-  );
-  const canExport = hasStrokes || isUnderlayVisible;
-  const effectiveOpacityPct = Math.round(
-    (screenVisible ? screenOpacity : 0) * 100,
-  );
+  const hasContent =
+    hasStrokes || engineState.totalTexts > 0 || engineState.totalImages > 0;
+  useEffect(() => {
+    if (!screenCapture || !nativeBridge.isNative) return;
+    void nativeBridge.setHasContent(hasContent).catch(() => {});
+  }, [hasContent, screenCapture]);
+  const underlayOpacity =
+    boardOpacityMode === 'semi' ? SEMI_CANVAS_UNDERLAY_OPACITY : 0;
+  const isUnderlayVisible = Boolean(screenCapture && underlayOpacity > 0);
+  const canExport = hasContent || isUnderlayVisible;
+  const isSemiMode = boardOpacityMode === 'semi';
+  const isOpaqueMode = boardOpacityMode === 'opaque';
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    if (settingsOnlyRef.current && !screenCaptureRef.current) {
+      settingsOnlyRef.current = false;
+      setSettingsOnly(false);
+      void nativeBridge.hideWindow().catch(() => {});
+    }
+  }, []);
 
   return (
     <div
-      className={`qi-shell ${screenCapture ? 'is-screen-mode' : ''}`}
+      className={`qi-shell ${screenCapture ? 'is-screen-mode' : ''} ${settingsOnly && !screenCapture ? 'is-settings-only' : ''}`}
       data-theme={resolvedTheme}
       data-screen-mode={screenCapture ? 'true' : 'false'}
       style={
@@ -1024,20 +1256,13 @@ export function App() {
           : undefined
       }
     >
-      <header
-        className="qi-topbar"
-        onPointerDown={(e) => {
-          if (screenCaptureRef.current) return;
-          if ((e.target as HTMLElement).closest('button, input')) return;
-          nativeBridge.startWindowDrag();
-        }}
-      >
+      <header className="qi-topbar">
         <div className="qi-topbar-left">
           <span className="qi-brand">QuickInk</span>
         </div>
 
         <div className="qi-topbar-right">
-          <div className="qi-pen-group" role="group" aria-label="画笔颜色">
+          <div className="qi-pen-group" role="group" aria-label="绘图工具">
             {PEN_SWATCHES.map((swatch) => {
               const active =
                 engineState.tool === swatch.tool &&
@@ -1047,6 +1272,7 @@ export function App() {
                   key={swatch.id}
                   type="button"
                   aria-label={swatch.label}
+                  title={`${swatch.label}（${swatch.shortcut}）`}
                   aria-pressed={active}
                   className={`qi-pen-btn ${active ? 'is-active' : ''}`}
                   onClick={() => executeAction(swatch.id)}
@@ -1064,11 +1290,22 @@ export function App() {
             <button
               type="button"
               aria-label="橡皮"
+              title="橡皮（E）"
               aria-pressed={isEraserActive}
               className={`qi-icon-btn ${isEraserActive ? 'is-active' : ''}`}
               onClick={() => executeAction('eraser')}
             >
               <Eraser size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label="框选"
+              aria-pressed={isSelectActive}
+              title="框选（V）"
+              className={`qi-icon-btn ${isSelectActive ? 'is-active' : ''}`}
+              onClick={() => executeAction('select')}
+            >
+              <BoxSelect size={14} />
             </button>
           </div>
 
@@ -1077,8 +1314,8 @@ export function App() {
           <button
             type="button"
             className="qi-icon-btn"
-            aria-label={`纸面：${PAPER_LABELS[config.paper]}`}
-            title={`纸面：${PAPER_LABELS[config.paper]}`}
+            aria-label={`切换纸面（当前：${PAPER_LABELS[config.paper]}）`}
+            title={`切换纸面：${PAPER_LABELS[config.paper]}`}
             onClick={cyclePaper}
           >
             <Grid size={14} />
@@ -1087,7 +1324,7 @@ export function App() {
           <button
             type="button"
             className={`qi-icon-btn ${screenCapture ? 'is-active' : ''}`}
-            aria-label="屏幕批注"
+            aria-label={screenCapture ? '重新截取屏幕' : '屏幕批注'}
             title={screenCapture ? '重新截取屏幕' : '屏幕批注'}
             onClick={() => void startScreenAnnotation()}
           >
@@ -1095,44 +1332,37 @@ export function App() {
           </button>
 
           {screenCapture ? (
-            <div className="qi-screen-controls" role="group" aria-label="底图">
+            <div
+              className="qi-seg qi-opacity-seg"
+              role="group"
+              aria-label="画布透明度"
+            >
               <button
                 type="button"
-                className={`qi-icon-btn ${!isUnderlayVisible ? 'is-active' : ''}`}
-                aria-label={isUnderlayVisible ? '隐去截图' : '显示截图'}
-                aria-pressed={!isUnderlayVisible}
-                title={isUnderlayVisible ? '隐去截图 (H)' : '显示截图 (H)'}
-                onClick={toggleScreenUnderlay}
+                className={`qi-seg-btn qi-opacity-btn ${isSemiMode ? 'is-active' : ''}`}
+                aria-pressed={isSemiMode}
+                title="半透明画布（O / H）"
+                onClick={() => setBoardOpacityMode('semi')}
               >
-                {isUnderlayVisible ? <Eye size={14} /> : <EyeOff size={14} />}
+                半透明
               </button>
-              <input
-                type="range"
-                className="qi-opacity-slider"
-                min={0}
-                max={1}
-                step={0.05}
-                value={screenVisible ? screenOpacity : 0}
-                aria-label="截图透明度"
-                onPointerDown={() => setScrubbingOpacity(true)}
-                onPointerUp={() => setScrubbingOpacity(false)}
-                onPointerCancel={() => setScrubbingOpacity(false)}
-                onBlur={() => setScrubbingOpacity(false)}
-                onChange={(e) =>
-                  handleScreenOpacityChange(Number(e.target.value))
-                }
-              />
-              <span className="qi-opacity-value" aria-live="off">
-                {effectiveOpacityPct}%
-              </span>
+              <button
+                type="button"
+                className={`qi-seg-btn qi-opacity-btn ${isOpaqueMode ? 'is-active' : ''}`}
+                aria-pressed={isOpaqueMode}
+                title="不透明画布（O / H）"
+                onClick={() => setBoardOpacityMode('opaque')}
+              >
+                不透明
+              </button>
             </div>
           ) : null}
 
           <button
             type="button"
             className={`qi-icon-btn ${copiedFlash ? 'is-accent' : ''}`}
-            aria-label="复制图片到剪贴板"
-            title="复制图片 (⌘C)"
+            aria-label={copiedFlash ? '已复制图片' : '复制图片'}
+            title="复制图片（⌘C）"
             disabled={!canExport}
             onClick={() => void copyCanvasPng({ hideAfter: false })}
           >
@@ -1144,8 +1374,8 @@ export function App() {
             className="qi-icon-btn"
             aria-label="清空画布"
             title="清空画布"
-            disabled={!hasStrokes}
-            onClick={clearCanvas}
+            disabled={!hasContent}
+            onClick={() => clearCanvas()}
           >
             <Trash2 size={14} />
           </button>
@@ -1155,33 +1385,18 @@ export function App() {
               type="button"
               className="qi-icon-btn"
               aria-label="退出屏幕批注"
-              title="退出屏幕批注（Esc 保存到剪贴板并退出）"
+              title="退出屏幕批注（Esc 复制并退出）"
               onClick={() => exitScreenAnnotation()}
             >
               <X size={14} />
             </button>
-          ) : (
-            <button
-              type="button"
-              className={`qi-icon-btn ${pinned ? 'is-active' : ''}`}
-              aria-label={pinned ? '取消置顶锁定' : '保持窗口显示'}
-              aria-pressed={pinned}
-              title={pinned ? '取消失焦保留' : '失焦时不自动收起'}
-              onClick={() => {
-                const next = !pinned;
-                setPinned(next);
-                void nativeBridge.setPinned(next).catch(() => {});
-              }}
-            >
-              <Pin size={14} />
-            </button>
-          )}
+          ) : null}
 
           <button
             type="button"
             className="qi-icon-btn"
             aria-label="设置"
-            title="圆环与快捷键设置 (⌘,)"
+            title="设置（⌘,）"
             onClick={() => setSettingsOpen(true)}
           >
             <Settings size={14} />
@@ -1210,8 +1425,24 @@ export function App() {
             draggable={false}
             data-testid="quick-ink-screen-underlay"
             data-visible={isUnderlayVisible ? 'true' : 'false'}
-            className={`qi-screen-underlay ${scrubbingOpacity ? 'is-scrubbing' : ''}`}
-            style={{ opacity: screenVisible ? screenOpacity : 0 }}
+            className="qi-screen-underlay"
+            style={{ opacity: underlayOpacity }}
+          />
+        ) : null}
+
+        {engineState.selectionScreenRect && !radialMenu ? (
+          <SelectionActionBar
+            rect={engineState.selectionScreenRect}
+            containerWidth={stageRef.current?.clientWidth || 720}
+            containerHeight={stageRef.current?.clientHeight || 480}
+            safeTop={
+              screenCapture ? Math.max(0, screenCapture.topInset ?? 0) + 58 : 10
+            }
+            theme={resolvedTheme}
+            onScale={(factor) => engineRef.current?.scaleSelected(factor)}
+            onRecolor={(color) => engineRef.current?.recolorSelected(color)}
+            onDuplicate={() => engineRef.current?.duplicateSelected()}
+            onDelete={() => engineRef.current?.deleteSelected()}
           />
         ) : null}
 
@@ -1226,8 +1457,8 @@ export function App() {
             innerRadius={config.radialSlotCount <= 4 ? 28 : 34}
             slotRadius={config.radialSlotCount <= 4 ? 55 : 65}
             deadzoneRadius={config.radialSlotCount <= 4 ? 20 : 24}
-            ariaLabel="快捷圆环"
-            closeAriaLabel="关闭快捷圆环"
+            ariaLabel="快捷轮盘"
+            closeAriaLabel="关闭快捷轮盘"
             testId="quick-ink-radial-menu"
             onHoverChange={(idx) =>
               setRadialMenu((prev) =>
@@ -1254,7 +1485,7 @@ export function App() {
           onChange={persistConfig}
           onHotkeyChange={handleHotkeyChange}
           onLaunchAtLoginChange={handleLaunchAtLoginChange}
-          onClose={() => setSettingsOpen(false)}
+          onClose={closeSettings}
         />
       ) : null}
     </div>

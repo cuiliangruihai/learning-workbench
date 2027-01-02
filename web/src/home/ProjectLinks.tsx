@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpenCheck,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { classifyErrorKind, smallCountBucket, trackEvent } from "@/analytics";
 import { serviceOrigin } from "@/contracts/serviceOrigin";
+import { isCoarsePointer, restoreFocus } from "@/design-system";
 import { projectIds, projectNames, request, type Connections, type Projects } from "./projects";
 import "./projects.css";
 
@@ -41,6 +42,20 @@ function countConfiguredProjects(connections: Connections): number {
   return projectIds.filter((id) => connections.projects[id].url.trim()).length;
 }
 
+function validateUrlField(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "填写以 http:// 或 https:// 开头的网址。";
+    }
+    return "";
+  } catch {
+    return "网址格式无效，检查后重新输入。";
+  }
+}
+
 export const ProjectLinks = React.memo(function ProjectLinks({
   states,
   checking,
@@ -50,10 +65,14 @@ export const ProjectLinks = React.memo(function ProjectLinks({
   const failed = projectIds.filter((id) => states[id]?.availability.status === "error");
   const readVersion = useRef(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const fieldRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const settingsSessionRef = useRef<SettingsSession | null>(null);
+  const baseId = useId();
   const [draft, setDraft] = useState<Connections | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   function finalizeSettingsSession(outcome: "saved" | "cancelled", configuredOverride?: number) {
     const session = settingsSessionRef.current;
@@ -79,9 +98,19 @@ export const ProjectLinks = React.memo(function ProjectLinks({
       session.configuredCount = countConfiguredProjects(nextDraft);
     }
     setDraft(nextDraft);
+    if (error) setError("");
+    if (fieldErrors[fieldKey]) {
+      setFieldErrors((prev) => ({ ...prev, [fieldKey]: validateUrlField(nextValue) }));
+    }
+  }
+
+  function handleFieldBlur(fieldKey: string, value: string) {
+    const msg = validateUrlField(value);
+    setFieldErrors((prev) => (prev[fieldKey] === msg ? prev : { ...prev, [fieldKey]: msg }));
   }
 
   async function configure() {
+    if (busy && draft === null && dialog.current?.open) return;
     const version = ++readVersion.current;
     settingsSessionRef.current = {
       openedAt: performance.now(),
@@ -94,9 +123,11 @@ export const ProjectLinks = React.memo(function ProjectLinks({
       }).length,
     };
     setError("");
+    setFieldErrors({});
     setDraft(null);
     setBusy(true);
     dialog.current?.showModal();
+    dialog.current?.focus({ preventScroll: true });
     try {
       const next = await request<Connections>("/api/config");
       if (version === readVersion.current) {
@@ -105,13 +136,20 @@ export const ProjectLinks = React.memo(function ProjectLinks({
           settingsSessionRef.current.configuredCount = countConfiguredProjects(next);
         }
         setDraft(next);
+        if (!isCoarsePointer()) {
+          window.requestAnimationFrame(() => {
+            if (dialog.current?.open && document.activeElement === dialog.current) {
+              fieldRefs.current["english.url"]?.focus({ preventScroll: true });
+            }
+          });
+        }
       }
     } catch (err) {
       if (version === readVersion.current) {
         if (settingsSessionRef.current) {
           settingsSessionRef.current.errorCount += 1;
         }
-        setError("无法读取设置，请启动工作台服务后重试。");
+        setError("无法读取连接设置，启动工作台服务后重试。");
         trackEvent("connection_settings_failed", {
           stage: "load",
           error_kind: classifyErrorKind(err),
@@ -123,16 +161,50 @@ export const ProjectLinks = React.memo(function ProjectLinks({
   }
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (!draft || busy) return;
+    if (busy) return;
+    if (!draft) {
+      void configure();
+      return;
+    }
+    const orderedFields: Array<[string, string]> = [
+      ["english.url", draft.projects.english.url],
+      ["english.apiUrl", draft.projects.english.apiUrl],
+      ["math.url", draft.projects.math.url],
+      ["computer.url", draft.projects.computer.url],
+    ];
+    const nextErrors: Record<string, string> = {};
+    let firstInvalidKey: string | null = null;
+    for (const [key, value] of orderedFields) {
+      const msg = validateUrlField(value);
+      nextErrors[key] = msg;
+      if (msg && !firstInvalidKey) firstInvalidKey = key;
+    }
+    if (firstInvalidKey) {
+      setFieldErrors(nextErrors);
+      fieldRefs.current[firstInvalidKey]?.focus();
+      return;
+    }
+    const trimmedDraft: Connections = {
+      ...draft,
+      projects: {
+        english: {
+          url: draft.projects.english.url.trim(),
+          apiUrl: draft.projects.english.apiUrl.trim(),
+        },
+        math: { url: draft.projects.math.url.trim() },
+        computer: { url: draft.projects.computer.url.trim() },
+      },
+    };
+    setDraft(trimmedDraft);
     setBusy(true);
     setError("");
     try {
       await request("/api/config", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify(trimmedDraft),
       });
-      const configuredCount = countConfiguredProjects(draft);
+      const configuredCount = countConfiguredProjects(trimmedDraft);
       finalizeSettingsSession("saved", configuredCount);
       trackEvent("connection_settings_saved", {
         configured_count: configuredCount,
@@ -143,7 +215,11 @@ export const ProjectLinks = React.memo(function ProjectLinks({
       if (settingsSessionRef.current) {
         settingsSessionRef.current.errorCount += 1;
       }
-      setError(err instanceof Error ? err.message : "保存失败，请重试。");
+      const msg =
+        err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
+          ? err.message
+          : "无法保存连接设置，检查工作台服务后重试。";
+      setError(msg);
       trackEvent("connection_settings_failed", {
         stage: "save",
         error_kind: classifyErrorKind(err),
@@ -162,13 +238,19 @@ export const ProjectLinks = React.memo(function ProjectLinks({
             className="mw-ghost-icon-btn"
             aria-label="刷新项目状态"
             title="刷新项目状态"
-            disabled={checking}
+            aria-disabled={checking || undefined}
+            aria-busy={checking || undefined}
             onClick={() => {
+              if (checking) return;
               recordManualRefresh("home");
               void refresh(false, "manual");
             }}
           >
-            <RefreshCw size={14} className={checking ? "mw-spin-once" : undefined} />
+            <RefreshCw
+              size={14}
+              aria-hidden="true"
+              className={checking ? "mw-spin-once" : undefined}
+            />
           </button>
           {serviceOrigin ? (
             <a
@@ -181,12 +263,12 @@ export const ProjectLinks = React.memo(function ProjectLinks({
             </a>
           ) : (
             <button
+              ref={settingsBtnRef}
               className="mw-project-settings"
               type="button"
               onClick={configure}
-              disabled={busy && draft !== null}
             >
-              <Settings2 size={14} />
+              <Settings2 size={14} aria-hidden="true" />
               连接设置
             </button>
           )}
@@ -222,7 +304,7 @@ export const ProjectLinks = React.memo(function ProjectLinks({
               <Icon size={17} aria-hidden="true" />
               <span>
                 <strong>{projectNames[id]}</strong>
-                {!available && <small>{status ? labels[status] : "检查中"}</small>}
+                {!available && <small>{status ? labels[status] : "检查中…"}</small>}
               </span>
               {available && <ArrowUpRight size={14} aria-hidden="true" />}
             </a>
@@ -232,7 +314,7 @@ export const ProjectLinks = React.memo(function ProjectLinks({
       {failed.length > 0 && (
         <small role="alert">
           {failed.map((id) => projectNames[id]).join("、")}
-          项目检查失败，请确认工作台服务已启动后刷新重试。
+          项目检查失败，确认工作台服务已启动后刷新重试。
         </small>
       )}
       {projectIds.map((id) => {
@@ -246,63 +328,119 @@ export const ProjectLinks = React.memo(function ProjectLinks({
       })}
       <dialog
         ref={dialog}
+        tabIndex={-1}
         className="mw-connections"
-        aria-labelledby="connection-heading"
-        onClose={() => finalizeSettingsSession("cancelled")}
+        aria-labelledby={`${baseId}-heading`}
+        onClick={(e) => {
+          if (e.target === dialog.current && !busy) {
+            dialog.current.close();
+          }
+        }}
+        onClose={() => {
+          finalizeSettingsSession("cancelled");
+          window.requestAnimationFrame(() => restoreFocus(settingsBtnRef.current));
+        }}
         onKeyDown={(e) => e.stopPropagation()}
       >
-        <form onSubmit={save}>
-          <h2 id="connection-heading">连接设置</h2>
+        <form noValidate onSubmit={save} className="mw-connections-form">
+          <h2 id={`${baseId}-heading`}>连接设置</h2>
           {draft
-            ? projectIds.map((id) => (
-                <div key={id}>
-                  <label>
-                    {projectNames[id]}网址
-                    <input
-                      type="url"
-                      value={draft.projects[id].url}
-                      placeholder="未配置"
-                      onChange={(e) =>
-                        updateDraftField(
-                          {
-                            ...draft,
-                            projects: {
-                              ...draft.projects,
-                              [id]: { ...draft.projects[id], url: e.target.value },
-                            },
-                          },
-                          `${id}.url`,
-                          e.target.value,
-                        )
-                      }
-                    />
-                  </label>
-                  {id === "english" && (
+            ? projectIds.map((id) => {
+                const urlKey = `${id}.url`;
+                const urlErrId = `${baseId}-${id}-url-err`;
+                const urlErr = fieldErrors[urlKey];
+                const apiErrId = `${baseId}-english-api-err`;
+                const apiErr = fieldErrors["english.apiUrl"];
+                return (
+                  <div key={id}>
                     <label>
-                      英语 API 根地址
+                      {projectNames[id]}网址
                       <input
+                        ref={(el) => {
+                          fieldRefs.current[urlKey] = el;
+                        }}
                         type="url"
-                        value={draft.projects.english.apiUrl}
+                        inputMode="url"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={draft.projects[id].url}
+                        placeholder="http://127.0.0.1:5173"
+                        aria-invalid={urlErr ? true : undefined}
+                        aria-describedby={urlErrId}
+                        onBlur={(e) => handleFieldBlur(urlKey, e.target.value)}
                         onChange={(e) =>
                           updateDraftField(
                             {
                               ...draft,
                               projects: {
                                 ...draft.projects,
-                                english: { ...draft.projects.english, apiUrl: e.target.value },
+                                [id]: { ...draft.projects[id], url: e.target.value },
                               },
                             },
-                            "english.apiUrl",
+                            urlKey,
                             e.target.value,
                           )
                         }
                       />
+                      <span
+                        id={urlErrId}
+                        className={`wb-field-feedback${urlErr ? " is-error" : ""}`}
+                        role={urlErr ? "alert" : undefined}
+                      >
+                        {urlErr ?? ""}
+                      </span>
                     </label>
-                  )}
-                </div>
-              ))
+                    {id === "english" && (
+                      <label>
+                        英语 API 根地址
+                        <input
+                          ref={(el) => {
+                            fieldRefs.current["english.apiUrl"] = el;
+                          }}
+                          type="url"
+                          inputMode="url"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          placeholder="http://127.0.0.1:8000"
+                          value={draft.projects.english.apiUrl}
+                          aria-invalid={apiErr ? true : undefined}
+                          aria-describedby={apiErrId}
+                          onBlur={(e) => handleFieldBlur("english.apiUrl", e.target.value)}
+                          onChange={(e) =>
+                            updateDraftField(
+                              {
+                                ...draft,
+                                projects: {
+                                  ...draft.projects,
+                                  english: { ...draft.projects.english, apiUrl: e.target.value },
+                                },
+                              },
+                              "english.apiUrl",
+                              e.target.value,
+                            )
+                          }
+                        />
+                        <span
+                          id={apiErrId}
+                          className={`wb-field-feedback${apiErr ? " is-error" : ""}`}
+                          role={apiErr ? "alert" : undefined}
+                        >
+                          {apiErr ?? ""}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                );
+              })
             : busy && <p>正在读取设置…</p>}
-          {error && <p role="alert">{error}</p>}
+          <p
+            className={`wb-field-feedback mw-connections-status${error ? " is-error" : ""}`}
+            role={error ? "alert" : undefined}
+          >
+            {error}
+          </p>
           <footer>
             <button
               type="button"
@@ -314,8 +452,16 @@ export const ProjectLinks = React.memo(function ProjectLinks({
             >
               取消
             </button>
-            <button className="mw-primary-btn" disabled={!draft || busy}>
-              保存并检查
+            <button
+              type="submit"
+              className="mw-primary-btn"
+              aria-disabled={!draft || busy || undefined}
+              aria-busy={busy || undefined}
+            >
+              <span className={`wb-btn-label-stack${busy ? " is-pending" : ""}`}>
+                <span className="wb-btn-label-idle">保存并检查</span>
+                {busy && <span className="wb-btn-spinner" aria-hidden="true" />}
+              </span>
             </button>
           </footer>
         </form>

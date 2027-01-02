@@ -3,16 +3,44 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject }
 /**
  * Exact damped harmonic oscillator spring curves (sampled to <= 0.4% settling residual)
  * matching CSS `--wb-spring-*` tokens for Web Animations API calls.
+ * Weight hierarchy: settle (Heavy 0%) -> gentle (0.5%) -> fluid (Medium 2.8%)
+ *                   -> snappy (Light 5.8%) -> bouncy (Celebratory 11.6%).
  */
 export const SPRING_CURVES = {
-  snappy:
-    "linear(0, 0.0779, 0.2542, 0.4621, 0.6584, 0.8202, 0.939, 1.0161, 1.0581, 1.0741, 1.0727, 1.0615, 1.0463, 1.031, 1.0177, 1.0076, 1.0006, 0.9966, 0.9947, 0.9944, 1)",
-  bouncy:
-    "linear(0, 0.0909, 0.2983, 0.5415, 0.7655, 0.9405, 1.0564, 1.1171, 1.1342, 1.1221, 1.0943, 1.0616, 1.0315, 1.008, 0.9925, 0.9843, 0.982, 0.9836, 0.9873, 0.9917, 0.9958, 0.9989, 1)",
-  fluid:
-    "linear(0, 0.0598, 0.1973, 0.3644, 0.5302, 0.6772, 0.7972, 0.8885, 0.9532, 0.9957, 1.0206, 1.0326, 1.036, 1.034, 1.0291, 1.0231, 1.0171, 1.0118, 1.0075, 1.0041, 1)",
+  settle:
+    "linear(0, 0.0643, 0.1984, 0.3482, 0.4879, 0.6074, 0.7044, 0.7806, 0.839, 0.8829, 0.9155, 0.9394, 0.9568, 0.9693, 0.9783, 0.9847, 0.9893, 0.9925, 0.9948, 0.9964, 1)",
   gentle:
-    "linear(0, 0.0602, 0.1984, 0.3663, 0.5329, 0.6802, 0.8003, 0.8914, 0.9559, 0.9978, 1.0222, 1.0338, 1.0368, 1.0344, 1.0293, 1.0231, 1.017, 1.0116, 1.0072, 1.0039, 1)",
+    "linear(0, 0.0693, 0.2182, 0.3873, 0.5452, 0.6782, 0.7826, 0.8602, 0.9152, 0.9524, 0.9764, 0.9909, 0.9991, 1.0032, 1.0048, 1.005, 1.0044, 1.0036, 1.0028, 1.002, 1)",
+  fluid:
+    "linear(0, 0.0774, 0.2461, 0.4384, 0.6161, 0.7615, 0.8699, 0.9441, 0.9902, 1.0154, 1.0263, 1.0283, 1.0253, 1.0203, 1.0148, 1.01, 1.006, 1.0032, 1.0013, 1.0001, 1)",
+  snappy:
+    "linear(0, 0.0923, 0.2921, 0.5152, 0.7133, 0.8652, 0.9675, 1.0267, 1.0534, 1.0585, 1.0514, 1.0391, 1.0262, 1.015, 1.0066, 1.0011, 0.998, 0.9967, 0.9966, 0.9971, 1)",
+  bouncy:
+    "linear(0, 0.1059, 0.3386, 0.5981, 0.8225, 0.9837, 1.078, 1.1162, 1.1154, 1.0926, 1.0618, 1.0325, 1.0096, 0.9948, 0.9874, 0.9857, 0.9875, 0.9909, 0.9946, 0.9977, 0.9999, 1.0012, 1)",
+} as const;
+
+/**
+ * Directional easing curves matching CSS `--wb-ease-*` tokens.
+ * Enter -> decelerate (ease-out); Exit -> accelerate (ease-in); Reposition/Shake -> symmetric.
+ */
+export const EASING_CURVES = {
+  enter: "cubic-bezier(0.16, 1, 0.3, 1)",
+  exit: "cubic-bezier(0.32, 0, 0.67, 0)",
+  exitFast: "cubic-bezier(0.7, 0, 0.84, 0)",
+  move: "cubic-bezier(0.65, 0, 0.35, 1)",
+} as const;
+
+/** Canonical durations (ms) matching CSS `--wb-dur-*` tokens (Enter > Exit). */
+export const MOTION_DURATIONS = {
+  press: 65,
+  hover: 90,
+  fast: 120,
+  close: 170,
+  snap: 220,
+  move: 260,
+  open: 300,
+  reveal: 320,
+  shake: 360,
 } as const;
 
 export function prefersReducedMotion(): boolean {
@@ -173,6 +201,7 @@ export interface FlipGroupOptions {
   easing?: string;
   enterAnimation?: boolean;
   enterDuration?: number;
+  enterEasing?: string;
   scale?: number;
 }
 
@@ -187,10 +216,11 @@ export function useFlipGroup(
   options: FlipGroupOptions = {},
 ): void {
   const {
-    duration = 260,
+    duration = MOTION_DURATIONS.move,
     easing = SPRING_CURVES.fluid,
     enterAnimation = true,
-    enterDuration = 300,
+    enterDuration = MOTION_DURATIONS.move,
+    enterEasing = SPRING_CURVES.snappy,
     scale = 1,
   } = options;
   const prevRectsRef = useRef<Map<string, { left: number; top: number }>>(new Map());
@@ -250,10 +280,10 @@ export function useFlipGroup(
       } else if (enterAnimation) {
         const anim = el.animate(
           [
-            { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.92)" },
+            { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.95)" },
             { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
           ],
-          { duration: enterDuration, easing: SPRING_CURVES.bouncy },
+          { duration: enterDuration, easing: enterEasing },
         );
         if (anim && typeof anim.cancel === "function") {
           activeAnims.set(el, anim);
@@ -266,7 +296,7 @@ export function useFlipGroup(
 
     prevRectsRef.current = nextRects;
     initializedRef.current = true;
-  }, [containerRef, depKey, duration, easing, enterAnimation, enterDuration]);
+  }, [containerRef, depKey, duration, easing, enterAnimation, enterDuration, enterEasing]);
 }
 
 export interface DragTiltState {

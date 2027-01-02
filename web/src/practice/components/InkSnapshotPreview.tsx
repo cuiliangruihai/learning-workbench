@@ -68,7 +68,7 @@ export interface InkSnapshotPreviewProps {
 export const InkSnapshotPreview: React.FC<InkSnapshotPreviewProps> = ({
   source,
   snapshotId,
-  alt = "手写演草快照",
+  alt = "演草快照",
   className = "",
   maxHeight = 260,
 }) => {
@@ -114,7 +114,7 @@ export const InkSnapshotPreview: React.FC<InkSnapshotPreviewProps> = ({
   if (loading) {
     return (
       <div className={`pw-ink-preview-empty ${className}`} data-testid="ink-snapshot-preview">
-        <span className="pw-muted">正在加载笔迹快照…</span>
+        <span className="pw-muted">正在加载演草快照…</span>
       </div>
     );
   }

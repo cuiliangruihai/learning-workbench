@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { EASING_CURVES, prefersReducedMotion, restoreFocus, useDialogFocus } from "@/design-system";
 import { EditorToolbar } from "./EditorToolbar";
 import { EditorSearch, searchExtension } from "./EditorSearch";
 import { applyFormat } from "./formatting";
@@ -313,7 +314,29 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
   }, [activeMode, syncDerivedMetadataIfChanged]);
 
   const articleMainRef = useRef<HTMLDivElement | null>(null);
+  const floatingRailRef = useRef<HTMLElement | null>(null);
   const prevNotePathRef = useRef<string | null>(null);
+
+  const restoreRailTrigger = useCallback(() => {
+    const trigger = document.querySelector<HTMLElement>(
+      '.ce-tools button[aria-label="目录和属性"]',
+    );
+    restoreFocus(trigger, cmViewRef.current?.contentDOM ?? articleMainRef.current);
+  }, []);
+
+  const closeRailOverlay = useCallback(() => {
+    setRailOverlay(false);
+    window.requestAnimationFrame(restoreRailTrigger);
+  }, [restoreRailTrigger]);
+
+  useDialogFocus({
+    open: Boolean(compact && railOverlay && railOpen),
+    containerRef: floatingRailRef,
+    onClose: closeRailOverlay,
+    trapFocus: true,
+    closeOnEscape: false,
+    restoreOnClose: false,
+  });
 
   // GPU-composited note switch transition (keeps CM6 instance mounted)
   useEffect(() => {
@@ -322,15 +345,15 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     prevNotePathRef.current = nextPath;
     if (!prevPath || prevPath === nextPath) return;
     if (typeof window === "undefined") return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+    if (prefersReducedMotion()) return;
     const el = articleMainRef.current;
     if (!el || typeof el.animate !== "function") return;
     el.animate(
       [
-        { opacity: 0.6, transform: "translate3d(0, 5px, 0)" },
-        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        { opacity: 0.68, transform: "translate3d(0, 6px, 0) scale(0.996)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
       ],
-      { duration: 130, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      { duration: 180, easing: EASING_CURVES.enter },
     );
   }, [noteDoc.meta.path]);
 
@@ -776,7 +799,13 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
       selection: { anchor: lineInfo.from },
       effects: EditorView.scrollIntoView(lineInfo.from, { y: "start", yMargin: 48 }),
     });
+    const wasInert = Boolean(articleMainRef.current?.inert);
     view.focus();
+    if (wasInert) {
+      window.requestAnimationFrame(() => {
+        cmViewRef.current?.focus();
+      });
+    }
     setRailSpy((prev) => ({ ...prev, activeHeadingIndex: index }));
   }, []);
 
@@ -819,7 +848,13 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         void navigator.clipboard.writeText(text);
       }
       copyBtn.classList.add("is-copied");
-      window.setTimeout(() => copyBtn.classList.remove("is-copied"), 1500);
+      copyBtn.setAttribute("aria-label", "已复制代码");
+      copyBtn.setAttribute("title", "已复制代码");
+      window.setTimeout(() => {
+        copyBtn.classList.remove("is-copied");
+        copyBtn.setAttribute("aria-label", "复制代码");
+        copyBtn.setAttribute("title", "复制代码");
+      }, 1500);
     }
   }, []);
 
@@ -845,7 +880,13 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
     const view = cmViewRef.current;
     if (!view) return;
     view.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
+    const wasInert = Boolean(articleMainRef.current?.inert);
     view.focus();
+    if (wasInert) {
+      window.requestAnimationFrame(() => {
+        cmViewRef.current?.focus();
+      });
+    }
   }, []);
 
   const metadataPanel = useMemo(
@@ -914,8 +955,7 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
           event.preventDefault();
           event.stopPropagation();
           if (railOverlay) {
-            setRailOverlay(false);
-            cmViewRef.current?.focus();
+            closeRailOverlay();
           } else closeSearch();
         } else if (
           activeMode === "live" &&
@@ -950,15 +990,17 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
         {railOverlay && (
           <button
             type="button"
-            aria-label="关闭目录"
+            aria-label="关闭目录和属性"
             tabIndex={-1}
             className="ce-backdrop"
-            onClick={() => setRailOverlay(false)}
+            onClick={closeRailOverlay}
           />
         )}
         {railOpen && (
           <ArticleRail
             className={compact ? "ce-floating" : "ce-pinned"}
+            isOverlay={Boolean(compact && railOverlay)}
+            railRef={compact ? floatingRailRef : undefined}
             minimal={minimal}
             title={noteDoc.meta.title}
             notePath={noteDoc.path}
@@ -974,7 +1016,11 @@ export const EditorialEditor: React.FC<EditorialEditorProps> = function Editoria
           />
         )}
 
-        <div className="ce-article-main" ref={articleMainRef}>
+        <div
+          className="ce-article-main"
+          ref={articleMainRef}
+          inert={Boolean(compact && railOverlay)}
+        >
           {activeMode === "live" ? (
             <div className="mw-cm-host" ref={cmHostRef} data-testid="cm6-host" />
           ) : (

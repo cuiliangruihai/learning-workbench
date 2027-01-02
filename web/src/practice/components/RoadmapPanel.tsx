@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,7 +12,8 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
-import { practiceApi } from "../api";
+import { handleHorizontalRovingKeyDown, submitOnModEnter } from "@/design-system";
+import { formatPracticeError, practiceApi } from "../api";
 import {
   ROADMAP_STATUS_OPTIONS,
   buildMilestonePrompt,
@@ -29,6 +30,7 @@ import type {
   RoadmapStatus,
 } from "../types";
 import { LazyRichText } from "./LazyRichText";
+import { MatrixStepDemo } from "./MatrixStepDemo";
 import { RoadmapModal, type RoadmapModalMode } from "./RoadmapModal";
 import { SubjectGraph } from "./SubjectGraph";
 import { SubjectSpotSvg } from "./SubjectSpotSvg";
@@ -71,16 +73,22 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
   const [modalMode, setModalMode] = useState<RoadmapModalMode | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
-  const refreshedNavIdRef = React.useRef<string | null>(null);
+  const pendingKeyRef = useRef<string | null>(null);
+  const refreshedNavIdRef = useRef<string | null>(null);
+  const docTabsRef = useRef<HTMLDivElement | null>(null);
+  const createBtnRef = useRef<HTMLButtonElement | null>(null);
+  const baseId = useId();
 
   const api = practiceApi[source];
 
   const loadRoadmaps = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorRetryable(false);
     try {
       const res = await api.listRoadmaps();
       const items = Array.isArray(res.roadmaps) ? res.roadmaps : [];
@@ -90,7 +98,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       );
       if (!items.length) setView("gallery");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载章节失败");
+      setError(formatPracticeError(err, "无法加载路线图，检查工作台服务后重试。"));
+      setErrorRetryable(true);
     } finally {
       setLoading(false);
     }
@@ -179,7 +188,9 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       .catch((err) => {
         if (!alive) return;
         setLinkedDoc(null);
-        setLinkedDocError(err instanceof Error ? err.message : "无法读取对应笔记。");
+        setLinkedDocError(
+          formatPracticeError(err, `无法读取笔记「${activeDocTab}」，确认笔记存在后重试。`),
+        );
       })
       .finally(() => {
         if (alive) setLinkedDocLoading(false);
@@ -207,7 +218,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       await navigator.clipboard.writeText(text);
       markCopied(key);
     } catch {
-      setError("复制失败，请检查剪贴板权限。");
+      setError("无法复制到剪贴板，检查浏览器剪贴板权限后重试。");
+      setErrorRetryable(false);
     }
   };
 
@@ -238,6 +250,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   ) => {
     if (!activeRoadmap) return false;
     const key = `${activeRoadmap.id}:${milestoneId}`;
+    if (pendingKeyRef.current === key) return false;
+    pendingKeyRef.current = key;
     setPendingKey(key);
     setError(null);
     try {
@@ -249,9 +263,11 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       setRoadmaps(res.roadmaps);
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "更新失败");
+      setError(formatPracticeError(err, "无法保存关口更改，检查工作台服务后重试。"));
+      setErrorRetryable(false);
       return false;
     } finally {
+      pendingKeyRef.current = null;
       setPendingKey(null);
     }
   };
@@ -318,25 +334,35 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
   const promptKey = selectedKey ? `prompt:${selectedKey}` : "";
 
   return (
-    <section className="pw-rm-section" aria-label="章节列表" data-testid="practice-roadmap">
+    <section className="pw-rm-section" aria-label="学习路线图" data-testid="practice-roadmap">
       {error ? (
         <div className="pw-rm-error" role="alert">
           <span>{error}</span>
-          <button
-            type="button"
-            className="pw-btn pw-btn-ghost pw-btn-xs"
-            onClick={() => void loadRoadmaps()}
-          >
-            <RefreshCw size={12} />
-            <span>重试</span>
-          </button>
+          {errorRetryable ? (
+            <button
+              type="button"
+              className="pw-btn pw-btn-ghost pw-btn-xs"
+              onClick={() => void loadRoadmaps()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>重试</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="pw-btn pw-btn-ghost pw-btn-xs"
+              onClick={() => setError(null)}
+            >
+              <span>关闭</span>
+            </button>
+          )}
         </div>
       ) : null}
 
       <div className="pw-rm-frame">
         {loading && !roadmaps.length ? (
           <div className="pw-rm-empty-inner">
-            <span className="pw-muted">加载中…</span>
+            <span className="pw-muted">正在加载路线图…</span>
           </div>
         ) : view === "gallery" || !activeRoadmap ? (
           <div className="pw-rm-gallery-grid" data-testid="roadmap-gallery">
@@ -349,7 +375,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   type="button"
                   className="pw-rm-gallery-card"
                   data-testid={`roadmap-card-${rm.id}`}
-                  aria-label={`打开：${rm.title}`}
+                  aria-label={`打开路线图「${rm.title}」`}
                   onClick={() => openRoadmap(rm.id)}
                 >
                   <span className="pw-rm-gallery-title">{rm.title}</span>
@@ -361,23 +387,24 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
               );
             })}
 
-            <div className="pw-rm-slot-card" aria-label="添加学科">
+            <div className="pw-rm-slot-card" role="group" aria-label="添加路线图">
               <div className="pw-btn-row">
                 <button
                   type="button"
                   className="pw-btn pw-btn-ghost pw-btn-xs"
                   onClick={() => setModalMode("import")}
                 >
-                  <FileUp size={13} />
-                  <span>导入</span>
+                  <FileUp size={13} aria-hidden="true" />
+                  <span>导入路线图…</span>
                 </button>
                 <button
+                  ref={createBtnRef}
                   type="button"
                   className="pw-btn pw-btn-ghost pw-btn-xs"
                   onClick={() => setModalMode("create")}
                 >
-                  <Plus size={13} />
-                  <span>新建</span>
+                  <Plus size={13} aria-hidden="true" />
+                  <span>新建路线图…</span>
                 </button>
               </div>
             </div>
@@ -389,10 +416,11 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                 <button
                   type="button"
                   className="pw-btn pw-btn-ghost pw-btn-xs pw-rm-back-btn"
+                  aria-label="返回全部路线图"
                   onClick={() => setView("gallery")}
                 >
-                  <ArrowLeft size={13} />
-                  <span>学科</span>
+                  <ArrowLeft size={13} aria-hidden="true" />
+                  <span>全部路线图</span>
                 </button>
                 <h2>{activeRoadmap.title}</h2>
                 <span className="pw-pill-subtle">
@@ -404,26 +432,34 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                 <button
                   type="button"
                   className="pw-icon-btn"
-                  title="复制上下文"
-                  aria-label="复制上下文"
+                  title={
+                    copiedKey === `rm:${activeRoadmap.id}`
+                      ? "已复制路线图上下文"
+                      : "复制路线图上下文"
+                  }
+                  aria-label={
+                    copiedKey === `rm:${activeRoadmap.id}`
+                      ? "已复制路线图上下文"
+                      : "复制路线图上下文"
+                  }
                   onClick={() =>
                     void handleCopy(`rm:${activeRoadmap.id}`, buildRoadmapContext(activeRoadmap))
                   }
                 >
                   {copiedKey === `rm:${activeRoadmap.id}` ? (
-                    <Check size={14} />
+                    <Check size={14} aria-hidden="true" />
                   ) : (
-                    <Copy size={14} />
+                    <Copy size={14} aria-hidden="true" />
                   )}
                 </button>
                 <button
                   type="button"
                   className="pw-icon-btn"
-                  title="编辑"
-                  aria-label="编辑"
+                  title="编辑路线图"
+                  aria-label="编辑路线图"
                   onClick={() => setModalMode("edit")}
                 >
-                  <Pencil size={14} />
+                  <Pencil size={14} aria-hidden="true" />
                 </button>
               </div>
             </header>
@@ -432,14 +468,15 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
           </>
         ) : selectedMilestone ? (
           <div className="pw-rm-material-view" data-testid="roadmap-material">
-            <header className="pw-rm-frame-head">
+            <header className="pw-rm-frame-head is-material">
               <div className="pw-rm-frame-title">
                 <button
                   type="button"
                   className="pw-btn pw-btn-ghost pw-btn-xs pw-rm-back-btn"
+                  aria-label={`返回${activeRoadmap.title}`}
                   onClick={() => setView("map")}
                 >
-                  <ArrowLeft size={13} />
+                  <ArrowLeft size={13} aria-hidden="true" />
                   <span>{activeRoadmap.title}</span>
                 </button>
                 <h2>{selectedMilestone.title}</h2>
@@ -466,70 +503,81 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
               </div>
             </header>
 
-            {selectedMilestone.question || selectedMilestone.passCriteria ? (
-              <div className="pw-rm-mat-summary">
-                {selectedMilestone.question ? (
-                  <p className="pw-rm-question">{selectedMilestone.question}</p>
-                ) : null}
-                {selectedMilestone.passCriteria ? (
-                  <p className="pw-rm-criteria">
-                    <span>过关</span>
-                    {selectedMilestone.passCriteria}
-                  </p>
-                ) : null}
-                {relatedNodes.length || selectedMilestone.sources.length ? (
-                  <div className="pw-rm-step-meta">
-                    {relatedNodes.map(({ node, label }) => (
-                      <button
-                        key={node.id}
-                        type="button"
-                        className="pw-rm-link-btn"
-                        onClick={() => openMilestone(node)}
-                      >
-                        <span>
-                          {label}：{node.title}
-                        </span>
-                      </button>
-                    ))}
-                    {selectedMilestone.sources.length ? (
-                      <span>{selectedMilestone.sources.join(" · ")}</span>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
             {selectedMilestone.knowledgeLinks.length > 0 ? (
-              <div className="pw-rm-doc-tabs" role="tablist" aria-label="学习资料切换">
+              <div
+                ref={docTabsRef}
+                className="pw-rm-doc-tabs"
+                role="tablist"
+                aria-label="学习资料"
+                onKeyDown={(e) => {
+                  const tabIds = ["__material__", ...selectedMilestone.knowledgeLinks];
+                  handleHorizontalRovingKeyDown(e, docTabsRef.current, '[role="tab"]', (idx) => {
+                    const nextTab = tabIds[idx];
+                    if (nextTab) setActiveDocTab(nextTab);
+                  });
+                }}
+              >
                 <button
+                  id={`${baseId}-tab-0`}
                   type="button"
                   role="tab"
+                  tabIndex={activeDocTab === "__material__" ? 0 : -1}
                   aria-selected={activeDocTab === "__material__"}
+                  aria-controls={`${baseId}-tabpanel`}
                   className={`pw-chip ${activeDocTab === "__material__" ? "is-active" : ""}`}
                   onClick={() => setActiveDocTab("__material__")}
                 >
                   学习资料
                 </button>
-                {selectedMilestone.knowledgeLinks.map((link) => (
+                {selectedMilestone.knowledgeLinks.map((link, linkIdx) => (
                   <button
                     key={link}
+                    id={`${baseId}-tab-${linkIdx + 1}`}
                     type="button"
                     role="tab"
+                    tabIndex={activeDocTab === link ? 0 : -1}
                     aria-selected={activeDocTab === link}
+                    aria-controls={`${baseId}-tabpanel`}
                     className={`pw-chip ${activeDocTab === link ? "is-active" : ""}`}
                     onClick={() => setActiveDocTab(link)}
                   >
-                    <BookOpen size={12} />
+                    <BookOpen size={12} aria-hidden="true" />
                     <span>{link}</span>
                   </button>
                 ))}
               </div>
             ) : null}
 
-            <div className="pw-rm-mat-body">
+            <div
+              id={`${baseId}-tabpanel`}
+              role={selectedMilestone.knowledgeLinks.length > 0 ? "tabpanel" : undefined}
+              aria-labelledby={
+                selectedMilestone.knowledgeLinks.length > 0
+                  ? `${baseId}-tab-${
+                      activeDocTab === "__material__"
+                        ? 0
+                        : selectedMilestone.knowledgeLinks.indexOf(activeDocTab) + 1
+                    }`
+                  : undefined
+              }
+              className="pw-rm-mat-body"
+              lang="zh-CN"
+            >
               {activeDocTab === "__material__" ? (
                 editingMaterial ? (
-                  <div className="pw-rm-note-editor">
+                  <form
+                    className="pw-rm-note-editor"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handlePatchMilestone(selectedMilestone.id, {
+                        material: (
+                          materialDrafts[selectedKey] ?? selectedMilestone.material
+                        ).trim(),
+                      }).then((ok) => {
+                        if (ok) setEditingMaterial(false);
+                      });
+                    }}
+                  >
                     <textarea
                       className="pw-textarea pw-rm-code-input"
                       aria-label={`${selectedMilestone.title}学习资料`}
@@ -538,23 +586,25 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                       onChange={(e) =>
                         setMaterialDrafts((prev) => ({ ...prev, [selectedKey]: e.target.value }))
                       }
+                      onKeyDown={submitOnModEnter}
                     />
                     <div className="pw-btn-row">
                       <button
-                        type="button"
+                        type="submit"
                         className="pw-btn pw-btn-primary pw-btn-xs"
-                        disabled={pendingKey === selectedKey}
-                        onClick={() =>
-                          void handlePatchMilestone(selectedMilestone.id, {
-                            material: (
-                              materialDrafts[selectedKey] ?? selectedMilestone.material
-                            ).trim(),
-                          }).then((ok) => {
-                            if (ok) setEditingMaterial(false);
-                          })
-                        }
+                        aria-disabled={pendingKey === selectedKey || undefined}
                       >
-                        保存资料
+                        <span className="wb-btn-label-stack">
+                          <span className={pendingKey === selectedKey ? "is-hidden" : undefined}>
+                            保存资料
+                          </span>
+                          {pendingKey === selectedKey ? (
+                            <span className="wb-btn-pending">
+                              <span className="wb-btn-spinner" aria-hidden="true" />
+                              保存中…
+                            </span>
+                          ) : null}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -564,9 +614,15 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                         取消
                       </button>
                     </div>
-                  </div>
+                  </form>
                 ) : selectedMilestone.material ? (
-                  <LazyRichText text={selectedMilestone.material} onWikiClick={onOpenKnowledge} />
+                  <>
+                    {activeRoadmap.id === "linear-algebra" &&
+                    selectedMilestone.id === "m-1-1-mul" ? (
+                      <MatrixStepDemo />
+                    ) : null}
+                    <LazyRichText text={selectedMilestone.material} onWikiClick={onOpenKnowledge} />
+                  </>
                 ) : (
                   <div className="pw-rm-mat-empty">
                     <span className="pw-muted">暂无学习资料</span>
@@ -587,7 +643,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   </div>
                 )
               ) : linkedDocLoading ? (
-                <p className="pw-muted">加载笔记中…</p>
+                <p className="pw-muted">正在加载笔记…</p>
               ) : linkedDocError ? (
                 <p className="pw-error-inline" role="alert">
                   {linkedDocError}
@@ -597,8 +653,51 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
               ) : null}
             </div>
 
+            {selectedMilestone.question ||
+            selectedMilestone.passCriteria ||
+            relatedNodes.length ||
+            selectedMilestone.sources.length ? (
+              <div className="pw-rm-mat-meta" lang="zh-CN">
+                {selectedMilestone.passCriteria ? (
+                  <p className="pw-rm-criteria">
+                    <span>过关标准</span>
+                    {selectedMilestone.passCriteria}
+                  </p>
+                ) : null}
+                {relatedNodes.length || selectedMilestone.sources.length ? (
+                  <div className="pw-rm-step-meta">
+                    {relatedNodes.map(({ node, label }) => (
+                      <button
+                        key={node.id}
+                        type="button"
+                        className="pw-rm-link-btn"
+                        onClick={() => openMilestone(node)}
+                      >
+                        <span>
+                          {label}：{node.title}
+                        </span>
+                      </button>
+                    ))}
+                    {selectedMilestone.sources.length ? (
+                      <span className="pw-rm-sources">{selectedMilestone.sources.join(" · ")}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {editingNote ? (
-              <div className="pw-rm-note-editor">
+              <form
+                className="pw-rm-note-editor"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handlePatchMilestone(selectedMilestone.id, {
+                    note: (noteDrafts[selectedKey] ?? selectedMilestone.note).trim(),
+                  }).then((ok) => {
+                    if (ok) setEditingNote(false);
+                  });
+                }}
+              >
                 <textarea
                   className="pw-textarea"
                   aria-label={`${selectedMilestone.title}备注`}
@@ -608,30 +707,25 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   onChange={(e) =>
                     setNoteDrafts((prev) => ({ ...prev, [selectedKey]: e.target.value }))
                   }
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                      void handlePatchMilestone(selectedMilestone.id, {
-                        note: (noteDrafts[selectedKey] ?? selectedMilestone.note).trim(),
-                      }).then((ok) => {
-                        if (ok) setEditingNote(false);
-                      });
-                    }
-                  }}
+                  onKeyDown={submitOnModEnter}
                 />
                 <div className="pw-btn-row">
                   <button
-                    type="button"
+                    type="submit"
                     className="pw-btn pw-btn-primary pw-btn-xs"
-                    disabled={pendingKey === selectedKey}
-                    onClick={() =>
-                      void handlePatchMilestone(selectedMilestone.id, {
-                        note: (noteDrafts[selectedKey] ?? selectedMilestone.note).trim(),
-                      }).then((ok) => {
-                        if (ok) setEditingNote(false);
-                      })
-                    }
+                    aria-disabled={pendingKey === selectedKey || undefined}
                   >
-                    保存备注
+                    <span className="wb-btn-label-stack">
+                      <span className={pendingKey === selectedKey ? "is-hidden" : undefined}>
+                        保存备注
+                      </span>
+                      {pendingKey === selectedKey ? (
+                        <span className="wb-btn-pending">
+                          <span className="wb-btn-spinner" aria-hidden="true" />
+                          保存中…
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -641,7 +735,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                     取消
                   </button>
                 </div>
-              </div>
+              </form>
             ) : selectedMilestone.note ? (
               <p className="pw-rm-note-preview">{selectedMilestone.note}</p>
             ) : null}
@@ -655,8 +749,8 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                     onPointerDown={onPrefetchSession}
                     onClick={() => onStartMilestone(selectedMilestone, matched)}
                   >
-                    <Play size={12} />
-                    <span>开始练习 ({matched.length})</span>
+                    <Play size={12} aria-hidden="true" />
+                    <span>开始练习（{matched.length}）</span>
                   </button>
                 ) : null}
                 <button
@@ -669,8 +763,12 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                     )
                   }
                 >
-                  {copiedKey === promptKey ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedKey === promptKey ? "已复制" : "出题提示"}</span>
+                  {copiedKey === promptKey ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span>{copiedKey === promptKey ? "已复制出题提示" : "复制出题提示"}</span>
                 </button>
                 {activeDocTab === "__material__" &&
                 !editingMaterial &&
@@ -711,8 +809,10 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                     setEditingNote((v) => !v);
                   }}
                 >
-                  <MessageSquare size={12} />
-                  <span>{selectedMilestone.note ? "编辑备注" : "备注"}</span>
+                  <MessageSquare size={12} aria-hidden="true" />
+                  <span>
+                    {editingNote ? "收起备注" : selectedMilestone.note ? "编辑备注" : "添加备注"}
+                  </span>
                 </button>
               </div>
 
@@ -721,9 +821,10 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   <button
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-xs"
+                    aria-label={`上一关：${prevMilestone.title}`}
                     onClick={() => openMilestone(prevMilestone)}
                   >
-                    <ArrowLeft size={12} />
+                    <ArrowLeft size={12} aria-hidden="true" />
                     <span>{prevMilestone.title}</span>
                   </button>
                 ) : null}
@@ -731,10 +832,11 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
                   <button
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-xs"
+                    aria-label={`下一关：${nextMilestone.title}`}
                     onClick={() => openMilestone(nextMilestone)}
                   >
                     <span>{nextMilestone.title}</span>
-                    <ArrowRight size={12} />
+                    <ArrowRight size={12} aria-hidden="true" />
                   </button>
                 ) : null}
               </div>
@@ -746,6 +848,7 @@ export const RoadmapPanel: React.FC<RoadmapPanelProps> = ({
       <RoadmapModal
         mode={modalMode}
         roadmap={activeRoadmap}
+        fallbackFocusRef={createBtnRef}
         onClose={() => setModalMode(null)}
         onSave={handleSaveRoadmap}
         onDelete={handleDeleteRoadmap}

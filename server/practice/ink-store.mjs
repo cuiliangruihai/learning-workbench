@@ -132,6 +132,141 @@ function sanitizeStroke(raw) {
   };
 }
 
+const MAX_TEXTS_PER_PAGE = 200;
+const MAX_TEXT_LENGTH = 4_000;
+
+function sanitizeTextItem(raw) {
+  if (!isPlainObject(raw)) {
+    throw badRequest('墨迹文本项格式无效。');
+  }
+  if (
+    typeof raw.id !== 'string' ||
+    !raw.id.trim() ||
+    raw.id.length > 128 ||
+    hasTraversalChars(raw.id)
+  ) {
+    throw badRequest('墨迹文本 ID 无效。');
+  }
+  if (
+    typeof raw.text !== 'string' ||
+    raw.text.length === 0 ||
+    raw.text.length > MAX_TEXT_LENGTH
+  ) {
+    throw badRequest('墨迹文本内容无效或超出限制。');
+  }
+  if (
+    typeof raw.x !== 'number' ||
+    !Number.isFinite(raw.x) ||
+    typeof raw.y !== 'number' ||
+    !Number.isFinite(raw.y) ||
+    typeof raw.fontSize !== 'number' ||
+    !Number.isFinite(raw.fontSize) ||
+    raw.fontSize < 10 ||
+    raw.fontSize > 96 ||
+    typeof raw.maxWidth !== 'number' ||
+    !Number.isFinite(raw.maxWidth) ||
+    raw.maxWidth <= 0 ||
+    raw.maxWidth > 20_000
+  ) {
+    throw badRequest('墨迹文本尺寸或位置无效。');
+  }
+  if (!VALID_COLORS.has(raw.color)) {
+    throw badRequest('墨迹文本颜色无效。');
+  }
+  if (
+    !Array.isArray(raw.bbox) ||
+    raw.bbox.length !== 4 ||
+    !raw.bbox.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    throw badRequest('墨迹文本边界框无效。');
+  }
+  if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
+    throw badRequest('墨迹文本时间戳无效。');
+  }
+  return {
+    id: raw.id.trim(),
+    text: raw.text,
+    x: raw.x,
+    y: raw.y,
+    fontSize: raw.fontSize,
+    maxWidth: raw.maxWidth,
+    color: raw.color === 'highlight' ? 'ink' : raw.color,
+    bbox: raw.bbox.slice(0, 4),
+    createdAt: raw.createdAt,
+  };
+}
+
+const MAX_IMAGES_PER_PAGE = 40;
+const MAX_IMAGE_DATA_URL_LENGTH = 4_000_000;
+const SAFE_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+function sanitizeImageItem(raw) {
+  if (!isPlainObject(raw)) {
+    throw badRequest('墨迹图片项格式无效。');
+  }
+  if (
+    typeof raw.id !== 'string' ||
+    !raw.id.trim() ||
+    raw.id.length > 128 ||
+    hasTraversalChars(raw.id)
+  ) {
+    throw badRequest('墨迹图片 ID 无效。');
+  }
+  if (
+    typeof raw.src !== 'string' ||
+    raw.src.length === 0 ||
+    raw.src.length > MAX_IMAGE_DATA_URL_LENGTH ||
+    !SAFE_IMAGE_DATA_URL_RE.test(raw.src)
+  ) {
+    throw badRequest('墨迹图片数据无效或超出限制。');
+  }
+  if (
+    typeof raw.x !== 'number' ||
+    !Number.isFinite(raw.x) ||
+    typeof raw.y !== 'number' ||
+    !Number.isFinite(raw.y) ||
+    typeof raw.width !== 'number' ||
+    !Number.isFinite(raw.width) ||
+    raw.width <= 0 ||
+    raw.width > 20_000 ||
+    typeof raw.height !== 'number' ||
+    !Number.isFinite(raw.height) ||
+    raw.height <= 0 ||
+    raw.height > 20_000 ||
+    typeof raw.naturalWidth !== 'number' ||
+    !Number.isFinite(raw.naturalWidth) ||
+    raw.naturalWidth <= 0 ||
+    typeof raw.naturalHeight !== 'number' ||
+    !Number.isFinite(raw.naturalHeight) ||
+    raw.naturalHeight <= 0
+  ) {
+    throw badRequest('墨迹图片尺寸或位置无效。');
+  }
+  if (
+    !Array.isArray(raw.bbox) ||
+    raw.bbox.length !== 4 ||
+    !raw.bbox.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    throw badRequest('墨迹图片边界框无效。');
+  }
+  if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
+    throw badRequest('墨迹图片时间戳无效。');
+  }
+  return {
+    id: raw.id.trim(),
+    src: raw.src,
+    x: raw.x,
+    y: raw.y,
+    width: raw.width,
+    height: raw.height,
+    naturalWidth: Math.round(raw.naturalWidth),
+    naturalHeight: Math.round(raw.naturalHeight),
+    bbox: raw.bbox.slice(0, 4),
+    createdAt: raw.createdAt,
+  };
+}
+
 function sanitizePage(raw, strokeBudget) {
   if (!isPlainObject(raw)) {
     throw badRequest('墨迹页面格式无效。');
@@ -173,6 +308,26 @@ function sanitizePage(raw, strokeBudget) {
   }
   strokeBudget.remaining -= raw.strokes.length;
 
+  let texts;
+  if (raw.texts !== undefined) {
+    if (!Array.isArray(raw.texts) || raw.texts.length > MAX_TEXTS_PER_PAGE) {
+      throw badRequest('墨迹文本列表无效或超出上限。');
+    }
+    if (raw.texts.length > 0) {
+      texts = raw.texts.map(sanitizeTextItem);
+    }
+  }
+
+  let images;
+  if (raw.images !== undefined) {
+    if (!Array.isArray(raw.images) || raw.images.length > MAX_IMAGES_PER_PAGE) {
+      throw badRequest('墨迹图片列表无效或超出上限。');
+    }
+    if (raw.images.length > 0) {
+      images = raw.images.map(sanitizeImageItem);
+    }
+  }
+
   return {
     id: raw.id.trim(),
     role: raw.role,
@@ -181,6 +336,8 @@ function sanitizePage(raw, strokeBudget) {
     width: raw.width,
     height: raw.height,
     strokes: raw.strokes.map(sanitizeStroke),
+    ...(texts ? { texts } : {}),
+    ...(images ? { images } : {}),
   };
 }
 

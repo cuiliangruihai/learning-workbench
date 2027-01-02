@@ -1,14 +1,20 @@
 /* ==========================================================================
    MyWorld Workbench — Global Tactile Spring Motion Choreography
-   GPU-composited transforms, opacity & stroke transitions across all modules
+   Calm-Sharp Editorial Motion Language:
+   - Directional easing (enter: ease-out/spring, exit: ease-in, move/shake: ease-in-out)
+   - Three motion layers (Primary container + Secondary follow-through + Ambient cue)
+   - GPU-composited transform & opacity only
    ========================================================================== */
 
+/* View / major state transition: paired spatial settle + opacity (never opacity-only) */
 @keyframes wb-view-fade {
   from {
     opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.996);
   }
   to {
     opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -65,32 +71,75 @@
   }
 }
 
+@keyframes wb-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes wb-modal-pop {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.955);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-modal-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+}
+
+/* Secondary follow-through layer for child content inside entering modals, drawers, cards */
+@keyframes wb-child-settle {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes wb-popover-pop {
   from {
     opacity: 0;
-    transform: translate3d(0, -4px, 0) scale(0.91);
+    transform: translate3d(0, -4px, 0) scale(0.93);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes wb-popover-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0) scale(0.95);
   }
 }
 
 @keyframes wb-toast-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.93);
+    transform: translate3d(0, 14px, 0) scale(0.95);
   }
   to {
     opacity: 1;
@@ -98,10 +147,21 @@
   }
 }
 
+@keyframes wb-toast-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+}
+
 @keyframes wb-tab-in {
   from {
     opacity: 0;
-    transform: translate3d(-6px, 0, 0) scale(0.95);
+    transform: translate3d(-6px, 0, 0) scale(0.96);
   }
   to {
     opacity: 1;
@@ -131,15 +191,16 @@
   }
 }
 
+/* Confirmation feedback: brief anticipation dip -> crisp pop -> damped settle */
 @keyframes wb-pop-confirm {
   0% {
-    transform: scale(1);
+    transform: scale(0.985);
   }
-  34% {
-    transform: scale(1.028);
+  32% {
+    transform: scale(1.024);
   }
   68% {
-    transform: scale(0.994);
+    transform: scale(0.996);
   }
   100% {
     transform: scale(1);
@@ -151,10 +212,10 @@
     transform: scale(0.76);
   }
   42% {
-    transform: scale(1.18);
+    transform: scale(1.16);
   }
   74% {
-    transform: scale(0.95);
+    transform: scale(0.96);
   }
   100% {
     transform: scale(1);
@@ -166,14 +227,14 @@
     transform: scale(0.84);
   }
   45% {
-    transform: scale(1.12);
+    transform: scale(1.1);
   }
   100% {
     transform: scale(1);
   }
 }
 
-/* Multi-frequency damped horizontal impact shake for wrong answers */
+/* Multi-frequency damped horizontal impact shake for wrong answers (pair with --wb-ease-in-out) */
 @keyframes wb-shake-error {
   0% {
     transform: translate3d(0, 0, 0);
@@ -201,7 +262,7 @@
 @keyframes wb-theme-icon-in {
   from {
     opacity: 0;
-    transform: rotate(-55deg) scale(0.68);
+    transform: rotate(-55deg) scale(0.72);
   }
   to {
     opacity: 1;
@@ -216,20 +277,35 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.55;
-    transform: scale(1.22);
+    opacity: 0.58;
+    transform: scale(1.18);
   }
 }
 
-@keyframes wb-focus-halo {
+/* GPU-composited halo ripple for ::after rings (replaces main-thread box-shadow repaints) */
+@keyframes wb-ring-ripple {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--text-accent, #c96442) 55%, transparent);
-  }
-  45% {
-    box-shadow: 0 0 0 8px color-mix(in srgb, var(--text-accent, #c96442) 18%, transparent);
+    opacity: 0.68;
+    transform: scale(1);
   }
   100% {
-    box-shadow: 0 0 0 12px transparent;
+    opacity: 0;
+    transform: scale(1.16, 1.38);
+  }
+}
+
+@keyframes wb-focus-ring-once {
+  0% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  55% {
+    opacity: 0.32;
+    transform: scale(1.06, 1.14);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.1, 1.22);
   }
 }
 
@@ -253,6 +329,18 @@
   }
 }
 
+/* Secondary follow-through for chart value labels settling above rising bars */
+@keyframes wb-bar-label-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 @keyframes wb-radar-bloom {
   from {
     opacity: 0.15;
@@ -261,18 +349,6 @@
   to {
     opacity: 1;
     transform: scale(1);
-  }
-}
-
-@keyframes wb-audio-ring {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--eng-accent, var(--text-accent)) 42%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 10px transparent;
-  }
-  100% {
-    box-shadow: 0 0 0 0 transparent;
   }
 }
 
@@ -293,8 +369,8 @@
 .wb-sliding-pill.is-animated {
   transition:
     transform var(--wb-dur-snap) var(--wb-spring-snappy),
-    width var(--wb-dur-snap) var(--wb-spring-snappy),
-    height var(--wb-dur-snap) var(--wb-spring-snappy),
+    width var(--wb-dur-snap) var(--wb-ease-out-expo),
+    height var(--wb-dur-snap) var(--wb-ease-out-expo),
     opacity var(--wb-dur-fast) var(--wb-ease-out-expo);
 }
 

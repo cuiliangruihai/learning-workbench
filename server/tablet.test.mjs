@@ -143,3 +143,171 @@ test('OTD 驱动失联仍能重启，重连后完成恢复', async (t) => {
   await controller.restartDaemon();
   assert.deepEqual(state, before);
 });
+
+test('OTD 遇 0xE00002C5 卡住未识别时自动 detect 恢复，持续失败按冷却时间提示', async (t) => {
+  const { createOtdController } = await import('./practice/otd.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'tablet-detect-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  let detectCalls = 0;
+  let recoverOnDetect = true;
+  let logOut = `[Detect:Info]\tSearching for tablets...
+[DeviceIOException:Debug]\tFailed to open USB device: 0xE00002C5
+[Detect:Info]\tNo tablets were detected.`;
+  const controller = createOtdController({
+    enabled: true,
+    baselineFile: join(dir, 'baseline.json'),
+    consolePath: '/virtual/otd',
+    watchdogMs: 0,
+    detectCooldownMs: 15_000,
+    now: () => clock,
+    existsSync: () => true,
+    measureDisplays: async () => [],
+    detectBluetoothTablet: async () => null,
+    nativeMapper: null,
+    runCommand: async (_, args) => {
+      switch (args[0]) {
+        case 'getallsettings':
+          return `--- Profile for 'Virtual L310' ---
+Output Mode: 'Absolute Mode'
+Display area: [1280x720@<640, 360>:0°]
+Tablet area: [160x100@<80, 50>:0°]
+Area clipping: True`;
+        case 'listdisplays':
+          return '0: Display 0 (1280x720@<0, 0>)';
+        case 'getcurrentlog':
+          return logOut;
+        case 'detect':
+          detectCalls += 1;
+          if (recoverOnDetect) {
+            logOut += `\n[Detect:Info]\tSearching for tablets...\n[Detect:Info]\tFound tablet 'Virtual L310'`;
+          }
+          return '';
+        default:
+          return '';
+      }
+    },
+  });
+  t.after(() => controller.close());
+
+  const recovered = await controller.getStatus();
+  assert.equal(recovered.available, true);
+  assert.equal(recovered.connectionMode, 'usb');
+  assert.equal(recovered.error, null);
+  assert.equal(detectCalls, 1);
+
+  recoverOnDetect = false;
+  logOut = `[Detect:Info]\tSearching for tablets...
+[DeviceIOException:Debug]\tFailed to open USB device: 0xE00002C5
+[Detect:Info]\tNo tablets were detected.`;
+  clock += 20_000;
+  const persistent = await controller.getStatus({ refresh: true });
+  assert.equal(persistent.available, false);
+  assert.match(persistent.error, /0xE00002C5/);
+  assert.equal(detectCalls, 2);
+
+  clock += 5_000;
+  await controller.getStatus();
+  assert.equal(detectCalls, 2);
+
+  clock += 15_000;
+  const retried = await controller.getStatus();
+  assert.equal(detectCalls, 3);
+  assert.match(retried.error, /0xE00002C5/);
+});
+
+test('OTD 显示器测量按 TTL 缓存并在强制刷新或拓扑变更时失效，且反向扫描大日志与截断尾缓冲', async (t) => {
+  const { createOtdController, runOtdTailCommand } =
+    await import('./practice/otd.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'tablet-cache-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let clock = 1000;
+  let displayReads = 0;
+  let displayWidth = 1280;
+  const controller = createOtdController({
+    enabled: true,
+    baselineFile: join(dir, 'baseline.json'),
+    consolePath: '/virtual/otd',
+    watchdogMs: 0,
+    displayCacheTtlMs: 30_000,
+    now: () => clock,
+    existsSync: () => true,
+    measureDisplays: async () => {
+      displayReads += 1;
+      return [
+        {
+          x: 0,
+          y: 0,
+          width: displayWidth,
+          height: 720,
+          mmWidth: 320,
+          mmHeight: 180,
+          pxPerMm: 4,
+          isMain: true,
+        },
+      ];
+    },
+    detectBluetoothTablet: async () => null,
+    nativeMapper: null,
+    runCommand: async (_, args) => {
+      if (args[0] === 'getallsettings') {
+        return `--- Profile for 'Virtual L310' ---
+Output Mode: 'Absolute Mode'
+Display area: [${displayWidth}x720@<640, 360>:0°]
+Tablet area: [160x100@<80, 50>:0°]
+Area clipping: True`;
+      }
+      if (args[0] === 'listdisplays') {
+        return `0: Display 0 (${displayWidth}x720@<0, 0>)`;
+      }
+      if (args[0] === 'getcurrentlog') {
+        return "[Detect:Info]\tFound tablet 'Virtual L310'";
+      }
+      return '';
+    },
+  });
+  t.after(() => controller.close());
+
+  await controller.getStatus();
+  assert.equal(displayReads, 1);
+
+  // Within TTL, locking reuses cached hostDisplays without re-running measureDisplays.
+  clock += 5_000;
+  await controller.lockArea({
+    left: 10,
+    top: 10,
+    width: 400,
+    height: 300,
+    clientId: 'c1',
+  });
+  assert.equal(displayReads, 1);
+
+  // Topology change invalidates cached hostDisplays immediately on next inspect.
+  await controller.restore();
+  displayWidth = 1920;
+  await controller.lockArea({
+    left: 10,
+    top: 10,
+    width: 400,
+    height: 300,
+    clientId: 'c1',
+  });
+  assert.equal(displayReads, 2);
+
+  // Explicit refresh=true also forces display re-measurement.
+  await controller.getStatus({ refresh: true });
+  assert.equal(displayReads, 3);
+
+  // Tail command retains only the trailing window of large stdout without maxBuffer errors.
+  const tail = await runOtdTailCommand(
+    process.execPath,
+    ['-e', "process.stdout.write('A'.repeat(300000) + 'TAIL_MARKER\\n')"],
+    3000,
+  );
+  assert.ok(tail.endsWith('TAIL_MARKER\n'));
+  assert.ok(Buffer.byteLength(tail, 'utf8') <= 256 * 1024);
+  await assert.rejects(
+    runOtdTailCommand(process.execPath, ['-e', 'process.exit(2)'], 3000),
+    /exited with code 2/,
+  );
+});

@@ -1,11 +1,15 @@
 import { computeStrokeBBox, createInkId } from './geometry';
+import { computeImageBBox, isSafeImageDataUrl } from './image';
+import { computeTextBBox, DEFAULT_TEXT_FONT_SIZE } from './text';
 import type {
   InkColorRole,
   InkDocumentV1,
+  InkImageItem,
   InkPage,
   InkPageRole,
   InkPaperTemplate,
   InkStroke,
+  InkTextItem,
 } from './types';
 
 export const INK_DB_NAME = 'lw-practice-ink-v1';
@@ -74,7 +78,21 @@ export function countDocumentStrokes(doc: InkDocumentV1 | null): number {
   return total;
 }
 
-/** Shallow structural copy: pages and stroke arrays are new, stroke objects (immutable) are shared. */
+export function countDocumentTexts(doc: InkDocumentV1 | null): number {
+  if (!doc) return 0;
+  let total = 0;
+  for (const page of doc.pages) total += page.texts?.length ?? 0;
+  return total;
+}
+
+export function countDocumentImages(doc: InkDocumentV1 | null): number {
+  if (!doc) return 0;
+  let total = 0;
+  for (const page of doc.pages) total += page.images?.length ?? 0;
+  return total;
+}
+
+/** Shallow structural copy: pages and item arrays are new, immutable items are shared. */
 export function cloneInkDocument(doc: InkDocumentV1): InkDocumentV1 {
   return {
     version: 1,
@@ -82,6 +100,12 @@ export function cloneInkDocument(doc: InkDocumentV1): InkDocumentV1 {
     pages: doc.pages.map((page) => ({
       ...page,
       strokes: page.strokes.slice(),
+      ...(page.texts && page.texts.length > 0
+        ? { texts: page.texts.slice() }
+        : {}),
+      ...(page.images && page.images.length > 0
+        ? { images: page.images.slice() }
+        : {}),
     })),
     updatedAt: doc.updatedAt,
   };
@@ -123,6 +147,85 @@ function normalizeStroke(value: unknown): InkStroke | null {
   };
 }
 
+function normalizeTextItem(value: unknown): InkTextItem | null {
+  if (!isRecord(value) || typeof value.text !== 'string') return null;
+  if (value.text.length === 0) return null;
+  const x = finiteOr(value.x, NaN);
+  const y = finiteOr(value.y, NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const fontSize = Math.max(
+    10,
+    Math.min(96, finiteOr(value.fontSize, DEFAULT_TEXT_FONT_SIZE)),
+  );
+  const maxWidth = Math.max(fontSize * 3, finiteOr(value.maxWidth, 480));
+  const rawColor = COLORS.includes(value.color as InkColorRole)
+    ? (value.color as InkColorRole)
+    : 'ink';
+  const color: InkColorRole = rawColor === 'highlight' ? 'ink' : rawColor;
+  const bbox =
+    Array.isArray(value.bbox) &&
+    value.bbox.length === 4 &&
+    value.bbox.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ? (value.bbox as [number, number, number, number])
+      : computeTextBBox(x, y, value.text, fontSize, maxWidth);
+  return {
+    id: typeof value.id === 'string' && value.id ? value.id : createInkId('t'),
+    text: value.text,
+    x,
+    y,
+    fontSize,
+    maxWidth,
+    color,
+    bbox,
+    createdAt: finiteOr(value.createdAt, Date.now()),
+  };
+}
+
+function normalizeImageItem(value: unknown): InkImageItem | null {
+  if (!isRecord(value) || !isSafeImageDataUrl(value.src)) return null;
+  const x = finiteOr(value.x, NaN);
+  const y = finiteOr(value.y, NaN);
+  const width = finiteOr(value.width, NaN);
+  const height = finiteOr(value.height, NaN);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  const naturalWidth = Math.max(
+    1,
+    Math.round(finiteOr(value.naturalWidth, width)),
+  );
+  const naturalHeight = Math.max(
+    1,
+    Math.round(finiteOr(value.naturalHeight, height)),
+  );
+  const bbox =
+    Array.isArray(value.bbox) &&
+    value.bbox.length === 4 &&
+    value.bbox.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ? (value.bbox as [number, number, number, number])
+      : computeImageBBox(x, y, width, height);
+  return {
+    id:
+      typeof value.id === 'string' && value.id ? value.id : createInkId('img'),
+    src: value.src,
+    x,
+    y,
+    width,
+    height,
+    naturalWidth,
+    naturalHeight,
+    bbox,
+    createdAt: finiteOr(value.createdAt, Date.now()),
+  };
+}
+
 function normalizePage(value: unknown): InkPage | null {
   if (!isRecord(value)) return null;
   const role = PAGE_ROLES.includes(value.role as InkPageRole)
@@ -132,6 +235,16 @@ function normalizePage(value: unknown): InkPage | null {
     ? value.strokes
         .map(normalizeStroke)
         .filter((s): s is InkStroke => s !== null)
+    : [];
+  const texts = Array.isArray(value.texts)
+    ? value.texts
+        .map(normalizeTextItem)
+        .filter((t): t is InkTextItem => t !== null)
+    : [];
+  const images = Array.isArray(value.images)
+    ? value.images
+        .map(normalizeImageItem)
+        .filter((img): img is InkImageItem => img !== null)
     : [];
   return {
     id: typeof value.id === 'string' && value.id ? value.id : createInkId('p'),
@@ -146,6 +259,8 @@ function normalizePage(value: unknown): InkPage | null {
     width: Math.max(320, finiteOr(value.width, DEFAULT_PAGE_WIDTH)),
     height: Math.max(400, finiteOr(value.height, DEFAULT_PAGE_HEIGHT)),
     strokes,
+    ...(texts.length > 0 ? { texts } : {}),
+    ...(images.length > 0 ? { images } : {}),
   };
 }
 

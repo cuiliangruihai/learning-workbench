@@ -226,6 +226,7 @@ export interface PracticeSettings {
   otdOffsetY?: number;
   inkStemOnPaper?: boolean;
   splitRatio?: number;
+  activeStudyDecks?: string[];
 }
 
 export type { OtdArea, OtdDisplay, OtdDisplayPhysical, OtdHostDisplay, OtdStatus } from "@/tablet";
@@ -319,6 +320,8 @@ export interface RoadmapClusterGuideStep {
 export interface RoadmapClusterGuide {
   start: string;
   end: string;
+  intro?: string;
+  summary?: string;
   steps: RoadmapClusterGuideStep[];
 }
 
@@ -375,6 +378,42 @@ export interface RoadmapMilestoneInput {
   knowledgeLinks?: string[];
   material?: string;
   note?: string;
+}
+
+export interface PracticeOcrResult {
+  text: string;
+  latex?: string;
+  rawText: string;
+  candidates: string[];
+  confidence: number;
+  latencyMs: number;
+  engine: string;
+  mode: "english" | "math" | "multilingual";
+}
+
+export interface PracticeSearchHit {
+  id: string;
+  sourcePath: string;
+  subject: string;
+  deck: string;
+  kind: QuestionType;
+  stem: string;
+  knowledgeLinks: string[];
+  attempted: boolean;
+  mistakeActive: boolean;
+  starred: boolean;
+  dueFsrs: boolean;
+  rank: number;
+}
+
+export interface PracticeSearchResult {
+  source: DataSourceMode;
+  query: string;
+  items: PracticeSearchHit[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
 }
 
 export interface RoadmapInput {

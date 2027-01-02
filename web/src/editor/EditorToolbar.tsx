@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { isCoarsePointer } from "@/design-system";
 import {
   Bold,
   Code,
@@ -45,9 +46,11 @@ const tools = [
   ["math", "公式块", Sigma],
 ] as const;
 
-const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const mod = isMac ? "⌘" : "Ctrl+";
 function shortcut(key?: string) {
   if (!key) return "";
+  if (key === "Alt Shift L") return isMac ? "⌥⇧L" : "Alt+Shift+L";
   return key.length === 1 ? mod + key : key;
 }
 
@@ -69,6 +72,7 @@ export function EditorToolbar({
   toggleSearch,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const formatsMenuId = useId();
   const direct = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -92,7 +96,11 @@ export function EditorToolbar({
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
-    menu.current?.querySelector("button")?.focus({ preventScroll: true });
+    if (isCoarsePointer()) {
+      menu.current?.focus({ preventScroll: true });
+    } else {
+      menu.current?.querySelector("button")?.focus({ preventScroll: true });
+    }
     return () => {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
@@ -107,7 +115,7 @@ export function EditorToolbar({
   return (
     <div
       className="ce-tools"
-      role="group"
+      role="toolbar"
       aria-label="笔记工具"
       onKeyDown={(e) => {
         if (!open || e.nativeEvent.isComposing) return;
@@ -138,7 +146,7 @@ export function EditorToolbar({
                 key={key}
                 type="button"
                 aria-label={label}
-                title={hint ? `${label} (${shortcut(hint)})` : label}
+                title={hint ? `${label}（${shortcut(hint)}）` : label}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => format(key)}
               >
@@ -152,12 +160,20 @@ export function EditorToolbar({
             aria-label="格式与插入"
             title="格式与插入"
             aria-expanded={open}
+            aria-controls={open ? formatsMenuId : undefined}
             onClick={() => setOpen(!open)}
           >
-            <Plus size={17} />
+            <Plus size={17} aria-hidden="true" />
           </button>
           {open && (
-            <div ref={menu} className="ce-formats" role="group" aria-label="格式与插入">
+            <div
+              id={formatsMenuId}
+              ref={menu}
+              tabIndex={-1}
+              className="ce-formats"
+              role="group"
+              aria-label="格式与插入"
+            >
               {(compact ? tools : tools.slice(6)).map(([key, label, Icon, hint]) => (
                 <button key={key} type="button" aria-label={label} onClick={() => format(key)}>
                   <Icon size={15} />
@@ -171,7 +187,7 @@ export function EditorToolbar({
           <button
             type="button"
             aria-label="查找和替换"
-            title={`查找和替换 (${mod}F)`}
+            title={`查找和替换（${mod}F）`}
             aria-pressed={searchOpen}
             onClick={toggleSearch}
           >

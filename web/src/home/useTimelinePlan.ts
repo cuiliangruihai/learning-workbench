@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clampMinute,
   snapMinute,
@@ -6,6 +6,7 @@ import {
   type TimelineItemRef,
   type TimelineNode,
 } from "./timelineLayout";
+import { fetchRemoteWorkspaceState, pushRemoteWorkspaceState } from "./workspaceStateSync";
 
 const TIMELINE_STORAGE_KEY = "mw_home_timeline_v1";
 
@@ -38,33 +39,45 @@ function isValidRef(ref: unknown): ref is TimelineItemRef {
   return false;
 }
 
+function sanitizeNodes(rawNodes: unknown): TimelineNode[] {
+  if (!Array.isArray(rawNodes)) return [];
+  return rawNodes
+    .filter(
+      (item): item is TimelineNode =>
+        Boolean(item) &&
+        typeof item.id === "string" &&
+        isValidRef(item.ref) &&
+        (item.parentId === null || typeof item.parentId === "string") &&
+        typeof item.minuteOfDay === "number" &&
+        Number.isFinite(item.minuteOfDay) &&
+        typeof item.branchOrder === "number" &&
+        Number.isFinite(item.branchOrder),
+    )
+    .map((item) => ({
+      ...item,
+      minuteOfDay: clampMinute(item.minuteOfDay),
+      branchOrder: Math.max(0, Math.round(item.branchOrder)),
+    }));
+}
+
 function loadStoredNodes(todayKey: string): TimelineNode[] {
   try {
     const raw = localStorage.getItem(TIMELINE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Partial<StoredTimelineState>;
-    if (parsed?.version !== 1 || parsed.date !== todayKey || !Array.isArray(parsed.nodes)) {
-      return [];
-    }
-    return parsed.nodes
-      .filter(
-        (item): item is TimelineNode =>
-          Boolean(item) &&
-          typeof item.id === "string" &&
-          isValidRef(item.ref) &&
-          (item.parentId === null || typeof item.parentId === "string") &&
-          typeof item.minuteOfDay === "number" &&
-          Number.isFinite(item.minuteOfDay) &&
-          typeof item.branchOrder === "number" &&
-          Number.isFinite(item.branchOrder),
-      )
-      .map((item) => ({
-        ...item,
-        minuteOfDay: clampMinute(item.minuteOfDay),
-        branchOrder: Math.max(0, Math.round(item.branchOrder)),
-      }));
+    if (parsed?.version !== 1 || parsed.date !== todayKey) return [];
+    return sanitizeNodes(parsed.nodes);
   } catch {
     return [];
+  }
+}
+
+function saveStoredNodes(todayKey: string, nodes: TimelineNode[]): void {
+  try {
+    const payload: StoredTimelineState = { version: 1, date: todayKey, nodes };
+    localStorage.setItem(TIMELINE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode errors.
   }
 }
 
@@ -115,44 +128,127 @@ export function useTimelinePlan(persist: boolean) {
   const [nodes, setNodes] = useState<TimelineNode[]>(() =>
     persist ? loadStoredNodes(todayKey) : [],
   );
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const localMutatedRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const pendingNodesRef = useRef<TimelineNode[] | null>(null);
 
   useEffect(() => {
     if (!persist) return;
-    try {
-      const payload: StoredTimelineState = { version: 1, date: todayKey, nodes };
-      localStorage.setItem(TIMELINE_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota or private-mode errors.
-    }
+    saveStoredNodes(todayKey, nodes);
   }, [persist, todayKey, nodes]);
 
-  const placeOnMain = useCallback((ref: TimelineItemRef, minuteOfDay: number) => {
-    const id = timelineItemId(ref);
-    const snapped = clampMinute(minuteOfDay);
-    setNodes((prev) => {
-      const existing = prev.find((n) => n.id === id);
-      const nextNode: TimelineNode = {
-        id,
-        ref,
-        parentId: null,
-        minuteOfDay: snapped,
-        branchOrder: 0,
-      };
-      const updated = existing
-        ? prev.map((n) => (n.id === id ? nextNode : n))
-        : [...prev, nextNode];
-      return normalizeBranchOrders(updated);
+  const scheduleRemoteSync = useCallback(
+    (nextNodes: TimelineNode[]) => {
+      if (!persist) return;
+      pendingNodesRef.current = nextNodes;
+      if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        const pending = pendingNodesRef.current;
+        pendingNodesRef.current = null;
+        if (pending) {
+          void pushRemoteWorkspaceState({
+            timeline: { version: 1, date: todayKey, nodes: pending },
+          });
+        }
+      }, 250);
+    },
+    [persist, todayKey],
+  );
+
+  // Pull server-synced timeline plan and migrate localStorage plan once if server is fresh.
+  useEffect(() => {
+    if (!persist) return;
+    let cancelled = false;
+    void fetchRemoteWorkspaceState().then((remote) => {
+      if (cancelled || !remote) return;
+      const isFreshServer = remote.revision === 0 && remote.updatedAt === null;
+      if (isFreshServer) {
+        if (nodesRef.current.length > 0) {
+          void pushRemoteWorkspaceState({
+            timeline: { version: 1, date: todayKey, nodes: nodesRef.current },
+          });
+        }
+        return;
+      }
+      if (!localMutatedRef.current && remote.timeline.date === todayKey) {
+        const sanitized = normalizeBranchOrders(sanitizeNodes(remote.timeline.nodes));
+        nodesRef.current = sanitized;
+        setNodes(sanitized);
+        saveStoredNodes(todayKey, sanitized);
+      }
     });
-  }, []);
+
+    const flushOnLeave = () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      const pending = pendingNodesRef.current;
+      pendingNodesRef.current = null;
+      if (pending) {
+        void pushRemoteWorkspaceState(
+          { timeline: { version: 1, date: todayKey, nodes: pending } },
+          { keepalive: true },
+        );
+      }
+    };
+    window.addEventListener("pagehide", flushOnLeave);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", flushOnLeave);
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, [persist, todayKey]);
+
+  const commitNodes = useCallback(
+    (updater: (prev: TimelineNode[]) => TimelineNode[], userMutation = true) => {
+      setNodes((prev) => {
+        const next = updater(prev);
+        if (next === prev) return prev;
+        if (userMutation) localMutatedRef.current = true;
+        nodesRef.current = next;
+        scheduleRemoteSync(next);
+        return next;
+      });
+    },
+    [scheduleRemoteSync],
+  );
+
+  const placeOnMain = useCallback(
+    (ref: TimelineItemRef, minuteOfDay: number) => {
+      const id = timelineItemId(ref);
+      const snapped = clampMinute(minuteOfDay);
+      commitNodes((prev) => {
+        const existing = prev.find((n) => n.id === id);
+        const nextNode: TimelineNode = {
+          id,
+          ref,
+          parentId: null,
+          minuteOfDay: snapped,
+          branchOrder: 0,
+        };
+        const updated = existing
+          ? prev.map((n) => (n.id === id ? nextNode : n))
+          : [...prev, nextNode];
+        return normalizeBranchOrders(updated);
+      });
+    },
+    [commitNodes],
+  );
 
   const placeAsBranch = useCallback(
     (ref: TimelineItemRef, parentId: string, branchOrder: number) => {
       const id = timelineItemId(ref);
       if (id === parentId) return;
-      setNodes((prev) => {
+      commitNodes((prev) => {
         const parent = prev.find((n) => n.id === parentId && n.parentId === null);
         if (!parent) return prev;
-        // Prevent nesting a node that already owns children under another node.
         if (prev.some((n) => n.parentId === id)) return prev;
 
         const withoutSelf = prev.filter((n) => n.id !== id);
@@ -173,47 +269,55 @@ export function useTimelinePlan(persist: boolean) {
         return normalizeBranchOrders([...others, ...reorderedSiblings]);
       });
     },
-    [],
+    [commitNodes],
   );
 
-  const quickSchedule = useCallback((ref: TimelineItemRef) => {
-    const id = timelineItemId(ref);
-    setNodes((prev) => {
-      if (prev.some((n) => n.id === id)) return prev;
-      const minuteOfDay = defaultPlacementMinute(prev);
-      return normalizeBranchOrders([
-        ...prev,
-        { id, ref, parentId: null, minuteOfDay, branchOrder: 0 },
-      ]);
-    });
-  }, []);
+  const quickSchedule = useCallback(
+    (ref: TimelineItemRef) => {
+      const id = timelineItemId(ref);
+      commitNodes((prev) => {
+        if (prev.some((n) => n.id === id)) return prev;
+        const minuteOfDay = defaultPlacementMinute(prev);
+        return normalizeBranchOrders([
+          ...prev,
+          { id, ref, parentId: null, minuteOfDay, branchOrder: 0 },
+        ]);
+      });
+    },
+    [commitNodes],
+  );
 
-  const removeNode = useCallback((id: string) => {
-    setNodes((prev) => {
-      const target = prev.find((n) => n.id === id);
-      if (!target) return prev;
-      // Promote any child branches of a removed main node onto the main track cleanly
-      const remaining = prev
-        .filter((n) => n.id !== id)
-        .map((n) =>
-          n.parentId === id
-            ? { ...n, parentId: null, minuteOfDay: target.minuteOfDay, branchOrder: 0 }
-            : n,
-        );
-      return normalizeBranchOrders(remaining);
-    });
-  }, []);
+  const removeNode = useCallback(
+    (id: string) => {
+      commitNodes((prev) => {
+        const target = prev.find((n) => n.id === id);
+        if (!target) return prev;
+        const remaining = prev
+          .filter((n) => n.id !== id)
+          .map((n) =>
+            n.parentId === id
+              ? { ...n, parentId: null, minuteOfDay: target.minuteOfDay, branchOrder: 0 }
+              : n,
+          );
+        return normalizeBranchOrders(remaining);
+      });
+    },
+    [commitNodes],
+  );
 
-  const pruneInvalid = useCallback((isValid: (node: TimelineNode) => boolean) => {
-    setNodes((prev) => {
-      const next = prev.filter(isValid);
-      return next.length === prev.length ? prev : normalizeBranchOrders(next);
-    });
-  }, []);
+  const pruneInvalid = useCallback(
+    (isValid: (node: TimelineNode) => boolean) => {
+      commitNodes((prev) => {
+        const next = prev.filter(isValid);
+        return next.length === prev.length ? prev : normalizeBranchOrders(next);
+      }, false);
+    },
+    [commitNodes],
+  );
 
   const clearAll = useCallback(() => {
-    setNodes([]);
-  }, []);
+    commitNodes(() => []);
+  }, [commitNodes]);
 
   const nodeById = useMemo(() => {
     const map = new Map<string, TimelineNode>();

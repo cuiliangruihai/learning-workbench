@@ -35,6 +35,11 @@ tauri-build = { version = "2.8", features = [] }
 [profile.dev.package."*"]
 debug = "line-tables-only"
 
+# Keep SQLite at -Os in dev/test too so FTS5 queries stay fast and avoid load-induced P95 flakes.
+[profile.dev.package.libsqlite3-sys]
+opt-level = "s"
+debug = "line-tables-only"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
@@ -45,13 +50,19 @@ strip = true
 [profile.release.package.libsqlite3-sys]
 opt-level = "s"
 
-# Local MyWorld installs keep release semantics without whole-program LTO.
+# Local MyWorld installs keep fast incremental workspace builds without whole-program LTO.
 [profile.desktop]
 inherits = "release"
 lto = false
+opt-level = 1
 codegen-units = 16
 incremental = true
 
-# Compile cached dependencies as one unit per crate, keeping workspace builds incremental.
+# Keep cached third-party dependencies optimized while compiling in parallel across CPU cores.
 [profile.desktop.package."*"]
-codegen-units = 1
+opt-level = "z"
+codegen-units = 16
+
+[profile.desktop.package.libsqlite3-sys]
+opt-level = "s"
+codegen-units = 16

@@ -1,5 +1,9 @@
 import {
+  drawImageItem,
   drawStroke,
+  drawTextItem,
+  encodeAndReleasePng,
+  ensureImagesLoaded,
   getInkPalette,
   type ExportInkPngResult,
   type InkDocumentV1,
@@ -60,6 +64,18 @@ export async function exportScreenCompositeToPng(
   const pixelWidth = Math.max(1, Math.round(worldWidth * scale));
   const pixelHeight = Math.max(1, Math.round(worldHeight * scale));
 
+  const img =
+    options.image &&
+    options.image.complete &&
+    options.image.naturalWidth > 0 &&
+    (options.image.currentSrc === options.capture.dataUrl ||
+      options.image.src === options.capture.dataUrl)
+      ? options.image
+      : await loadImage(options.capture.dataUrl);
+
+  const page = resolvePage(doc, options.pageId);
+  if (page?.images?.length) await ensureImagesLoaded(page.images);
+
   const canvas = document.createElement('canvas');
   canvas.width = pixelWidth;
   canvas.height = pixelHeight;
@@ -70,15 +86,6 @@ export async function exportScreenCompositeToPng(
     return null;
   }
   if (!ctx) return null;
-
-  const img =
-    options.image &&
-    options.image.complete &&
-    options.image.naturalWidth > 0 &&
-    (options.image.currentSrc === options.capture.dataUrl ||
-      options.image.src === options.capture.dataUrl)
-      ? options.image
-      : await loadImage(options.capture.dataUrl);
 
   const background = options.background ?? 'transparent';
   if (background === 'paper') {
@@ -92,17 +99,24 @@ export async function exportScreenCompositeToPng(
   ctx.drawImage(img, 0, 0, pixelWidth, pixelHeight);
   ctx.globalAlpha = 1;
 
-  const page = resolvePage(doc, options.pageId);
-  if (page && page.strokes.length > 0) {
+  if (
+    page &&
+    (page.strokes.length > 0 ||
+      (page.texts?.length ?? 0) > 0 ||
+      (page.images?.length ?? 0) > 0)
+  ) {
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    for (const item of page.images ?? []) {
+      drawImageItem(ctx, item);
+    }
+    for (const item of page.texts ?? []) {
+      drawTextItem(ctx, item, options.theme);
+    }
     for (const stroke of page.strokes) {
       drawStroke(ctx, stroke, options.theme);
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  const dataUrl = canvas.toDataURL('image/png');
-  const comma = dataUrl.indexOf(',');
-  const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  return { dataUrl, base64, width: pixelWidth, height: pixelHeight };
+  return encodeAndReleasePng(canvas);
 }

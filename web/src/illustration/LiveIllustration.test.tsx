@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { LiveIllustration } from "./LiveIllustration";
+import { IllustrationPage } from "./IllustrationPage";
 
 const frames = [
   {
@@ -114,4 +115,49 @@ test("异常 SSE 载荷、空帧、退化折线与非数字滑块事件不会触
   const slider = screen.getByRole("slider");
   fireEvent.change(slider, { target: { value: "not-a-number" } });
   expect(screen.getByText("等待资源")).toBeVisible();
+});
+
+test("临时图解页订阅指定 pageId，区分暂无图解与已撤下，支持关闭回调", () => {
+  const streams = mockStreams();
+  const onClose = vi.fn();
+  render(<IllustrationPage pageId="linear-eigen" onClose={onClose} />);
+  expect(streams[0].url).toBe("/api/practice/illustration?pageId=linear-eigen");
+  expect(screen.getByText("linear-eigen")).toBeVisible();
+  streams[0].send(null, null);
+  expect(screen.getByText("暂无图解")).toBeVisible();
+  streams[0].send("r1", { ...diagram, slider: "状态" });
+  expect(screen.getByText("进程转换")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+  expect(screen.getByText("等待调度")).toBeVisible();
+  streams[0].send(null, null);
+  expect(screen.getByText("图解已撤下")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "关闭图解" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("SSE 推送 parametric 与 graph 新型图解时按需加载 ParametricCanvas 渲染", async () => {
+  const streams = mockStreams();
+  render(<LiveIllustration />);
+  streams[0].send("p1", {
+    mode: "parametric",
+    title: "实时参数曲线",
+    params: [{ name: "a", label: "斜率 a", min: -2, max: 2, step: 0.5, initial: 1 }],
+    plots: [{ fn: "a * x", color: "blue" }],
+  });
+  expect(await screen.findByText("实时参数曲线")).toBeVisible();
+  expect(screen.getByRole("slider", { name: "斜率 a" })).toBeVisible();
+
+  streams[0].send("g1", {
+    mode: "graph",
+    title: "状态流转",
+    graph: {
+      nodes: [
+        { id: "n1", label: "起点" },
+        { id: "n2", label: "终点" },
+      ],
+      edges: [{ from: "n1", to: "n2" }],
+    },
+  });
+  expect(await screen.findByText("状态流转")).toBeVisible();
+  expect(screen.getByTestId("graph-svg")).toBeVisible();
 });

@@ -44,7 +44,7 @@
 ### 3. 各界面职责边界
 
 - [首页](../../web/src/home/HomeView.tsx)按待办项显示[今日完成数](../../README.md#今日完成数)。学科勾选只影响待办显示。
-- [学习概览](../../web/src/insights/InsightsView.tsx)按当前题库展示[策略统计与启动入口](../../web/src/insights/StrategyBreakdownSection.tsx)。下方保留的卡片、英语、预测和错因图表使用模拟数据。
+- [学习概览](../../web/src/insights/InsightsView.tsx)定位为纯展示页，按当前题库展示[策略统计](../../web/src/insights/StrategyBreakdownSection.tsx)（不提供跳转或发起练习按钮）。下方保留的卡片、英语、7 天预期和错因图表使用模拟数据。
 - [练习面板](../../web/src/practice/components/Dashboard.tsx)提供题库切换、录题、模拟体验、[学习路线图](../../README.md#学习路线图)和设置。从关口启动的练习按关联题组选题，传入 `skipAutoFsrs: true`，保留作答和错题记录，跳过 FSRS 调度。
 - [做题页](../../web/src/practice/components/SessionRunner.tsx)负责作答和核对。手写偏好由「练习 → 设置」管理。[思路快练](../../web/src/practice/components/ApproachDrillRunner.tsx)已有独立组件和测试，当前界面没有启动入口。
 - [笔记抽屉](../../web/src/App.tsx)保留笔记编辑与反链，移除右侧「卡片预览」入口。Rust 调度记录仍独立保存。

@@ -5,11 +5,14 @@ edition.workspace = true
 
 [lib]
 name = "myworld_workbench_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
+doctest = false
 
 [features]
 default = []
 custom-protocol = ["tauri/custom-protocol"]
+# Only the local macOS installer supplies a signed Resources/web directory.
+bundle-assets = ["custom-protocol"]
 
 [build-dependencies]
 tauri-build.workspace = true

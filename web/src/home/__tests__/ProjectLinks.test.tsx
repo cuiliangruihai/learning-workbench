@@ -163,7 +163,7 @@ describe("ProjectLinks", () => {
 
     // First open -> load error, then cancel
     fireEvent.click(screen.getByRole("button", { name: "连接设置" }));
-    expect(await screen.findByText("无法读取设置，请启动工作台服务后重试。")).toBeInTheDocument();
+    expect(await screen.findByText("无法读取连接设置，启动工作台服务后重试。")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
 
     // Second open -> load ok, edit & revert a field, fail once, then save successfully

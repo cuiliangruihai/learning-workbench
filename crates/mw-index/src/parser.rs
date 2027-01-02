@@ -1,16 +1,21 @@
-use mw_core::{HeadingEntry, NoteRecord, VaultPath, WikiLinkRef};
+use mw_core::{CheckMetadata, HeadingEntry, NoteRecord, SemanticSection, VaultPath, WikiLinkRef};
 use regex::Regex;
 use serde_json::{Map, Number, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 const SNIPPET_MAX_CHARS: usize = 180;
+const SEMANTIC_SECTION_MAX_CHARS: usize = 520;
 
-/// Internal parser output containing both the public `NoteRecord` and cleaned searchable body text.
+/// Internal parser output containing the public `NoteRecord`, cleaned searchable body text,
+/// ADR-0007 semantic sections, and optional `check/` question metadata.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedNote {
     pub record: NoteRecord,
     pub body_text: String,
+    pub semantic_sections: Vec<SemanticSection>,
+    pub check_meta: Option<CheckMetadata>,
 }
 
 /// Parses a Markdown note's YAML frontmatter, tags, headings, wikilinks/embeds, word count,
@@ -69,7 +74,7 @@ pub(crate) fn parse_markdown_full(
 
     let mut headings: Vec<HeadingEntry> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    let mut searchable_body_lines: Vec<String> = Vec::with_capacity(body_without_comments.len());
+    let mut searchable_body_lines: Vec<&str> = Vec::with_capacity(body_without_comments.len());
 
     for (offset, line) in body_without_comments.iter().enumerate() {
         let line_no = body_start_idx + offset + 1;
@@ -78,7 +83,7 @@ pub(crate) fn parse_markdown_full(
             if is_closing_fence(line, fence_char, fence_len) {
                 fence = None;
             }
-            searchable_body_lines.push(line.clone());
+            searchable_body_lines.push(line);
             continue;
         }
 
@@ -87,7 +92,7 @@ pub(crate) fn parse_markdown_full(
             continue;
         }
 
-        searchable_body_lines.push(line.clone());
+        searchable_body_lines.push(line);
 
         if let Some(heading) = parse_atx_heading(line, line_no) {
             headings.push(heading);
@@ -101,6 +106,8 @@ pub(crate) fn parse_markdown_full(
     let body_text = searchable_body_lines.join("\n");
     let word_count = count_cjk_aware_words(&body_text);
     let snippet = build_plain_snippet(&body_without_comments);
+    let semantic_sections = extract_semantic_sections(&body_without_comments, body_start_idx);
+    let check_meta = extract_check_metadata(path, &properties, &tags, &body_without_comments);
 
     let mut draft_missing = Vec::new();
     let is_draft = if path.is_draft_candidate() {
@@ -137,7 +144,12 @@ pub(crate) fn parse_markdown_full(
         snippet,
     };
 
-    ParsedNote { record, body_text }
+    ParsedNote {
+        record,
+        body_text,
+        semantic_sections,
+        check_meta,
+    }
 }
 
 /// Computes a normalized, Unicode/CJK-preserving heading slug.
@@ -774,42 +786,32 @@ fn is_closing_fence(line: &str, fence_char: char, fence_len: usize) -> bool {
 }
 
 /// Strips matched Obsidian `%%...%%` comments outside fenced/inline code while preserving line count.
-fn strip_obsidian_comments_preserving_lines(lines: &[&str]) -> Vec<String> {
-    let joined = lines.join("\n");
-    if !joined.contains("%%") {
-        return lines.iter().map(|s| (*s).to_string()).collect();
+fn strip_obsidian_comments_preserving_lines<'a>(lines: &[&'a str]) -> Vec<Cow<'a, str>> {
+    let mut out_lines: Vec<_> = lines.iter().map(|&line| Cow::Borrowed(line)).collect();
+    if !lines.iter().any(|line| line.contains("%%")) {
+        return out_lines;
     }
 
-    // First identify byte ranges that are NOT inside fenced code blocks or inline code.
-    let mut out_lines: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
-    let mut code_mask: Vec<Vec<bool>> = Vec::with_capacity(lines.len());
+    // Only lines with candidate markers need an inline code mask.
+    let mut markers: Vec<(usize, usize)> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-
-    for line in lines {
-        let mut line_mask = vec![false; line.len()];
+    for (li, line) in lines.iter().enumerate() {
         if let Some((fc, fl)) = fence {
-            line_mask.fill(true);
             if is_closing_fence(line, fc, fl) {
                 fence = None;
             }
-            code_mask.push(line_mask);
             continue;
         }
         if let Some(opened) = detect_opening_fence(line) {
             fence = Some(opened);
-            line_mask.fill(true);
-            code_mask.push(line_mask);
             continue;
         }
-        mark_inline_code_bytes(line, &mut line_mask);
-        code_mask.push(line_mask);
-    }
-
-    // Locate all non-code `%%` marker positions as (line_idx, byte_idx).
-    let mut markers: Vec<(usize, usize)> = Vec::new();
-    for (li, line) in lines.iter().enumerate() {
+        if !line.contains("%%") {
+            continue;
+        }
+        let mut mask = vec![false; line.len()];
+        mark_inline_code_bytes(line, &mut mask);
         let bytes = line.as_bytes();
-        let mask = &code_mask[li];
         let mut bi = 0;
         while bi + 1 < bytes.len() {
             if !mask[bi] && !mask[bi + 1] && bytes[bi] == b'%' && bytes[bi + 1] == b'%' {
@@ -828,14 +830,14 @@ fn strip_obsidian_comments_preserving_lines(lines: &[&str]) -> Vec<String> {
         let (el, eb) = markers[pair_idx + 1];
         let end_byte = eb + 2;
         if sl == el {
-            replace_range_with_spaces(&mut out_lines[sl], sb, end_byte);
+            replace_range_with_spaces(out_lines[sl].to_mut(), sb, end_byte);
         } else {
             let sl_len = out_lines[sl].len();
-            replace_range_with_spaces(&mut out_lines[sl], sb, sl_len);
+            replace_range_with_spaces(out_lines[sl].to_mut(), sb, sl_len);
             for mid_line in out_lines.iter_mut().take(el).skip(sl + 1) {
-                mid_line.clear();
+                *mid_line = Cow::Borrowed("");
             }
-            replace_range_with_spaces(&mut out_lines[el], 0, end_byte);
+            replace_range_with_spaces(out_lines[el].to_mut(), 0, end_byte);
         }
         pair_idx += 2;
     }
@@ -892,9 +894,9 @@ fn find_closing_backticks(bytes: &[u8], from: usize, tick_len: usize) -> Option<
 }
 
 /// Replaces inline code spans `` `...` `` with spaces of the same byte length so indices stay valid.
-fn mask_inline_code(line: &str) -> String {
+fn mask_inline_code(line: &str) -> Cow<'_, str> {
     if !line.contains('`') {
-        return line.to_string();
+        return Cow::Borrowed(line);
     }
     let bytes = line.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -919,7 +921,9 @@ fn mask_inline_code(line: &str) -> String {
         }
     }
 
-    String::from_utf8(out).unwrap_or_else(|_| line.to_string())
+    String::from_utf8(out)
+        .map(Cow::Owned)
+        .unwrap_or(Cow::Borrowed(line))
 }
 
 fn parse_atx_heading(line: &str, line_no: usize) -> Option<HeadingEntry> {
@@ -1164,7 +1168,7 @@ fn count_cjk_aware_words(text: &str) -> usize {
     count
 }
 
-fn build_plain_snippet(body_lines: &[String]) -> String {
+fn build_plain_snippet(body_lines: &[Cow<'_, str>]) -> String {
     let mut pieces: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut approx_chars = 0usize;
@@ -1334,10 +1338,542 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+// ============================================================================
+// ADR-0007 Semantic Sections & check/ Question Metadata Extraction
+// ============================================================================
+
+fn strip_leading_section_numbering(title: &str) -> &str {
+    let mut s = title.trim();
+    // Strip optional leading Chinese/ASCII numbering like `1. `, `2、`, `（一）`, `(1)`
+    if let Some(rest) = s.strip_prefix('（').or_else(|| s.strip_prefix('(')) {
+        if let Some(close) = rest.find(['）', ')']) {
+            if close > 0 && close <= 6 {
+                s = rest[close + rest[close..].chars().next().map_or(1, char::len_utf8)..]
+                    .trim_start();
+            }
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut digit_end = 0usize;
+    while digit_end < bytes.len()
+        && (bytes[digit_end].is_ascii_digit() || bytes[digit_end] == b'.')
+    {
+        digit_end += 1;
+    }
+    if digit_end > 0 && digit_end < s.len() {
+        let after = &s[digit_end..];
+        if let Some(rest) = after
+            .strip_prefix(' ')
+            .or_else(|| after.strip_prefix('\t'))
+            .or_else(|| after.strip_prefix('、'))
+            .or_else(|| after.strip_prefix(')'))
+            .or_else(|| after.strip_prefix('）'))
+        {
+            s = rest.trim_start();
+        }
+    }
+    s.trim_start_matches(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'])
+        .strip_prefix('、')
+        .map(str::trim_start)
+        .unwrap_or(s)
+}
+
+fn classify_semantic_kinds(raw_title: &str) -> Vec<&'static str> {
+    let cleaned = raw_title
+        .trim()
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
+    let title = strip_leading_section_numbering(&cleaned);
+    if title.is_empty() || title.contains("回查") {
+        return Vec::new();
+    }
+
+    let mut kinds = Vec::new();
+    let signal_keys = [
+        "解题信号",
+        "触发信号",
+        "做题信号",
+        "题型信号",
+        "识别信号",
+        "切入点",
+        "思路切入",
+    ];
+    let precondition_keys = [
+        "成立前提",
+        "适用前提",
+        "前提条件",
+        "适用条件",
+        "前提边界",
+        "边界条件",
+        "前提与反例",
+    ];
+    let counterexample_keys = [
+        "反例",
+        "假信号",
+        "伪装变式",
+        "易错点",
+        "易错",
+        "避坑",
+        "陷阱",
+        "常见误区",
+        "失效边界",
+    ];
+    let mistake_keys = ["常见错因", "错题复盘", "错因", "复盘", "卡点", "失分点"];
+    let summary_keys = [
+        "核心总结",
+        "核心结论",
+        "本章小结",
+        "考场落点",
+        "一句话落点",
+        "总结",
+        "小结",
+        "结论",
+        "落点",
+    ];
+
+    if signal_keys.iter().any(|k| title.contains(k))
+        || title == "信号"
+        || title.starts_with("信号：")
+        || title.starts_with("信号:")
+        || title.starts_with("信号与")
+    {
+        kinds.push("signal");
+    }
+    if precondition_keys.iter().any(|k| title.contains(k))
+        || title == "前提"
+        || title.starts_with("前提：")
+        || title.starts_with("前提:")
+    {
+        kinds.push("precondition");
+    }
+    if counterexample_keys.iter().any(|k| title.contains(k)) {
+        kinds.push("counterexample");
+    }
+    if mistake_keys.iter().any(|k| title.contains(k)) {
+        kinds.push("mistake");
+    }
+    if summary_keys.iter().any(|k| title.contains(k)) {
+        kinds.push("summary");
+    }
+    kinds
+}
+
+fn parse_callout_header(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let after_gt = trimmed.strip_prefix('>')?.trim_start();
+    if !after_gt.starts_with("[!") {
+        return None;
+    }
+    let close = after_gt.find(']')?;
+    let title = after_gt[close + 1..]
+        .trim_start_matches(['+', '-'])
+        .trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some(title)
+    }
+}
+
+fn extract_inline_semantic_label(line: &str) -> Option<(Vec<&'static str>, String, String)> {
+    let mut s = line.trim();
+    if s.is_empty() || s.starts_with('#') {
+        return None;
+    }
+    while let Some(after_gt) = s.strip_prefix('>') {
+        s = after_gt.trim_start();
+    }
+    if s.starts_with("[!") {
+        return None;
+    }
+    if let Some(rest) = s
+        .strip_prefix("- ")
+        .or_else(|| s.strip_prefix("* "))
+        .or_else(|| s.strip_prefix("+ "))
+    {
+        s = rest.trim_start();
+    }
+
+    let (raw_label, raw_body) = s
+        .split_once('：')
+        .or_else(|| s.split_once(':'))?;
+    let label = raw_label
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .trim()
+        .to_string();
+    // Avoid matching full sentences before a colon; semantic labels are short headers.
+    if label.is_empty() || label.chars().count() > 16 {
+        return None;
+    }
+    let kinds = classify_semantic_kinds(&label);
+    if kinds.is_empty() {
+        return None;
+    }
+    let body = clean_markdown_line_for_snippet(raw_body.trim_start_matches("**").trim());
+    if body.is_empty() {
+        return None;
+    }
+    Some((kinds, label, body))
+}
+
+struct ActiveSemanticHeading {
+    kinds: Vec<&'static str>,
+    heading: String,
+    level: u8,
+    line: usize,
+    lines: Vec<String>,
+}
+
+fn flush_active_semantic(active: ActiveSemanticHeading, out: &mut Vec<SemanticSection>) {
+    let joined = active.lines.join(" ");
+    let collapsed: String = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = truncate_chars(&collapsed, SEMANTIC_SECTION_MAX_CHARS);
+    for kind in active.kinds {
+        out.push(SemanticSection {
+            kind: kind.to_string(),
+            heading: active.heading.clone(),
+            line: active.line,
+            text: text.clone(),
+        });
+    }
+}
+
+fn extract_semantic_sections(
+    body_lines: &[Cow<'_, str>],
+    body_start_idx: usize,
+) -> Vec<SemanticSection> {
+    let mut out = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut active_heading: Option<ActiveSemanticHeading> = None;
+    let mut active_callout: Option<ActiveSemanticHeading> = None;
+
+    for (offset, line) in body_lines.iter().enumerate() {
+        let line_no = body_start_idx + offset + 1;
+
+        if let Some((fc, fl)) = fence {
+            if is_closing_fence(line, fc, fl) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = detect_opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+
+        if let Some(callout) = active_callout.take() {
+            let trimmed = line.trim_start();
+            if let Some(after_gt) = trimmed.strip_prefix('>') {
+                let mut cur = callout;
+                let cleaned = clean_markdown_line_for_snippet(after_gt);
+                if !cleaned.is_empty() {
+                    cur.lines.push(cleaned);
+                }
+                active_callout = Some(cur);
+                continue;
+            } else {
+                flush_active_semantic(callout, &mut out);
+            }
+        }
+
+        if let Some(heading) = parse_atx_heading(line, line_no) {
+            let kinds = classify_semantic_kinds(&heading.text);
+            if let Some(prev) = active_heading.take() {
+                if !kinds.is_empty() || heading.level <= prev.level {
+                    flush_active_semantic(prev, &mut out);
+                } else {
+                    let mut cur = prev;
+                    cur.lines.push(heading.text.clone());
+                    active_heading = Some(cur);
+                    continue;
+                }
+            }
+            if !kinds.is_empty() {
+                active_heading = Some(ActiveSemanticHeading {
+                    kinds,
+                    heading: heading.text,
+                    level: heading.level,
+                    line: line_no,
+                    lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(callout_title) = parse_callout_header(line) {
+            let kinds = classify_semantic_kinds(callout_title);
+            if !kinds.is_empty() {
+                active_callout = Some(ActiveSemanticHeading {
+                    kinds,
+                    heading: callout_title.to_string(),
+                    level: 6,
+                    line: line_no,
+                    lines: Vec::new(),
+                });
+                continue;
+            }
+        }
+
+        if let Some((kinds, label, body)) = extract_inline_semantic_label(line) {
+            let already_covered = active_heading
+                .as_ref()
+                .is_some_and(|ah| kinds.iter().all(|k| ah.kinds.contains(k)));
+            if !already_covered {
+                for kind in kinds {
+                    out.push(SemanticSection {
+                        kind: kind.to_string(),
+                        heading: label.clone(),
+                        line: line_no,
+                        text: truncate_chars(&body, SEMANTIC_SECTION_MAX_CHARS),
+                    });
+                }
+            }
+        }
+
+        if let Some(cur) = active_heading.as_mut() {
+            let cleaned = clean_markdown_line_for_snippet(line);
+            if !cleaned.is_empty() {
+                cur.lines.push(cleaned);
+            }
+        }
+    }
+
+    if let Some(callout) = active_callout {
+        flush_active_semantic(callout, &mut out);
+    }
+    if let Some(heading) = active_heading {
+        flush_active_semantic(heading, &mut out);
+    }
+    out.sort_by_key(|sec| sec.line);
+    out
+}
+
+fn is_flashcard_tag(tag: &str) -> bool {
+    let lower = tag.to_ascii_lowercase();
+    lower == "flashcards" || lower.starts_with("flashcards/")
+}
+
+fn unwrap_knowledge_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let inner = trimmed
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .unwrap_or(trimmed);
+    let (before_alias, _) = split_wikilink_alias(inner);
+    let (target, _) = split_wikilink_heading(before_alias);
+    let clean = target.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn push_unique_str(vec: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = trimmed.to_lowercase();
+    if seen.insert(key) {
+        vec.push(trimmed.to_string());
+    }
+}
+
+fn looks_like_choice_option(line: &str) -> bool {
+    let t = line.trim_start();
+    let bytes = t.as_bytes();
+    bytes.len() >= 2
+        && matches!(bytes[0], b'A'..=b'F')
+        && matches!(bytes[1], b'.' | b')' | b' ' | b'\t')
+        || t.starts_with("A、")
+        || t.starts_with("B、")
+        || t.starts_with("C、")
+        || t.starts_with("D、")
+}
+
+fn is_archive_question_heading(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with("原题")
+        || t.starts_with("变式")
+        || t.starts_with("母题")
+        || t.starts_with("迁移题")
+        || t.starts_with("例题")
+        || t.starts_with("题目")
+        || (t.starts_with('第') && t.contains('题'))
+        || (t.starts_with('题')
+            && t.chars().nth(1).is_some_and(|c| c.is_ascii_digit() || c == ' '))
+}
+
+fn extract_check_metadata(
+    path: &VaultPath,
+    properties: &BTreeMap<String, Value>,
+    tags: &[String],
+    body_lines: &[Cow<'_, str>],
+) -> Option<CheckMetadata> {
+    let decks: Vec<String> = tags
+        .iter()
+        .filter(|t| is_flashcard_tag(t))
+        .cloned()
+        .collect();
+    let is_check_path = path.as_str().starts_with("check/");
+    if !is_check_path && decks.is_empty() {
+        return None;
+    }
+
+    let mut knowledge_links = Vec::new();
+    let mut seen_klinks = HashSet::new();
+    for raw in extract_string_list(properties, &["knowledge", "知识点"], false) {
+        if let Some(target) = unwrap_knowledge_target(&raw) {
+            push_unique_str(&mut knowledge_links, &mut seen_klinks, &target);
+        }
+    }
+
+    let mut mistake_reasons = Vec::new();
+    let mut seen_mistakes = HashSet::new();
+    for raw in extract_string_list(
+        properties,
+        &["mistake_reasons", "mistakeReasons", "错因"],
+        false,
+    ) {
+        for part in raw.split(['、', ',', '，', ';', '；']) {
+            push_unique_str(&mut mistake_reasons, &mut seen_mistakes, part);
+        }
+    }
+
+    let mut question_count = 0usize;
+    let mut question_kinds = Vec::new();
+    let mut seen_kinds = HashSet::new();
+    let mut archive_heading_count = 0usize;
+    let mut fence: Option<(char, usize)> = None;
+
+    for (idx, line) in body_lines.iter().enumerate() {
+        if let Some((fc, fl)) = fence {
+            if is_closing_fence(line, fc, fl) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = detect_opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // Capture inline mistake reasons like `> 错因：条件遗漏、切入点没想到`
+        let stripped_prefix = trimmed
+            .trim_start_matches('>')
+            .trim_start()
+            .trim_start_matches(['-', '*', '+'])
+            .trim_start()
+            .replace("**", "");
+        if let Some(rest) = stripped_prefix
+            .strip_prefix("错因：")
+            .or_else(|| stripped_prefix.strip_prefix("错因:"))
+            .or_else(|| stripped_prefix.strip_prefix("常见错因："))
+            .or_else(|| stripped_prefix.strip_prefix("常见错因:"))
+        {
+            for part in rest.split(['、', ',', '，', ';', '；']) {
+                let clean = clean_markdown_line_for_snippet(part);
+                if !clean.is_empty() && clean.chars().count() <= 32 {
+                    push_unique_str(&mut mistake_reasons, &mut seen_mistakes, &clean);
+                }
+            }
+        }
+
+        if let Some(heading) = parse_atx_heading(line, idx + 1) {
+            if is_archive_question_heading(&heading.text) {
+                archive_heading_count += 1;
+            }
+            continue;
+        }
+
+        if trimmed == "?" || trimmed == "??" {
+            question_count += 1;
+            let mut has_option = false;
+            let mut back = idx;
+            while back > 0 {
+                back -= 1;
+                let prev = body_lines[back].trim();
+                if prev.is_empty() || prev.starts_with('#') {
+                    break;
+                }
+                if looks_like_choice_option(prev) {
+                    has_option = true;
+                    break;
+                }
+            }
+            let kind = if has_option { "choice" } else { "qa" };
+            push_unique_str(&mut question_kinds, &mut seen_kinds, kind);
+            continue;
+        }
+
+        let masked = mask_inline_code(line);
+        if masked.contains("::") {
+            question_count += 1;
+            let kind = if trimmed.contains("【判断】") {
+                "judge"
+            } else {
+                "card"
+            };
+            push_unique_str(&mut question_kinds, &mut seen_kinds, kind);
+            continue;
+        }
+
+        if !decks.is_empty() && masked.matches("==").count() >= 2 {
+            question_count += 1;
+            push_unique_str(&mut question_kinds, &mut seen_kinds, "cloze");
+        }
+    }
+
+    if question_count == 0 && archive_heading_count > 0 {
+        question_count = archive_heading_count;
+        push_unique_str(&mut question_kinds, &mut seen_kinds, "archive");
+    }
+
+    question_kinds.sort();
+
+    Some(CheckMetadata {
+        is_check_note: true,
+        question_count,
+        decks,
+        knowledge_links,
+        mistake_reasons,
+        question_kinds,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preserves_code_and_borrows_unchanged_lines_around_comments() {
+        let lines = [
+            "正文 `%%`",
+            "```",
+            "%% inside code %%",
+            "```",
+            "开头%%",
+            "中间",
+            "%%结尾",
+        ];
+        let clean = strip_obsidian_comments_preserving_lines(&lines);
+        assert!(matches!(clean[0], Cow::Borrowed("正文 `%%`")));
+        assert!(matches!(clean[2], Cow::Borrowed("%% inside code %%")));
+        assert_eq!(&clean[4..], &["开头  ", "", "  结尾"]);
+    }
 
     #[test]
     fn parses_yaml_chinese_keys_arrays_and_scalars() {
@@ -1605,5 +2141,67 @@ mod tests {
         assert_eq!(unclosed.headings.len(), 1);
         assert_eq!(unclosed.headings[0].line, 2);
         assert!(unclosed.snippet.contains("正文标题"));
+    }
+
+    #[test]
+    fn extracts_adr0007_semantic_sections_and_check_question_metadata() {
+        let kpath = VaultPath::parse("knowledge/洛必达法则.md").unwrap();
+        let kmd = concat!(
+            "---\n",
+            "tags: [微积分]\n",
+            "human_reviewed: true\n",
+            "---\n",
+            "## 解题信号\n",
+            "遇到 0/0 或 ∞/∞ 未定式且分子分母易求导时触发。\n",
+            "### 成立前提与反例\n",
+            "要求去心邻域内分母导数不为零；反例 $x + \\sin x$ 比值极限不存在但原极限存在。\n",
+            "> [!warning] 常见错因\n",
+            "> 忘记检查未定式前提直接求导。\n",
+            "## 本章小结\n",
+            "先化简等价无穷小，再用洛必达。\n",
+            "## 回查信号\n",
+            "此节包含回查应忽略。\n",
+        );
+
+        let parsed_k = parse_markdown_full(&kpath, kmd, kmd.len() as u64, 10, 20);
+        let kinds: Vec<&str> = parsed_k
+            .semantic_sections
+            .iter()
+            .map(|s| s.kind.as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["signal", "precondition", "counterexample", "mistake", "summary"]
+        );
+        assert!(parsed_k.semantic_sections[0].text.contains("0/0"));
+        assert!(parsed_k.semantic_sections[1].text.contains("分母导数不为零"));
+        assert!(parsed_k.semantic_sections[3].text.contains("未定式前提"));
+        assert!(parsed_k.check_meta.is_none());
+
+        let cpath = VaultPath::parse("check/微积分信号题.md").unwrap();
+        let cmd = concat!(
+            "---\n",
+            "knowledge:\n",
+            "  - \"[[洛必达法则#成立前提|洛必达]]\"\n",
+            "mistake_reasons:\n",
+            "  - 条件遗漏\n",
+            "---\n",
+            "#flashcards/微积分/极限\n\n",
+            "下列哪项满足洛必达法则条件？\n",
+            "A. 仅分子趋于 0\n",
+            "B. 0/0 型且导数比极限存在\n",
+            "?\n",
+            "B\n",
+            "> 错因：切入点没想到、条件遗漏\n\n",
+            "【判断】导数比不存在则原极限必不存在（ ）::错\n",
+        );
+        let parsed_c = parse_markdown_full(&cpath, cmd, cmd.len() as u64, 10, 20);
+        let meta = parsed_c.check_meta.expect("check metadata present");
+        assert!(meta.is_check_note);
+        assert_eq!(meta.question_count, 2);
+        assert_eq!(meta.decks, vec!["flashcards/微积分/极限"]);
+        assert_eq!(meta.knowledge_links, vec!["洛必达法则"]);
+        assert_eq!(meta.mistake_reasons, vec!["条件遗漏", "切入点没想到"]);
+        assert_eq!(meta.question_kinds, vec!["choice", "judge"]);
     }
 }

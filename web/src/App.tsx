@@ -1,27 +1,16 @@
 import EditorSurface, { preloadPreview } from "@/editor/EditorSurface";
-import { openEditorWindow, type WindowSession } from "@/editor/windowSession";
 import { EditorModeSwitch } from "@/editor/EditorModeSwitch";
-import {
-  classifyErrorKind,
-  countBucket,
-  getViewportBucket,
-  queryLenBucket,
-  smallCountBucket,
-  trackEvent,
-  trackException,
-  type BusinessContextSnapshot,
-  type EditorMode,
-  type ViewportBucket,
-} from "@/analytics";
+import { trackEvent, type EditorMode } from "@/analytics";
 import { useProjects } from "@/home/projects";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
+  BookOpen,
   BookOpenCheck,
   CheckSquare,
-  FilePlus,
   ExternalLink,
+  FilePlus,
   FileText,
   Filter,
   FolderOpen,
@@ -33,34 +22,42 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Presentation,
   Search,
-  Sun,
   SquareTerminal,
+  Sun,
   X,
 } from "lucide-react";
 import {
   getBackend,
-  isWebFsSupported,
   isTauriRuntime,
+  isWebFsSupported,
   MemoryBackendAdapter,
   type WorkbenchBackend,
 } from "@/contracts/ipc";
-import type {
-  BacklinkEntry,
-  FolderEntry,
-  NoteDocument,
-  NoteRecord,
-  OpenTargetMode,
-  SearchHit,
-  VaultStats,
-} from "@/contracts/types";
-import { useSlidingIndicator, watchSystemTheme, type ThemeMode } from "@/design-system";
+import type { NoteDocument } from "@/contracts/types";
+import {
+  handleHorizontalRovingKeyDown,
+  isCoarsePointer,
+  restoreFocus,
+  useDialogFocus,
+  useSlidingIndicator,
+  watchSystemTheme,
+  type ThemeMode,
+} from "@/design-system";
 import { DEMO_VAULT_FILES, EnglishView, HomeView, useTodayTodos } from "@/home";
+import { serviceOrigin } from "@/contracts/serviceOrigin";
+import { IllustrationPage } from "@/illustration/IllustrationPage";
 import type { TimelineViewState } from "@/home/TimelineAtlas";
 import { usePractice } from "@/practice/usePractice";
 import { useRemoteNavigation, type RemoteNavigationCommand } from "@/practice/useRemoteNavigation";
 import type { InitialStrategyRequest } from "@/practice/PracticeView";
 import { QuickOpenModal } from "@/shell/QuickOpenModal";
+import { useDetachedEditor } from "@/shell/hooks/useDetachedEditor";
+import { useToasts } from "@/shell/hooks/useToasts";
+import { useVaultNotes } from "@/shell/hooks/useVaultNotes";
+import { useWorkbenchAnalytics } from "@/shell/hooks/useWorkbenchAnalytics";
+import { useWorkbenchShortcuts } from "@/shell/hooks/useWorkbenchShortcuts";
 import { loadPanel } from "./loadPanel";
 
 const TerminalDock = loadPanel(() =>
@@ -69,73 +66,22 @@ const TerminalDock = loadPanel(() =>
 const FolderBrowser = loadPanel(() =>
   import("@/shell/folder-browser").then((module) => module.FolderBrowser),
 );
-
 const PracticeView = loadPanel(() =>
   import("@/practice/PracticeView").then((module) => module.PracticeView),
 );
 const InsightsView = loadPanel(() =>
   import("@/insights/InsightsView").then((module) => module.InsightsView),
 );
+const BooksView = loadPanel(() => import("@/books/BooksView").then((module) => module.BooksView));
 
 export interface AppProps {
   backend?: WorkbenchBackend;
   initialNotePath?: string | null;
 }
 
-type MainView = "home" | "practice" | "english" | "insights" | "editor";
+type MainView = "home" | "practice" | "english" | "insights" | "books" | "editor" | "illustration";
 type LeftTab = "files" | "search" | "filter";
 type RightTab = "backlinks";
-
-interface OpenTab {
-  path: string;
-  title: string;
-  dirty: boolean;
-}
-
-interface ToastEntry {
-  id: number;
-  message: string;
-  tone: "info" | "success" | "error";
-}
-
-interface ConflictBanner {
-  path: string;
-  diskContent: string;
-}
-
-const NEW_NOTE_FOLDER = "knowledge";
-const NEW_NOTE_TEMPLATE = `---\ntags:\n  - tmp\nhuman_reviewed: false\n---\n\n`;
-
-function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
-}
-
-function isNewNoteShortcut(e: KeyboardEvent): boolean {
-  if (e.altKey || e.shiftKey || e.key.toLowerCase() !== "n") return false;
-  return isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-}
-
-function pickUniqueNoteTitle(existingNotes: readonly NoteRecord[]): string {
-  const taken = new Set(
-    existingNotes
-      .filter((n) => n.folder.toLowerCase() === NEW_NOTE_FOLDER)
-      .map((n) => n.title.toLowerCase()),
-  );
-  if (!taken.has("未命名")) return "未命名";
-  let i = 1;
-  while (taken.has(`未命名 ${i}`)) i++;
-  return `未命名 ${i}`;
-}
-
-function titleFromPath(path: string): string {
-  const seg = path.split("/").pop() ?? path;
-  return seg.replace(/\.md$/i, "");
-}
-
-function normalizeLinkTarget(raw: string): string {
-  return raw.trim().replace(/^\/+/, "").replace(/\.md$/i, "").toLowerCase();
-}
 
 export function App({ backend: injectedBackend, initialNotePath = null }: AppProps) {
   const realBackend = useMemo(() => injectedBackend ?? getBackend(), [injectedBackend]);
@@ -149,32 +95,36 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       ? "dark"
       : "light",
   );
-  const [vaultStats, setVaultStats] = useState<VaultStats | null>(null);
-  const [vaultError, setVaultError] = useState<string | null>(null);
   const [showVaultInput, setShowVaultInput] = useState(false);
   const [vaultPathDraft, setVaultPathDraft] = useState("");
+  const [vaultInputError, setVaultInputError] = useState<string | null>(null);
+  const [vaultOpening, setVaultOpening] = useState(false);
+  const vaultModalRef = useRef<HTMLDivElement | null>(null);
+  const vaultInputRef = useRef<HTMLInputElement | null>(null);
+  const vaultInputId = useId();
+  const vaultErrorId = useId();
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const tabbarRef = useRef<HTMLDivElement | null>(null);
+  const drawerTabbarRef = useRef<HTMLDivElement | null>(null);
+  const [narrowDrawerOverlay, setNarrowDrawerOverlay] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1080px)").matches
+      : false,
+  );
 
-  const [notes, setNotes] = useState<NoteRecord[]>([]);
-  const [allProperties, setAllProperties] = useState<string[]>([]);
-  const [folderPath, setFolderPath] = useState("");
-
-  const [tabs, setTabs] = useState<OpenTab[]>([]);
-  const [activePath, setActivePath] = useState<string | null>(null);
-  const [activeDoc, setActiveDoc] = useState<NoteDocument | null>(null);
   const [editorMode, setEditorMode] = useState<EditorMode>("live");
-  const [conflict, setConflict] = useState<ConflictBanner | null>(null);
-
   const [leftOpen, setLeftOpen] = useState<boolean>(() => Boolean(injectedBackend));
   const [leftTab, setLeftTab] = useState<LeftTab>("files");
   const [rightOpen, setRightOpen] = useState<boolean>(() => Boolean(injectedBackend));
   const [rightTab, setRightTab] = useState<RightTab>("backlinks");
-  const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
   const [mainView, setMainView] = useState<MainView>(() =>
     initialNotePath || injectedBackend ? "editor" : "home",
   );
+  const [illustrationPageId, setIllustrationPageId] = useState<string | null>(null);
+  const returnViewRef = useRef<Exclude<MainView, "illustration">>("home");
   const [englishInitialSkill, setEnglishInitialSkill] = useState<string | null>(null);
-  const detached = useRef<Window | null>(null);
-  const [moving, setMoving] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState<boolean>();
   const hideTerminal = useCallback(() => setTerminalOpen(false), []);
@@ -188,45 +138,119 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   );
   const strategyTokenRef = useRef(0);
   const projects = useProjects(mainView === "home" || mainView === "english" ? mainView : null);
-  const [vaultGeneration, setVaultGeneration] = useState(0);
   const todos = useTodayTodos(practice, projects.states.english, !injectedBackend);
-
-  const [searchText, setSearchText] = useState("");
-  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
-  const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [selectedProp, setSelectedProp] = useState<string | null>(null);
-
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
 
-  const [toasts, setToasts] = useState<ToastEntry[]>([]);
-  const toastSeq = useRef(1);
-  const activePathRef = useRef<string | null>(null);
-  const activeDocRef = useRef<NoteDocument | null>(null);
-  const draftContentRef = useRef("");
-  const dirtyPathsRef = useRef<Set<string>>(new Set());
-  const dirtySinceRef = useRef<Map<string, number>>(new Map());
-  const notesRef = useRef<NoteRecord[]>([]);
-  const vaultStatsRef = useRef<VaultStats | null>(null);
   const mainViewRef = useRef<MainView>(mainView);
-  const prevViewRef = useRef<MainView>(mainView);
-  const viewEnteredAtRef = useRef<number>(performance.now());
-  const viewportBucketRef = useRef<ViewportBucket>(getViewportBucket());
-  const drawerOpenedAtRef = useRef<number | null>(null);
   const editorModeRef = useRef<EditorMode>(editorMode);
   const leftOpenRef = useRef(leftOpen);
   const leftTabRef = useRef<LeftTab>(leftTab);
-  const sidebarSearchSessionRef = useRef<{ startedAt: number; interacted: boolean } | null>(null);
-  const searchTextRef = useRef(searchText);
-  const searchHitsRef = useRef<SearchHit[]>(searchHits);
-  const appOpenedRef = useRef(false);
   const timelineViewRef = useRef<TimelineViewState | null>(null);
   const railTopRef = useRef<HTMLDivElement | null>(null);
   const editorCursor = useRef({ path: "", anchor: 0, head: 0 });
   const leftTabsRef = useRef<HTMLElement | null>(null);
+  const detachedWindowRef = useRef<Window | null>(null);
+  const searchTextBridgeRef = useRef("");
+  const searchHitsBridgeRef = useRef<import("@/contracts/types").SearchHit[]>([]);
 
+  mainViewRef.current = mainView;
+  editorModeRef.current = editorMode;
+  leftOpenRef.current = leftOpen;
+  leftTabRef.current = leftTab;
+
+  const { toasts, notify } = useToasts();
   const english = projects.states.english;
+
+  const {
+    drawerOpenedAtRef,
+    sidebarSearchSessionRef,
+    markDrawerOpened,
+    consumeDrawerDwellMs,
+    flushSidebarSearch,
+    trackEnglishOpened,
+  } = useWorkbenchAnalytics({
+    isDemoMode,
+    english,
+    remainingDueFsrs: todos.remainingDueFsrs,
+    remainingManualCount: todos.remainingManualCount,
+    manualDone: todos.manualDone,
+    theme,
+    mainView,
+    leftOpenRef,
+    leftTabRef,
+    searchTextRef: searchTextBridgeRef,
+    searchHitsRef: searchHitsBridgeRef,
+  });
+
+  const enterEditorView = useCallback(() => setMainView("editor"), []);
+  const exitEditorView = useCallback(() => setMainView("home"), []);
+  const ensureEditableMode = useCallback(() => {
+    setEditorMode((cur) => (cur === "reading" ? "live" : cur));
+  }, []);
+
+  const vault = useVaultNotes({
+    backend,
+    realBackend,
+    isDemoMode,
+    setIsDemoMode,
+    desktop,
+    injectedBackend,
+    initialNotePath,
+    leftTab,
+    detachedRef: detachedWindowRef,
+    mainViewRef,
+    drawerOpenedAtRef,
+    drawerTriggerRef,
+    sidebarSearchSessionRef,
+    markDrawerOpened,
+    setDrawerOpen,
+    setShowVaultInput,
+    onEnterEditorView: enterEditorView,
+    onEnsureEditableMode: ensureEditableMode,
+    notify,
+  });
+
+  searchTextBridgeRef.current = vault.searchText;
+  searchHitsBridgeRef.current = vault.searchHits;
+
+  const handleReturnDetachedSession = useCallback(
+    (
+      path: string,
+      returned: { doc: NoteDocument; text: string; dirty: boolean; mode: EditorMode },
+    ) => {
+      vault.applyDetachedSessionReturn(path, returned, setEditorMode);
+    },
+    [vault],
+  );
+
+  const { moving, popOut } = useDetachedEditor({
+    backend,
+    detachedRef: detachedWindowRef,
+    activeDocRef: vault.activeDocRef,
+    draftContentRef: vault.draftContentRef,
+    dirtyPathsRef: vault.dirtyPathsRef,
+    editorModeRef,
+    editorCursorRef: editorCursor,
+    mainViewRef,
+    setConflict: vault.setConflict,
+    setDrawerOpen,
+    onExitEditorView: exitEditorView,
+    refreshMetadata: vault.refreshMetadata,
+    onReturnSession: handleReturnDetachedSession,
+    notify,
+  });
+
   const handleRemoteNavigate = useCallback(
     (cmd: RemoteNavigationCommand) => {
+      if (cmd.view === "illustration") {
+        if (!cmd.pageId) return;
+        if (mainViewRef.current !== "illustration") {
+          returnViewRef.current = mainViewRef.current;
+        }
+        setIllustrationPageId(cmd.pageId);
+        setMainView("illustration");
+        return;
+      }
       if (cmd.view === "practice") {
         setPracticeInitialSubject(null);
         setPracticeInitialStrategy(null);
@@ -242,47 +266,28 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     [practice],
   );
 
+  const handleCloseIllustrationPage = useCallback(() => {
+    const closingPageId = illustrationPageId;
+    setIllustrationPageId(null);
+    setMainView((cur) => (cur === "illustration" ? returnViewRef.current : cur));
+    if (closingPageId && !injectedBackend) {
+      void fetch(
+        `${serviceOrigin}/api/practice/illustration?${new URLSearchParams({ pageId: closingPageId })}`,
+        { method: "DELETE" },
+      ).catch(() => {});
+    }
+  }, [illustrationPageId, injectedBackend]);
+
+  useEffect(() => {
+    if (mainView !== "illustration") {
+      returnViewRef.current = mainView;
+    }
+  }, [mainView]);
+
   useRemoteNavigation(!injectedBackend, handleRemoteNavigate);
 
   const handleNavigationHandled = useCallback((id: string) => {
     setPracticeNavRequest((prev) => (prev?.id === id ? null : prev));
-  }, []);
-
-  const businessContext = useMemo<BusinessContextSnapshot>(
-    () => ({
-      is_demo_mode: isDemoMode,
-      english_status: english?.availability.status ?? "loading",
-      english_pending_bucket: smallCountBucket(english?.today?.data?.pending ?? 0),
-      english_overdue_bucket: smallCountBucket(english?.today?.data?.overdue ?? 0),
-      cards_due_bucket: smallCountBucket(todos.remainingDueFsrs),
-      todos_open_count: todos.remainingManualCount,
-      todos_done_count: todos.manualDone,
-    }),
-    [english, isDemoMode, todos.remainingDueFsrs, todos.remainingManualCount, todos.manualDone],
-  );
-
-  activePathRef.current = activePath;
-  activeDocRef.current = activeDoc;
-  notesRef.current = notes;
-  vaultStatsRef.current = vaultStats;
-  mainViewRef.current = mainView;
-  editorModeRef.current = editorMode;
-  leftOpenRef.current = leftOpen;
-  leftTabRef.current = leftTab;
-  searchTextRef.current = searchText;
-  searchHitsRef.current = searchHits;
-
-  const markDrawerOpened = useCallback(() => {
-    if (drawerOpenedAtRef.current === null) {
-      drawerOpenedAtRef.current = performance.now();
-    }
-  }, []);
-
-  const consumeDrawerDwellMs = useCallback((): number | undefined => {
-    if (drawerOpenedAtRef.current === null) return undefined;
-    const dwellMs = Math.max(0, Math.round(performance.now() - drawerOpenedAtRef.current));
-    drawerOpenedAtRef.current = null;
-    return dwellMs;
   }, []);
 
   const changeEditorMode = useCallback((next: EditorMode, surface: "drawer" | "fullscreen") => {
@@ -293,13 +298,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     trackEvent("editor_mode_changed", { from: prev, to: next, surface });
   }, []);
 
-  const openQuickOpen = useCallback(() => {
-    setQuickOpenVisible(true);
-  }, []);
-
-  const dismissQuickOpen = useCallback(() => {
-    setQuickOpenVisible(false);
-  }, []);
+  const openQuickOpen = useCallback(() => setQuickOpenVisible(true), []);
+  const dismissQuickOpen = useCallback(() => setQuickOpenVisible(false), []);
 
   const railHoverTimerRef = useRef<number | null>(null);
   const scheduleRailPreload = useCallback((fn: () => void) => {
@@ -321,51 +321,33 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const prefetchPractice = useCallback(() => {
     void PracticeView.preload();
   }, []);
-
   const prefetchEnglish = useCallback(() => {
     void EnglishView.preload();
   }, []);
-
   const prefetchInsights = useCallback(() => {
     void InsightsView.preload();
   }, []);
-
+  const prefetchBooks = useCallback(() => {
+    void BooksView.preload();
+  }, []);
   const prefetchNoteEditor = useCallback(() => {
     void preloadPreview();
   }, []);
-
   const prefetchFolderBrowser = useCallback(() => {
     void FolderBrowser.preload();
-  }, []);
-
-  const flushSidebarSearch = useCallback((outcome: "opened" | "dismissed") => {
-    const session = sidebarSearchSessionRef.current;
-    if (!session) return;
-    sidebarSearchSessionRef.current = null;
-    const trimmedLen = searchTextRef.current.trim().length;
-    if (!session.interacted && trimmedLen === 0 && outcome === "dismissed") return;
-    trackEvent("search_ended", {
-      surface: "sidebar",
-      query_len_bucket: queryLenBucket(trimmedLen),
-      result_count_bucket: smallCountBucket(searchHitsRef.current.length),
-      outcome,
-      duration_ms: Math.max(0, Math.round(performance.now() - session.startedAt)),
-    });
   }, []);
 
   const handleSelectLeftTab = useCallback(
     (nextTab: LeftTab) => {
       if (leftTab === nextTab) return;
-      if (leftTab === "search") {
-        flushSidebarSearch("dismissed");
-      }
+      if (leftTab === "search") flushSidebarSearch("dismissed");
       if (nextTab === "search") {
         sidebarSearchSessionRef.current = { startedAt: performance.now(), interacted: false };
       }
       setLeftTab(nextTab);
       trackEvent("sidebar_tab_changed", { side: "left", tab: nextTab, open: true });
     },
-    [flushSidebarSearch, leftTab],
+    [flushSidebarSearch, leftTab, sidebarSearchSessionRef],
   );
 
   const handleSelectRightTab = useCallback(
@@ -377,602 +359,104 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     [rightTab],
   );
 
-  const trackEnglishOpened = useCallback(
-    (source: "rail" | "insights" | "home_card" | "home_skill") => {
-      const english = projects.states.english;
-      const pending = english?.today?.data?.pending;
-      trackEvent("project_opened", {
-        project_id: "english",
-        source,
-        status_at_click: english?.availability.status ?? "loading",
-        ...(pending !== undefined ? { english_pending_bucket: smallCountBucket(pending) } : {}),
-      });
-    },
-    [projects.states.english],
-  );
-
-  useEffect(() => {
-    if (appOpenedRef.current) return;
-    appOpenedRef.current = true;
-    trackEvent("app_opened", {
-      ...businessContext,
-      theme,
-      viewport_bucket: getViewportBucket(),
-    });
-  }, [businessContext, theme]);
-
-  useEffect(() => {
-    if (prevViewRef.current === mainView) return;
-    const now = performance.now();
-    const dwellMs = Math.max(0, Math.round(now - viewEnteredAtRef.current));
-    if (prevViewRef.current === "editor") {
-      flushSidebarSearch("dismissed");
-    }
-    if (mainView === "editor" && leftOpenRef.current && leftTabRef.current === "search") {
-      sidebarSearchSessionRef.current = { startedAt: performance.now(), interacted: false };
-    }
-    trackEvent("view_changed", {
-      ...businessContext,
-      from: prevViewRef.current,
-      to: mainView,
-      dwell_ms: dwellMs,
-      viewport_bucket: getViewportBucket(),
-    });
-    prevViewRef.current = mainView;
-    viewEnteredAtRef.current = now;
-  }, [businessContext, flushSidebarSearch, mainView]);
-
-  useEffect(() => {
-    let timer: number | undefined;
-    const handleResize = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        const next = getViewportBucket();
-        if (next !== viewportBucketRef.current) {
-          trackEvent("viewport_changed", { from: viewportBucketRef.current, to: next });
-          viewportBucketRef.current = next;
-        }
-      }, 300);
-    };
-    window.addEventListener("resize", handleResize);
-    return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      window.removeEventListener("resize", handleResize);
-    };
-  }, []);
-
-  const notify = useCallback((message: string, tone: ToastEntry["tone"] = "info") => {
-    const id = toastSeq.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3000);
-  }, []);
-
   // Sync theme attribute/classes on root element
+  useEffect(() => watchSystemTheme(theme), [theme]);
+
   useEffect(() => {
-    return watchSystemTheme(theme);
-  }, [theme]);
-
-  const refreshMetadata = useCallback(async (): Promise<NoteRecord[] | null> => {
-    try {
-      const [stats, noteList, propsList] = await Promise.all([
-        backend.getVaultStats(),
-        backend.listNotes(),
-        backend.getAllProperties(),
-      ]);
-      setVaultStats(stats);
-      setNotes(noteList);
-      setAllProperties(propsList);
-      setVaultError(null);
-      return noteList;
-    } catch (err) {
-      setVaultError(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }, [backend]);
-
-  const loadBacklinks = useCallback(
-    async (path: string | null) => {
-      if (!path) {
-        setBacklinks([]);
-        return;
-      }
-      try {
-        const list = await backend.getBacklinks(path);
-        setBacklinks(list);
-      } catch {
-        setBacklinks([]);
-      }
-    },
-    [backend],
-  );
-
-  const openNote = useCallback(
-    async (
-      path: string,
-      _mode?: OpenTargetMode,
-      presentation: "auto" | "drawer" | "fullscreen" = "auto",
-    ) => {
-      try {
-        if (detached.current) {
-          detached.current.focus();
-          return;
-        }
-        const doc = await backend.readNote(path);
-        if (detached.current) return;
-        setTabs((prev) => {
-          if (prev.some((t) => t.path === doc.path)) return prev;
-          return [...prev, { path: doc.path, title: doc.meta.title, dirty: false }];
-        });
-        setActivePath(doc.path);
-        setActiveDoc(doc);
-        draftContentRef.current = doc.content;
-        setConflict(null);
-        dirtyPathsRef.current.delete(doc.path);
-        dirtySinceRef.current.delete(doc.path);
-        void loadBacklinks(doc.path);
-
-        if (
-          presentation === "fullscreen" ||
-          (presentation === "auto" && mainViewRef.current === "editor")
-        ) {
-          drawerOpenedAtRef.current = null;
-          setMainView("editor");
-          setDrawerOpen(false);
-        } else {
-          markDrawerOpened();
-          setDrawerOpen(true);
-        }
-      } catch (err) {
-        trackEvent("note_action", {
-          action: "open_failed",
-          error_kind: classifyErrorKind(err),
-        });
-        trackException(err, { area: "note_open" });
-        notify(`打开失败：${err instanceof Error ? err.message : String(err)}`, "error");
-      }
-    },
-    [backend, loadBacklinks, markDrawerOpened, notify],
-  );
-
-  const saveContent = useCallback(
-    async (content: string, path: string) => {
-      try {
-        if (detached.current) return;
-        const updated = await backend.writeNote(path, content);
-        if (
-          activePathRef.current === path &&
-          dirtyPathsRef.current.has(path) &&
-          draftContentRef.current !== content
-        )
-          return;
-        const dirtySince = dirtySinceRef.current.get(path);
-        dirtyPathsRef.current.delete(path);
-        dirtySinceRef.current.delete(path);
-        trackEvent("note_action", {
-          action: "save",
-          dirty_ms:
-            dirtySince !== undefined ? Math.max(0, Math.round(performance.now() - dirtySince)) : 0,
-        });
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.path === path ? { ...t, title: updated.meta.title, dirty: false } : t,
-          ),
-        );
-        if (activePathRef.current === path) {
-          setActiveDoc((prev) => (prev && prev.path === path ? { ...updated } : prev));
-        }
-        setConflict((prev) => (prev?.path === path ? null : prev));
-        void refreshMetadata();
-      } catch (err) {
-        trackEvent("note_action", {
-          action: "save_failed",
-          error_kind: classifyErrorKind(err),
-        });
-        trackException(err, { area: "note_save" });
-        notify(`保存失败：${err instanceof Error ? err.message : String(err)}`, "error");
-      }
-    },
-    [backend, notify, refreshMetadata],
-  );
-
-  const handleContentChange = useCallback((nextContent: string, path: string) => {
-    if (!dirtySinceRef.current.has(path)) {
-      dirtySinceRef.current.set(path, performance.now());
-    }
-    draftContentRef.current = nextContent;
-    if (dirtyPathsRef.current.has(path)) return;
-    dirtyPathsRef.current.add(path);
-    setTabs((prev) => {
-      const target = prev.find((t) => t.path === path);
-      if (!target || target.dirty) return prev;
-      return prev.map((t) => (t.path === path ? { ...t, dirty: true } : t));
-    });
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(max-width: 1080px)");
+    const onChange = () => setNarrowDrawerOverlay(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
   }, []);
 
-  const closeTab = useCallback(
-    (path: string) => {
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.path === path);
-        if (idx < 0) return prev;
-        const nextTabs = prev.filter((t) => t.path !== path);
-        if (activePathRef.current === path) {
-          const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)];
-          if (fallback) {
-            void openNote(fallback.path);
-          } else {
-            setActivePath(null);
-            setActiveDoc(null);
-            draftContentRef.current = "";
-            setBacklinks([]);
-          }
-        }
-        return nextTabs;
-      });
-      dirtyPathsRef.current.delete(path);
-      dirtySinceRef.current.delete(path);
-    },
-    [openNote],
-  );
+  useEffect(() => {
+    if (mainView === "editor" && leftOpen && leftTab === "search" && !isCoarsePointer()) {
+      sidebarSearchRef.current?.focus({ preventScroll: true });
+    }
+  }, [leftOpen, leftTab, mainView]);
 
-  const handleOpenVault = useCallback(
-    async (explicitPath?: string) => {
-      if (detached.current) {
-        detached.current.focus();
-        return;
-      }
-      const startedAt = performance.now();
-      try {
-        const stats = await realBackend.openVault(explicitPath);
-        setIsDemoMode(false);
-        setNotes([]);
-        setVaultGeneration((n) => n + 1);
-        setVaultStats(stats);
-        setVaultError(null);
+  const closeDrawerWithTracking = useCallback(() => {
+    const dwellMs = consumeDrawerDwellMs();
+    setDrawerOpen(false);
+    trackEvent("note_drawer_toggled", {
+      open: false,
+      fullscreen: false,
+      has_note: Boolean(vault.activeDocRef.current),
+      ...(dwellMs !== undefined ? { dwell_ms: dwellMs } : {}),
+    });
+  }, [consumeDrawerDwellMs, vault.activeDocRef]);
+
+  useDialogFocus({
+    open: showVaultInput,
+    containerRef: vaultModalRef,
+    initialFocusRef: vaultInputRef,
+    onClose: () => {
+      if (!vaultOpening) {
         setShowVaultInput(false);
-        setTabs([]);
-        setActivePath(null);
-        setActiveDoc(null);
-        draftContentRef.current = "";
-        setFolderPath("");
-        dirtyPathsRef.current.clear();
-        dirtySinceRef.current.clear();
-        trackEvent("vault_opened", {
-          ok: true,
-          duration_ms: Math.round(performance.now() - startedAt),
-          file_count_bucket: countBucket(stats.markdownFiles),
-        });
-        notify(`已打开目录：${stats.vaultRoot}（${stats.markdownFiles} 篇笔记）`, "success");
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.toLowerCase().includes("abort")) return;
-        trackEvent("vault_opened", {
-          ok: false,
-          duration_ms: Math.round(performance.now() - startedAt),
-          error_kind: classifyErrorKind(err),
-        });
-        trackException(err, { area: "vault_open" });
-        setVaultError(msg);
-        notify(`打开目录失败：${msg}`, "error");
+        setVaultInputError(null);
       }
     },
-    [notify, realBackend],
-  );
+    closeOnEscape: !vaultOpening,
+  });
+
+  useDialogFocus({
+    open: mainView !== "editor" && drawerOpen && narrowDrawerOverlay,
+    containerRef: drawerRef,
+    fallbackFocusRef: drawerTriggerRef,
+    onClose: closeDrawerWithTracking,
+    trapFocus: true,
+    closeOnEscape: true,
+  });
+
+  useWorkbenchShortcuts({
+    desktop,
+    detachedRef: detachedWindowRef,
+    quickOpenVisible,
+    showVaultInput,
+    drawerOpen,
+    mainViewRef,
+    activePathRef: vault.activePathRef,
+    draftContentRef: vault.draftContentRef,
+    onToggleTerminal: useCallback(() => setTerminalOpen((open) => !open), []),
+    onCreateNote: useCallback(() => void vault.handleCreateNote(), [vault]),
+    onToggleQuickOpen: openQuickOpen,
+    onDismissQuickOpen: dismissQuickOpen,
+    onSaveNote: useCallback((content, path) => void vault.saveContent(content, path), [vault]),
+    onCloseVaultInput: useCallback(() => setShowVaultInput(false), []),
+    onCloseDrawer: closeDrawerWithTracking,
+  });
 
   function chooseVault() {
     if (realBackend.kind === "web-fs") {
-      void handleOpenVault();
+      void vault.handleOpenVault();
     } else {
-      setVaultPathDraft(isDemoMode ? "" : (vaultStats?.vaultRoot ?? ""));
+      setVaultPathDraft(isDemoMode ? "" : (vault.vaultStats?.vaultRoot ?? ""));
+      setVaultInputError(null);
       setShowVaultInput(true);
     }
   }
 
-  const handleCreateNote = useCallback(async () => {
-    if (detached.current) {
-      detached.current.focus();
+  const submitVaultPath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (vaultOpening) return;
+    const cleaned = vaultPathDraft.trim();
+    if (!cleaned) {
+      setVaultInputError("输入目录路径后再打开。");
+      vaultInputRef.current?.focus();
       return;
     }
-    if (!vaultStatsRef.current) {
-      notify("请先打开一个本地目录后再新建笔记", "info");
-      return;
-    }
-    const title = pickUniqueNoteTitle(notesRef.current);
+    setVaultInputError(null);
+    setVaultOpening(true);
     try {
-      const doc = await backend.createNote(NEW_NOTE_FOLDER, title, NEW_NOTE_TEMPLATE);
-      notesRef.current = [...notesRef.current, doc.meta];
-      setNotes((prev) => [...prev, doc.meta]);
-      setEditorMode((cur) => (cur === "reading" ? "live" : cur));
-      await openNote(doc.path);
-      void refreshMetadata();
-      trackEvent("note_action", { action: "create" });
-      notify(`已新建：${doc.path}（#tmp）`, "success");
-    } catch (err) {
-      notify(`创建失败：${err instanceof Error ? err.message : String(err)}`, "error");
+      await vault.handleOpenVault(cleaned);
+    } finally {
+      setVaultOpening(false);
     }
-  }, [backend, notify, openNote, refreshMetadata]);
+  };
 
-  const handleRenameEntry = useCallback(
-    async (entry: FolderEntry) => {
-      const nextName = window.prompt("重命名为（纯文件重命名，不自动改写双链）", entry.name);
-      if (!nextName?.trim() || nextName.trim() === entry.name) return;
-      const parent = entry.path.includes("/")
-        ? entry.path.slice(0, entry.path.lastIndexOf("/"))
-        : "";
-      const newPath = parent ? `${parent}/${nextName.trim()}` : nextName.trim();
-      try {
-        const renamed = await backend.renamePath(entry.path, newPath);
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.path === entry.path ? { ...t, path: renamed, title: titleFromPath(renamed) } : t,
-          ),
-        );
-        if (activePathRef.current === entry.path) {
-          await openNote(renamed);
-        }
-        await refreshMetadata();
-        notify(`已重命名为：${renamed}`, "success");
-      } catch (err) {
-        trackEvent("note_action", {
-          action: "rename_failed",
-          error_kind: classifyErrorKind(err),
-        });
-        trackException(err, { area: "note_rename" });
-        notify(`重命名失败：${err instanceof Error ? err.message : String(err)}`, "error");
-      }
-    },
-    [backend, notify, openNote, refreshMetadata],
-  );
-
-  const handleOpenWikiLink = useCallback(
-    async (rawTarget: string, _fromPath?: string) => {
-      const targetPart = rawTarget.split("|")[0]?.split("#")[0] ?? rawTarget;
-      const norm = normalizeLinkTarget(targetPart);
-      if (!norm) return;
-      const match = notes.find((n) => {
-        const noExt = n.path.replace(/\.md$/i, "").toLowerCase();
-        const stem = n.title.toLowerCase();
-        return noExt === norm || stem === norm;
-      });
-      if (match) {
-        await openNote(match.path);
-        return;
-      }
-      trackEvent("note_action", { action: "wikilink_missing" });
-      const create = window.confirm(`未找到笔记「${targetPart}」，是否立即创建？`);
-      if (create) {
-        const folder = activePathRef.current?.includes("/")
-          ? activePathRef.current.slice(0, activePathRef.current.lastIndexOf("/"))
-          : folderPath;
-        try {
-          const created = await backend.createNote(folder, targetPart.trim(), "");
-          await refreshMetadata();
-          await openNote(created.path);
-        } catch (err) {
-          notify(`创建失败：${err instanceof Error ? err.message : String(err)}`, "error");
-        }
-      }
-    },
-    [backend, folderPath, notes, notify, openNote, refreshMetadata],
-  );
-
-  const resolveAssetUrl = useCallback(
-    async (vaultRelPath: string, fromNotePath?: string) => {
-      const resolved = await backend.resolveAssetUrl(vaultRelPath, fromNotePath);
-      return resolved ?? vaultRelPath;
-    },
-    [backend],
-  );
-
-  // Initial vault load
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (isDemoMode || vaultGeneration) {
-        const list = await refreshMetadata();
-        if (
-          !cancelled &&
-          vaultGeneration > 0 &&
-          !activePathRef.current &&
-          list &&
-          list.length > 0
-        ) {
-          await openNote(
-            list[0].path,
-            undefined,
-            mainViewRef.current === "editor" ? "fullscreen" : "drawer",
-          );
-        }
-        return;
-      }
-      if (backend.kind === "web-fs") return;
-      try {
-        await refreshMetadata();
-      } catch {
-        const def = await backend.getDefaultVaultPath();
-        if (def && !cancelled) {
-          await handleOpenVault(def);
-        }
-      }
-      if (!cancelled && initialNotePath) {
-        await openNote(initialNotePath);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    backend,
-    handleOpenVault,
-    initialNotePath,
-    isDemoMode,
-    vaultGeneration,
-    openNote,
-    refreshMetadata,
-  ]);
-
-  // External file change auto hot-reload (silent when clean, conflict banner when dirty)
-  useEffect(() => {
-    return backend.onVaultChange((ev) => {
-      if (ev.internal) return;
-      void refreshMetadata();
-      const cur = activePathRef.current;
-      if (cur && ev.path === cur && ev.kind === "modified") {
-        void (async () => {
-          try {
-            const diskDoc = await backend.readNote(cur);
-            if (detached.current || dirtyPathsRef.current.has(cur)) {
-              setConflict({ path: cur, diskContent: diskDoc.content });
-              trackEvent("note_action", { action: "conflict_detected" });
-            } else {
-              setActiveDoc(diskDoc);
-              draftContentRef.current = diskDoc.content;
-              setConflict(null);
-              void loadBacklinks(cur);
-              notify("检测到外部修改，已自动热重载", "info");
-            }
-          } catch {
-            // ignore transient partial write errors
-          }
-        })();
-      }
-      if (cur && ev.path === cur && ev.kind === "deleted") {
-        notify("当前笔记已在外部被删除或移动", "error");
-      }
-    });
-  }, [backend, loadBacklinks, notify, refreshMetadata]);
-
-  // Debounced full-text search
-  useEffect(() => {
-    if (leftTab !== "search") return;
-    if (!vaultStats) {
-      setSearchHits([]);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void backend
-        .searchVault({
-          text: searchText,
-          limit: 80,
-          sortBy: searchText.trim() ? "relevance" : "mtime",
-        })
-        .then((hits) => {
-          searchHitsRef.current = hits;
-          setSearchHits(hits);
-          if (hits.length > 0 && sidebarSearchSessionRef.current) {
-            sidebarSearchSessionRef.current.interacted = true;
-          }
-        })
-        .catch(() => setSearchHits([]));
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [backend, leftTab, searchText, vaultStats]);
-
-  // Global keyboard shortcuts (Cmd+N New note, Cmd/Ctrl+P Quick Open, Cmd/Ctrl+S Save)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (desktop && e.ctrlKey && e.code === "Backquote" && !e.isComposing) {
-        e.preventDefault();
-        if (!e.repeat) setTerminalOpen((open) => !open);
-        return;
-      }
-      if (e.target instanceof Element && e.target.closest(".md-tool")) return;
-      if (
-        detached.current &&
-        (e.metaKey || e.ctrlKey) &&
-        ["p", "k", "n", "s"].includes(e.key.toLowerCase())
-      ) {
-        e.preventDefault();
-        detached.current.focus();
-        return;
-      }
-      if (isNewNoteShortcut(e)) {
-        e.preventDefault();
-        void handleCreateNote();
-        return;
-      }
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && (e.key.toLowerCase() === "p" || e.key.toLowerCase() === "k")) {
-        e.preventDefault();
-        if (quickOpenVisible) {
-          dismissQuickOpen();
-        } else {
-          openQuickOpen();
-        }
-        return;
-      }
-      if (mod && e.key.toLowerCase() === "s") {
-        if (activePathRef.current) {
-          e.preventDefault();
-          void saveContent(draftContentRef.current, activePathRef.current);
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        if (quickOpenVisible) {
-          e.preventDefault();
-          dismissQuickOpen();
-          return;
-        }
-        if (showVaultInput) {
-          e.preventDefault();
-          setShowVaultInput(false);
-          return;
-        }
-        if (drawerOpen && mainViewRef.current !== "editor") {
-          e.preventDefault();
-          const dwellMs = consumeDrawerDwellMs();
-          setDrawerOpen(false);
-          trackEvent("note_drawer_toggled", {
-            open: false,
-            fullscreen: false,
-            has_note: Boolean(activeDocRef.current),
-            ...(dwellMs !== undefined ? { dwell_ms: dwellMs } : {}),
-          });
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    consumeDrawerDwellMs,
-    desktop,
-    dismissQuickOpen,
-    drawerOpen,
-    handleCreateNote,
-    openQuickOpen,
-    quickOpenVisible,
-    saveContent,
-    showVaultInput,
-  ]);
-
-  // Tag & YAML property aggregation
-  const tagCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const n of notes) {
-      for (const t of n.tags) {
-        map.set(t, (map.get(t) ?? 0) + 1);
-      }
-    }
-    return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"));
-  }, [notes]);
-
-  const filteredNotes = useMemo(() => {
-    return notes
-      .filter((n) => {
-        if (selectedTag && !n.tags.includes(selectedTag)) return false;
-        if (selectedProp && !(selectedProp in n.properties)) return false;
-        return true;
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  }, [notes, selectedProp, selectedTag]);
-
-  const hasActiveFilter = Boolean(selectedTag || selectedProp);
   const isEditorView = mainView === "editor";
-  const hasDirtyNotes = tabs.some((t) => t.dirty);
-
   const railGlider = useSlidingIndicator(railTopRef, mainView, {
     selector: ".mw-rail-btn.is-active",
   });
@@ -988,6 +472,12 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
     setMainView("practice");
   }, []);
 
+  const handleStartTodayFromHome = useCallback(() => {
+    setPracticeInitialSubject(null);
+    setPracticeInitialStrategy({ key: "today", token: ++strategyTokenRef.current });
+    setMainView("practice");
+  }, []);
+
   const handleOpenEnglishFromHome = useCallback(
     (skillKey?: string) => {
       trackEnglishOpened(skillKey ? "home_skill" : "home_card");
@@ -1000,14 +490,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
   const handleSelectQuickOpenPath = useCallback(
     (path: string) => {
       setQuickOpenVisible(false);
-      void openNote(path);
+      void vault.openNote(path);
     },
-    [openNote],
+    [vault],
   );
 
   const handleToggleNoteDrawer = useCallback(() => {
-    if (detached.current) {
-      detached.current.focus();
+    if (detachedWindowRef.current) {
+      detachedWindowRef.current.focus();
       return;
     }
     if (mainView === "editor") {
@@ -1017,114 +507,46 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       trackEvent("note_drawer_toggled", {
         open: true,
         fullscreen: false,
-        has_note: Boolean(activeDoc),
+        has_note: Boolean(vault.activeDoc),
       });
       return;
     }
     if (drawerOpen) {
-      const dwellMs = consumeDrawerDwellMs();
-      setDrawerOpen(false);
-      trackEvent("note_drawer_toggled", {
-        open: false,
-        fullscreen: false,
-        has_note: Boolean(activeDoc),
-        ...(dwellMs !== undefined ? { dwell_ms: dwellMs } : {}),
-      });
+      closeDrawerWithTracking();
       return;
     }
     drawerOpenedAtRef.current = performance.now();
-    if (activeDoc) {
+    if (vault.activeDoc) {
       setDrawerOpen(true);
       trackEvent("note_drawer_toggled", { open: true, fullscreen: false, has_note: true });
-    } else if (notes.length > 0) {
-      const preferred = notes.find((n) => n.folder === "knowledge") ?? notes[0];
-      void openNote(preferred.path, undefined, "drawer");
+    } else if (vault.notes.length > 0) {
+      const preferred = vault.notes.find((n) => n.folder === "knowledge") ?? vault.notes[0];
+      void vault.openNote(preferred.path, undefined, "drawer");
       trackEvent("note_drawer_toggled", { open: true, fullscreen: false, has_note: true });
     } else {
       setDrawerOpen(true);
       trackEvent("note_drawer_toggled", { open: true, fullscreen: false, has_note: false });
     }
-  }, [activeDoc, consumeDrawerDwellMs, drawerOpen, mainView, notes, openNote]);
+  }, [closeDrawerWithTracking, drawerOpen, drawerOpenedAtRef, mainView, vault]);
 
-  function popOut(doc: NoteDocument) {
-    setMoving(true);
-    openEditorWindow(
-      (child) => {
-        setMoving(false);
-        const current = activeDocRef.current;
-        if (!current || current.path !== doc.path || detached.current) return null;
-        const path = current.path;
-        const session: WindowSession = {
-          connected: true,
-          doc: current,
-          text: draftContentRef.current,
-          mode: editorModeRef.current,
-          cursor: editorCursor.current,
-          dirty: dirtyPathsRef.current.has(path),
-          save: async (content) => {
-            const disk = await backend.readNote(path);
-            if (disk.content !== session.doc.content && disk.content !== content) {
-              setConflict({ path, diskContent: disk.content });
-              throw new Error("文件已在外部修改，请插回工作台核对。");
-            }
-            const updated = await backend.writeNote(path, content);
-            void refreshMetadata();
-            return updated;
-          },
-          release: () => {
-            if (detached.current !== child) return;
-            disconnect();
-            setActiveDoc(session.doc);
-            setEditorMode(session.mode);
-            draftContentRef.current = session.text;
-            if (session.dirty) dirtyPathsRef.current.add(path);
-            else {
-              dirtyPathsRef.current.delete(path);
-              dirtySinceRef.current.delete(path);
-            }
-            setTabs((list) =>
-              list.map((t) =>
-                t.path === path ? { ...t, dirty: session.dirty, title: session.doc.meta.title } : t,
-              ),
-            );
-            markDrawerOpened();
-            setDrawerOpen(true);
-          },
-        };
-        detached.current = child;
-        function disconnect() {
-          session.connected = false;
-          detached.current = null;
-          window.removeEventListener("pagehide", disconnect);
-          window.clearInterval(watch);
-        }
-        window.addEventListener("pagehide", disconnect);
-        const watch = window.setInterval(() => {
-          if (child.closed) session.release();
-        }, 750);
-        setDrawerOpen(false);
-        if (mainViewRef.current === "editor") setMainView("home");
-        return session;
-      },
-      () => {
-        setMoving(false);
-        notify("无法打开独立窗口，请允许弹出窗口后重试。", "error");
-      },
+  const popOutButton = vault.activeDoc &&
+    !isTauriRuntime() &&
+    location.protocol.startsWith("http") && (
+      <button
+        type="button"
+        className="mw-icon-btn"
+        aria-disabled={moving || !!vault.conflict || undefined}
+        aria-busy={moving || undefined}
+        onClick={() => {
+          if (moving || vault.conflict || !vault.activeDoc) return;
+          popOut(vault.activeDoc);
+        }}
+        title="拔到独立窗口"
+        aria-label="拔到独立窗口"
+      >
+        <ExternalLink size={14} aria-hidden="true" />
+      </button>
     );
-  }
-
-  const popOutButton = activeDoc && !isTauriRuntime() && location.protocol.startsWith("http") && (
-    <button
-      type="button"
-      className="mw-icon-btn"
-      disabled={moving || !!conflict}
-      onClick={() => popOut(activeDoc)}
-      title="拔到独立窗口"
-      aria-label="拔到独立窗口"
-    >
-      <ExternalLink size={14} />
-    </button>
-  );
 
   function renderEditor(doc: NoteDocument, surface: "fullscreen" | "drawer") {
     return (
@@ -1132,15 +554,17 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
         key={doc.path}
         cursor={editorCursor.current}
         document={
-          dirtyPathsRef.current.has(doc.path) ? { ...doc, content: draftContentRef.current } : doc
+          vault.dirtyPathsRef.current.has(doc.path)
+            ? { ...doc, content: vault.draftContentRef.current }
+            : doc
         }
         mode={editorMode}
-        allProperties={allProperties}
-        onChange={handleContentChange}
-        onSave={saveContent}
+        allProperties={vault.allProperties}
+        onChange={vault.handleContentChange}
+        onSave={vault.saveContent}
         onModeChange={(next) => changeEditorMode(next, surface)}
-        onOpenLink={(target, from) => void handleOpenWikiLink(target, from ?? undefined)}
-        resolveAssetUrl={resolveAssetUrl}
+        onOpenLink={(target, from) => void vault.handleOpenWikiLink(target, from ?? undefined)}
+        resolveAssetUrl={vault.resolveAssetUrl}
         showRail={surface === "fullscreen"}
       />
     );
@@ -1165,7 +589,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             type="button"
             className={`mw-rail-btn ${mainView === "home" ? "is-active" : ""}`}
             onClick={() => setMainView("home")}
-            title="首页 · 今日待办"
+            title="首页"
             aria-label="首页"
             aria-current={mainView === "home" ? "page" : undefined}
           >
@@ -1182,8 +606,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               setPracticeInitialStrategy(null);
               setMainView("practice");
             }}
-            title="统一练习 · 刷题与记忆卡片"
-            aria-label="练习"
+            title="统一练习"
+            aria-label="统一练习"
             aria-current={mainView === "practice" ? "page" : undefined}
             data-testid="nav-practice"
           >
@@ -1200,8 +624,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               if (mainView !== "english") trackEnglishOpened("rail");
               setMainView("english");
             }}
-            title="英语单词 · 词汇内化"
-            aria-label="英语"
+            title="英语练习"
+            aria-label="英语练习"
             aria-current={mainView === "english" ? "page" : undefined}
           >
             <BookOpenCheck size={18} />
@@ -1220,6 +644,33 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           >
             <BarChart3 size={18} />
           </button>
+          <button
+            type="button"
+            className={`mw-rail-btn ${mainView === "books" ? "is-active" : ""}`}
+            onPointerEnter={() => scheduleRailPreload(prefetchBooks)}
+            onPointerLeave={cancelRailPreload}
+            onPointerDown={prefetchBooks}
+            onClick={() => setMainView("books")}
+            title="书架"
+            aria-label="书架"
+            aria-current={mainView === "books" ? "page" : undefined}
+            data-testid="nav-books"
+          >
+            <BookOpen size={18} />
+          </button>
+          {illustrationPageId && (
+            <button
+              type="button"
+              className={`mw-rail-btn ${mainView === "illustration" ? "is-active" : ""}`}
+              onClick={() => setMainView("illustration")}
+              title="临时图解"
+              aria-label="临时图解"
+              aria-current={mainView === "illustration" ? "page" : undefined}
+              data-testid="nav-illustration"
+            >
+              <Presentation size={18} />
+            </button>
+          )}
         </div>
 
         <div className="mw-rail-group mw-rail-bottom">
@@ -1239,25 +690,26 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             type="button"
             className="mw-rail-btn"
             onClick={openQuickOpen}
-            title="快速搜索笔记（⌘P）"
-            aria-label="快速搜索笔记"
+            title="快速切换笔记（⌘P）"
+            aria-label="快速切换笔记"
           >
             <Search size={17} />
           </button>
           <button
+            ref={drawerTriggerRef}
             type="button"
             className={`mw-rail-btn ${isEditorView || drawerOpen ? "is-active" : ""} ${!isEditorView && drawerOpen ? "is-drawer-active" : ""}`}
             onPointerEnter={() => scheduleRailPreload(prefetchNoteEditor)}
             onPointerLeave={cancelRailPreload}
             onPointerDown={prefetchNoteEditor}
             onClick={handleToggleNoteDrawer}
-            title="Markdown 笔记抽屉（新建 ⌘N）"
-            aria-label="Markdown 编辑器"
+            title={!isEditorView && drawerOpen ? "收起笔记抽屉" : "打开笔记抽屉"}
+            aria-label="笔记抽屉"
             aria-pressed={isEditorView || drawerOpen}
             data-testid="open-md-editor-icon"
           >
             <FileText size={17} />
-            {hasDirtyNotes && <span className="mw-rail-dot" aria-hidden="true" />}
+            {vault.hasDirtyNotes && <span className="mw-rail-dot" aria-hidden="true" />}
           </button>
           <button
             type="button"
@@ -1267,8 +719,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               setTheme(next);
               trackEvent("theme_toggled", { theme: next });
             }}
-            title="切换浅色/深色主题"
-            aria-label="切换主题"
+            title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+            aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
           >
             <span key={theme} className="mw-theme-icon" aria-hidden="true">
               {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
@@ -1279,7 +731,6 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
 
       {/* Main Stage */}
       <div className="mw-stage">
-        {/* Fullscreen MD Editor Toolbar (only visible when expanded to full editor mode) */}
         {isEditorView && (
           <header className="mw-topbar">
             <div className="mw-topbar-group">
@@ -1303,8 +754,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     open: nextOpen,
                   });
                 }}
-                title="切换文件/搜索侧栏"
-                aria-label="切换侧边栏"
+                title={leftOpen ? "收起侧边栏" : "展开侧边栏"}
+                aria-label={leftOpen ? "收起侧边栏" : "展开侧边栏"}
                 aria-pressed={leftOpen}
               >
                 <PanelLeft size={16} />
@@ -1313,23 +764,23 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                 type="button"
                 className="mw-topbar-btn"
                 onClick={chooseVault}
-                title="打开真实本地目录"
+                title={isDemoMode || !vault.vaultStats ? "打开笔记目录" : "切换笔记目录"}
               >
                 <FolderOpen size={15} />
                 <span>
                   {isDemoMode
-                    ? "打开目录"
-                    : vaultStats
-                      ? vaultStats.vaultRoot.split("/").pop() || "已打开"
-                      : "打开目录"}
+                    ? "打开笔记目录"
+                    : vault.vaultStats
+                      ? vault.vaultStats.vaultRoot.split("/").pop() || "切换目录"
+                      : "打开笔记目录"}
                 </span>
               </button>
-              {vaultStats && (
+              {vault.vaultStats && (
                 <button
                   type="button"
                   className="mw-icon-btn"
-                  onClick={() => void handleCreateNote()}
-                  title="新建笔记（⌘N，存入 knowledge/ 并带 #tmp）"
+                  onClick={() => void vault.handleCreateNote()}
+                  title="新建笔记（⌘N）"
                   aria-label="新建笔记"
                 >
                   <FilePlus size={16} />
@@ -1341,7 +792,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               type="button"
               className="mw-quick-trigger"
               onClick={openQuickOpen}
-              title="快速切换 / 搜索（⌘P）"
+              title="快速切换笔记（⌘P）"
             >
               <Search size={13} />
               <span>快速切换笔记…</span>
@@ -1349,14 +800,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             </button>
 
             <div className="mw-topbar-group">
-              {activeDoc && (
+              {vault.activeDoc && (
                 <EditorModeSwitch
                   mode={editorMode}
                   onChange={(mode) => changeEditorMode(mode, "fullscreen")}
                 />
               )}
               {popOutButton}
-              {activeDoc && <span className="mw-topbar-divider" aria-hidden="true" />}
+              {vault.activeDoc && <span className="mw-topbar-divider" aria-hidden="true" />}
               <button
                 type="button"
                 className="mw-icon-btn"
@@ -1367,7 +818,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                   trackEvent("note_drawer_toggled", {
                     open: true,
                     fullscreen: false,
-                    has_note: Boolean(activeDoc),
+                    has_note: Boolean(vault.activeDoc),
                   });
                 }}
                 title="收起为右侧抽屉"
@@ -1388,8 +839,8 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     open: nextOpen,
                   });
                 }}
-                title="切换反向链接面板"
-                aria-label="切换反向链接面板"
+                title={rightOpen ? "收起反向链接面板" : "展开反向链接面板"}
+                aria-label={rightOpen ? "收起反向链接面板" : "展开反向链接面板"}
                 aria-pressed={rightOpen}
               >
                 <PanelRight size={16} />
@@ -1398,16 +849,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
           </header>
         )}
 
-        {/* Main Stage Body: docked split on desktop, slide-over overlay on narrow screens */}
         <div className="mw-stage-body">
-          <div className="mw-main">
-            {/* Left Management Sidebar (only in MD editor view) */}
+          <div className="mw-main" inert={!isEditorView && drawerOpen && narrowDrawerOverlay}>
             {isEditorView && leftOpen && (
               <aside className="mw-sidebar mw-sidebar-left">
                 <nav
                   ref={leftTabsRef}
                   className={`mw-sidebar-tabs wb-sliding-track ${leftTabsGlider.visible ? "has-glider" : ""}`}
-                  aria-label="管理视图"
+                  aria-label="笔记侧边栏"
                 >
                   {leftTabsGlider.visible && (
                     <span
@@ -1419,60 +868,66 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                   <button
                     type="button"
                     className={leftTab === "files" ? "is-active" : ""}
+                    aria-pressed={leftTab === "files"}
                     onClick={() => handleSelectLeftTab("files")}
                   >
-                    <FolderTree size={14} />
+                    <FolderTree size={14} aria-hidden="true" />
                     <span>文件</span>
                   </button>
                   <button
                     type="button"
                     className={leftTab === "search" ? "is-active" : ""}
+                    aria-pressed={leftTab === "search"}
                     onClick={() => handleSelectLeftTab("search")}
                   >
-                    <Search size={14} />
+                    <Search size={14} aria-hidden="true" />
                     <span>搜索</span>
                   </button>
                   <button
                     type="button"
                     className={leftTab === "filter" ? "is-active" : ""}
+                    aria-pressed={leftTab === "filter"}
                     onClick={() => handleSelectLeftTab("filter")}
                   >
-                    <Filter size={14} />
+                    <Filter size={14} aria-hidden="true" />
                     <span>筛选</span>
                   </button>
                 </nav>
 
                 <div className="mw-sidebar-body">
-                  {!vaultStats ? (
+                  {!vault.vaultStats ? (
                     <div className="mw-empty-side">
-                      <p>尚未打开 Markdown 目录</p>
+                      <p>尚未打开笔记目录</p>
                       {backend.kind === "web-fs" && !isWebFsSupported() && (
                         <p className="mw-muted">
-                          当前浏览器不支持 File System Access API，请使用 Chrome / Edge 或桌面版。
+                          当前浏览器不支持打开本地目录，改用 Chrome、Edge 或桌面版。
                         </p>
                       )}
                     </div>
                   ) : leftTab === "files" ? (
                     <FolderBrowser
-                      folderPath={folderPath}
-                      activeNotePath={activePath}
+                      folderPath={vault.folderPath}
+                      activeNotePath={vault.activePath}
                       backend={backend}
-                      onNavigate={setFolderPath}
-                      onOpenNote={(p, m) => void openNote(p, m)}
-                      onRenameRequest={handleRenameEntry}
+                      onNavigate={vault.setFolderPath}
+                      onOpenNote={(p, m) => void vault.openNote(p, m)}
+                      onRenameRequest={vault.handleRenameEntry}
                       onDeleted={(p) => {
-                        closeTab(p);
-                        void refreshMetadata();
+                        vault.closeTab(p);
+                        void vault.refreshMetadata();
                       }}
                       onNotify={notify}
                     />
                   ) : leftTab === "search" ? (
                     <div className="mw-search-panel">
                       <input
+                        ref={sidebarSearchRef}
                         type="search"
                         className="mw-search-input"
-                        placeholder="搜索…"
-                        value={searchText}
+                        aria-label="搜索笔记"
+                        placeholder="搜索笔记…"
+                        autoComplete="off"
+                        value={vault.searchText}
                         onChange={(e) => {
                           if (!sidebarSearchSessionRef.current) {
                             sidebarSearchSessionRef.current = {
@@ -1482,17 +937,16 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                           } else {
                             sidebarSearchSessionRef.current.interacted = true;
                           }
-                          searchTextRef.current = e.target.value;
-                          setSearchText(e.target.value);
+                          vault.searchTextRef.current = e.target.value;
+                          vault.setSearchText(e.target.value);
                         }}
-                        autoFocus
                       />
                       <div className="mw-result-list">
-                        {searchHits.map((hit) => (
+                        {vault.searchHits.map((hit) => (
                           <button
                             key={hit.path}
                             type="button"
-                            className={`mw-result-item ${hit.path === activePath ? "is-active" : ""}`}
+                            className={`mw-result-item ${hit.path === vault.activePath ? "is-active" : ""}`}
                             onClick={() => {
                               if (!sidebarSearchSessionRef.current) {
                                 sidebarSearchSessionRef.current = {
@@ -1505,7 +959,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                                 startedAt: performance.now(),
                                 interacted: false,
                               };
-                              void openNote(hit.path);
+                              void vault.openNote(hit.path);
                             }}
                           >
                             <div className="mw-result-title">{hit.title}</div>
@@ -1513,7 +967,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                             {hit.snippet && <div className="mw-result-snippet">{hit.snippet}</div>}
                           </button>
                         ))}
-                        {searchHits.length === 0 && (
+                        {vault.searchHits.length === 0 && (
                           <p className="mw-muted mw-pad">没有匹配的笔记</p>
                         )}
                       </div>
@@ -1523,74 +977,86 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       <div className="mw-filter-section">
                         <div className="mw-section-head">
                           <span>标签</span>
-                          {selectedTag && (
+                          {vault.selectedTag && (
                             <button
                               type="button"
                               className="mw-link-btn"
-                              onClick={() => setSelectedTag(null)}
+                              aria-label="清除标签筛选"
+                              onClick={() => vault.setSelectedTag(null)}
                             >
                               清除
                             </button>
                           )}
                         </div>
                         <div className="mw-chip-wrap">
-                          {tagCounts.slice(0, 60).map(([tag, count]) => (
+                          {vault.tagCounts.slice(0, 60).map(([tag, count]) => (
                             <button
                               key={tag}
                               type="button"
-                              className={`mw-chip ${selectedTag === tag ? "is-active" : ""}`}
-                              onClick={() => setSelectedTag((cur) => (cur === tag ? null : tag))}
+                              aria-pressed={vault.selectedTag === tag}
+                              className={`mw-chip ${vault.selectedTag === tag ? "is-active" : ""}`}
+                              onClick={() =>
+                                vault.setSelectedTag((cur) => (cur === tag ? null : tag))
+                              }
                             >
                               #{tag} <em>{count}</em>
                             </button>
                           ))}
-                          {tagCounts.length === 0 && <span className="mw-muted">暂无标签</span>}
+                          {vault.tagCounts.length === 0 && (
+                            <span className="mw-muted">暂无标签</span>
+                          )}
                         </div>
                       </div>
 
                       <div className="mw-filter-section">
                         <div className="mw-section-head">
-                          <span>YAML 属性</span>
-                          {selectedProp && (
+                          <span>属性</span>
+                          {vault.selectedProp && (
                             <button
                               type="button"
                               className="mw-link-btn"
-                              onClick={() => setSelectedProp(null)}
+                              aria-label="清除属性筛选"
+                              onClick={() => vault.setSelectedProp(null)}
                             >
                               清除
                             </button>
                           )}
                         </div>
                         <div className="mw-chip-wrap">
-                          {allProperties.map((prop) => (
+                          {vault.allProperties.map((prop) => (
                             <button
                               key={prop}
                               type="button"
-                              className={`mw-chip ${selectedProp === prop ? "is-active" : ""}`}
-                              onClick={() => setSelectedProp((cur) => (cur === prop ? null : prop))}
+                              aria-pressed={vault.selectedProp === prop}
+                              className={`mw-chip ${vault.selectedProp === prop ? "is-active" : ""}`}
+                              onClick={() =>
+                                vault.setSelectedProp((cur) => (cur === prop ? null : prop))
+                              }
                             >
                               {prop}
                             </button>
                           ))}
-                          {allProperties.length === 0 && <span className="mw-muted">暂无属性</span>}
+                          {vault.allProperties.length === 0 && (
+                            <span className="mw-muted">暂无属性</span>
+                          )}
                         </div>
                       </div>
 
                       <div className="mw-filter-section">
                         <div className="mw-section-head">
                           <span>
-                            {hasActiveFilter
-                              ? `匹配笔记（${filteredNotes.length}）`
-                              : `全部笔记（${filteredNotes.length}）`}
+                            {vault.hasActiveFilter
+                              ? `匹配笔记（${vault.filteredNotes.length}）`
+                              : `全部笔记（${vault.filteredNotes.length}）`}
                           </span>
                         </div>
                         <div className="mw-result-list">
-                          {filteredNotes.slice(0, 120).map((note) => (
+                          {vault.filteredNotes.slice(0, 120).map((note) => (
                             <button
                               key={note.path}
                               type="button"
-                              className={`mw-result-item ${note.path === activePath ? "is-active" : ""}`}
-                              onClick={() => void openNote(note.path)}
+                              className={`mw-result-item ${note.path === vault.activePath ? "is-active" : ""}`}
+                              onClick={() => void vault.openNote(note.path)}
                             >
                               <div className="mw-result-title">{note.title}</div>
                               <div className="mw-result-path">{note.folder || "/"}</div>
@@ -1606,73 +1072,60 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
 
             {/* Editor Workspace */}
             <section className="mw-editor-area">
-              {isEditorView && tabs.length > 0 && (
-                <div className="mw-tabbar" role="tablist">
-                  {tabs.map((tab) => (
+              {isEditorView && vault.tabs.length > 0 && (
+                <div
+                  ref={tabbarRef}
+                  className="mw-tabbar"
+                  role="tablist"
+                  aria-label="已打开笔记"
+                  onKeyDown={(e) =>
+                    handleHorizontalRovingKeyDown(e, tabbarRef.current, '[role="tab"]', (idx) => {
+                      const next = vault.tabs[idx];
+                      if (next) void vault.openNote(next.path);
+                    })
+                  }
+                >
+                  {vault.tabs.map((tab) => (
                     <div
                       key={tab.path}
-                      role="tab"
-                      aria-selected={tab.path === activePath}
-                      className={`mw-tab ${tab.path === activePath ? "is-active" : ""}`}
-                      onClick={() => void openNote(tab.path)}
+                      className={`mw-tab ${tab.path === vault.activePath ? "is-active" : ""}`}
                     >
-                      <span className="mw-tab-title">
-                        {tab.dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
-                        {tab.title}
-                      </span>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab.path === vault.activePath}
+                        tabIndex={tab.path === vault.activePath ? 0 : -1}
+                        className="mw-tab-btn"
+                        onClick={() => void vault.openNote(tab.path)}
+                      >
+                        <span className="mw-tab-title">
+                          {tab.dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
+                          {tab.title}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         className="mw-tab-close"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          closeTab(tab.path);
-                        }}
+                        onClick={() => vault.closeTab(tab.path, tabbarRef.current)}
                         aria-label={`关闭 ${tab.title}`}
                       >
-                        <X size={12} />
+                        <X size={12} aria-hidden="true" />
                       </button>
                     </div>
                   ))}
                 </div>
               )}
 
-              {conflict && conflict.path === activePath && (
+              {vault.conflict && vault.conflict.path === vault.activePath && (
                 <div className="mw-conflict-bar" role="alert">
                   <AlertTriangle size={15} />
-                  <span>磁盘上的此文件已被外部修改，但你当前有未保存改动。</span>
+                  <span>此文件已在外部修改，与当前未保存改动冲突。</span>
                   <div className="mw-conflict-actions">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        dirtyPathsRef.current.delete(conflict.path);
-                        dirtySinceRef.current.delete(conflict.path);
-                        draftContentRef.current = conflict.diskContent;
-                        setActiveDoc((prev) =>
-                          prev ? { ...prev, content: conflict.diskContent } : prev,
-                        );
-                        setConflict(null);
-                        setTabs((prev) =>
-                          prev.map((t) => (t.path === conflict.path ? { ...t, dirty: false } : t)),
-                        );
-                        trackEvent("note_action", {
-                          action: "conflict_resolved",
-                          resolution: "disk",
-                        });
-                      }}
-                    >
-                      加载磁盘版本
+                    <button type="button" onClick={vault.resolveConflictDisk}>
+                      改用外部版本
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConflict(null);
-                        trackEvent("note_action", {
-                          action: "conflict_resolved",
-                          resolution: "local",
-                        });
-                      }}
-                    >
-                      保留本地
+                    <button type="button" onClick={vault.resolveConflictLocal}>
+                      保留当前改动
                     </button>
                   </div>
                 </div>
@@ -1701,26 +1154,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                         error: practice.error,
                         onSwitchSource: practice.switchSource,
                         onRetry: () => void practice.reload(true),
-                        onStartStrategy: (key) => {
-                          setPracticeInitialSubject(null);
-                          setPracticeInitialStrategy({ key, token: ++strategyTokenRef.current });
-                          setMainView("practice");
-                        },
-                        onOpenPractice: () => {
-                          setPracticeInitialSubject(null);
-                          setPracticeInitialStrategy(null);
-                          setMainView("practice");
-                        },
                       }}
-                      onOpenDeckReview={() => {
-                        setPracticeInitialSubject(null);
-                        setPracticeInitialStrategy(null);
-                        setMainView("practice");
-                      }}
-                      onOpenEnglish={() => {
-                        trackEnglishOpened("insights");
-                        setMainView("english");
-                      }}
+                    />
+                  ) : mainView === "books" ? (
+                    <BooksView />
+                  ) : mainView === "illustration" && illustrationPageId ? (
+                    <IllustrationPage
+                      pageId={illustrationPageId}
+                      onClose={handleCloseIllustrationPage}
                     />
                   ) : mainView === "practice" ? (
                     <PracticeView
@@ -1732,13 +1173,13 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       onInitialStrategyHandled={() => setPracticeInitialStrategy(null)}
                       onNavigationHandled={handleNavigationHandled}
                       onOpenWorkbenchNote={(notePath, title) => {
-                        const match = notesRef.current.find(
+                        const match = vault.notesRef.current.find(
                           (n) => n.path === notePath || n.title === title,
                         );
-                        void openNote(match ? match.path : notePath, undefined, "drawer");
+                        void vault.openNote(match ? match.path : notePath, undefined, "drawer");
                       }}
                     />
-                  ) : mainView === "home" || !activeDoc ? (
+                  ) : mainView === "home" || !vault.activeDoc ? (
                     <HomeView
                       practice={practice}
                       todos={todos}
@@ -1747,41 +1188,40 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       onPrefetchPractice={prefetchPractice}
                       onPrefetchEnglish={prefetchEnglish}
                       onStartPractice={handleStartPracticeFromHome}
+                      onStartToday={handleStartTodayFromHome}
                       onOpenEnglish={handleOpenEnglishFromHome}
                     />
                   ) : (
-                    renderEditor(activeDoc, "fullscreen")
+                    renderEditor(vault.activeDoc, "fullscreen")
                   )}
                 </div>
               </div>
             </section>
 
-            {/* Right Backlinks & Card Preview Sidebar (only in fullscreen MD editor view) */}
+            {/* Right Backlinks Sidebar (only in fullscreen MD editor view) */}
             {isEditorView && rightOpen && (
               <aside className="mw-sidebar mw-sidebar-right">
-                <nav className="mw-sidebar-tabs" aria-label="右侧面板">
+                <nav className="mw-sidebar-tabs" aria-label="反向链接面板">
                   <button
                     type="button"
                     className="is-active"
                     onClick={() => handleSelectRightTab("backlinks")}
                   >
                     <Link2 size={13} />
-                    <span>反链（{backlinks.length}）</span>
+                    <span>反向链接（{vault.backlinks.length}）</span>
                   </button>
                 </nav>
                 <div className="mw-sidebar-body">
-                  {!activeDoc ? (
-                    <p className="mw-muted mw-pad">暂无反链</p>
-                  ) : backlinks.length === 0 ? (
-                    <p className="mw-muted mw-pad">暂无反链</p>
+                  {!vault.activeDoc || vault.backlinks.length === 0 ? (
+                    <p className="mw-muted mw-pad">暂无反向链接</p>
                   ) : (
                     <div className="mw-result-list">
-                      {backlinks.map((bl, idx) => (
+                      {vault.backlinks.map((bl, idx) => (
                         <button
                           key={`${bl.path}:${bl.line}:${idx}`}
                           type="button"
                           className="mw-result-item"
-                          onClick={() => void openNote(bl.path, undefined, "fullscreen")}
+                          onClick={() => void vault.openNote(bl.path, undefined, "fullscreen")}
                         >
                           <div className="mw-result-title">{bl.title}</div>
                           <div className="mw-result-path">
@@ -1797,22 +1237,27 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
             )}
           </div>
 
-          {/* Two-Stage Right Slide-Over Markdown Note Drawer (non-disruptive quick capture & reference) */}
+          {/* Two-Stage Right Slide-Over Markdown Note Drawer */}
           {!isEditorView && drawerOpen && (
             <aside
+              ref={drawerRef}
+              tabIndex={-1}
               className="mw-note-drawer"
               data-testid="note-drawer"
-              aria-label="快捷 Markdown 笔记抽屉"
+              role={narrowDrawerOverlay ? "dialog" : undefined}
+              aria-modal={narrowDrawerOverlay ? true : undefined}
+              aria-label="笔记抽屉"
             >
               <header className="mw-drawer-header">
                 <div className="mw-drawer-title-group">
                   <FileText size={14} className="mw-drawer-icon" />
-                  <span className="mw-drawer-title" title={activeDoc?.path ?? ""}>
-                    {activeDoc ? activeDoc.meta.title : "随手记"}
+                  <span className="mw-drawer-title" title={vault.activeDoc?.path ?? ""}>
+                    {vault.activeDoc ? vault.activeDoc.meta.title : "笔记"}
                   </span>
-                  {activePath && tabs.find((t) => t.path === activePath)?.dirty && (
-                    <span className="mw-dirty-dot" aria-label="未保存" />
-                  )}
+                  {vault.activePath &&
+                    vault.tabs.find((t) => t.path === vault.activePath)?.dirty && (
+                      <span className="mw-dirty-dot" aria-label="未保存" />
+                    )}
                 </div>
 
                 <div className="mw-drawer-actions">
@@ -1820,7 +1265,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     type="button"
                     className="mw-topbar-btn"
                     onClick={chooseVault}
-                    title="打开或切换本地笔记目录"
+                    title={isDemoMode ? "打开笔记目录" : "切换笔记目录"}
                     data-testid="drawer-choose-vault"
                   >
                     <FolderOpen size={14} />
@@ -1829,13 +1274,13 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                   <button
                     type="button"
                     className="mw-icon-btn"
-                    onClick={() => void handleCreateNote()}
-                    title="新建笔记（⌘N，存入 knowledge/ 并带 #tmp）"
+                    onClick={() => void vault.handleCreateNote()}
+                    title="新建笔记（⌘N）"
                     aria-label="新建笔记"
                   >
                     <FilePlus size={15} />
                   </button>
-                  {activeDoc && (
+                  {vault.activeDoc && (
                     <EditorModeSwitch
                       compact
                       mode={editorMode}
@@ -1855,11 +1300,11 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                       trackEvent("note_drawer_toggled", {
                         open: true,
                         fullscreen: true,
-                        has_note: Boolean(activeDoc || notes.length > 0),
+                        has_note: Boolean(vault.activeDoc || vault.notes.length > 0),
                         ...(dwellMs !== undefined ? { dwell_ms: dwellMs } : {}),
                       });
-                      if (!activeDoc && notes.length > 0) {
-                        void openNote(notes[0].path, undefined, "fullscreen");
+                      if (!vault.activeDoc && vault.notes.length > 0) {
+                        void vault.openNote(vault.notes[0].path, undefined, "fullscreen");
                       }
                     }}
                     title="展开全屏编辑"
@@ -1872,48 +1317,61 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     type="button"
                     className="mw-icon-btn"
                     onClick={() => {
-                      const dwellMs = consumeDrawerDwellMs();
-                      setDrawerOpen(false);
-                      trackEvent("note_drawer_toggled", {
-                        open: false,
-                        fullscreen: false,
-                        has_note: Boolean(activeDoc),
-                        ...(dwellMs !== undefined ? { dwell_ms: dwellMs } : {}),
-                      });
+                      closeDrawerWithTracking();
+                      window.requestAnimationFrame(() => restoreFocus(drawerTriggerRef.current));
                     }}
-                    title="收起抽屉（Esc）"
-                    aria-label="关闭笔记抽屉"
+                    title="收起笔记抽屉（Esc）"
+                    aria-label="收起笔记抽屉"
                     data-testid="close-note-drawer"
                   >
-                    <X size={15} />
+                    <X size={15} aria-hidden="true" />
                   </button>
                 </div>
               </header>
 
-              {tabs.length > 1 && (
-                <div className="mw-drawer-tabs" role="tablist">
-                  {tabs.map((tab) => (
+              {vault.tabs.length > 1 && (
+                <div
+                  ref={drawerTabbarRef}
+                  className="mw-drawer-tabs"
+                  role="tablist"
+                  aria-label="抽屉笔记标签"
+                  onKeyDown={(e) =>
+                    handleHorizontalRovingKeyDown(
+                      e,
+                      drawerTabbarRef.current,
+                      '[role="tab"]',
+                      (idx) => {
+                        const next = vault.tabs[idx];
+                        if (next) void vault.openNote(next.path, undefined, "drawer");
+                      },
+                    )
+                  }
+                >
+                  {vault.tabs.map((tab) => (
                     <div
                       key={tab.path}
-                      role="tab"
-                      aria-selected={tab.path === activePath}
-                      className={`mw-tab ${tab.path === activePath ? "is-active" : ""}`}
-                      onClick={() => void openNote(tab.path, undefined, "drawer")}
+                      className={`mw-tab ${tab.path === vault.activePath ? "is-active" : ""}`}
                     >
-                      <span className="mw-tab-title">
-                        {tab.dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
-                        {tab.title}
-                      </span>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tab.path === vault.activePath}
+                        tabIndex={tab.path === vault.activePath ? 0 : -1}
+                        className="mw-tab-btn"
+                        onClick={() => void vault.openNote(tab.path, undefined, "drawer")}
+                      >
+                        <span className="mw-tab-title">
+                          {tab.dirty && <span className="mw-dirty-dot" aria-label="未保存" />}
+                          {tab.title}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         className="mw-tab-close"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          closeTab(tab.path);
-                        }}
+                        onClick={() => vault.closeTab(tab.path, drawerTabbarRef.current)}
                         aria-label={`关闭 ${tab.title}`}
                       >
-                        <X size={11} />
+                        <X size={11} aria-hidden="true" />
                       </button>
                     </div>
                   ))}
@@ -1921,7 +1379,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
               )}
 
               <div className="mw-drawer-body">
-                {!activeDoc ? (
+                {!vault.activeDoc ? (
                   <div className="mw-drawer-empty">
                     <div className="mw-drawer-empty-icon" aria-hidden="true">
                       <FileText size={22} />
@@ -1929,14 +1387,14 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
                     <button
                       type="button"
                       className="mw-primary-btn"
-                      onClick={() => void handleCreateNote()}
+                      onClick={() => void vault.handleCreateNote()}
                     >
                       <FilePlus size={15} />
-                      <span>新建 #tmp 笔记</span>
+                      <span>新建笔记</span>
                     </button>
                   </div>
                 ) : (
-                  renderEditor(activeDoc, "drawer")
+                  renderEditor(vault.activeDoc, "drawer")
                 )}
               </div>
             </aside>
@@ -1952,7 +1410,7 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       <QuickOpenModal
         open={quickOpenVisible}
         backend={backend}
-        vaultStats={vaultStats}
+        vaultStats={vault.vaultStats}
         onDismiss={dismissQuickOpen}
         onSelectPath={handleSelectQuickOpenPath}
       />
@@ -1961,52 +1419,92 @@ export function App({ backend: injectedBackend, initialNotePath = null }: AppPro
       {showVaultInput && (
         <div
           className="mw-modal-backdrop"
-          onClick={() => setShowVaultInput(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="打开本地目录"
+          onClick={() => {
+            if (!vaultOpening) {
+              setShowVaultInput(false);
+              setVaultInputError(null);
+            }
+          }}
         >
-          <div className="mw-quick-modal mw-vault-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>打开本地 Markdown 目录</h3>
-            <input
-              type="text"
-              className="mw-quick-input"
-              placeholder="/Users/you/my_world"
-              value={vaultPathDraft}
-              onChange={(e) => setVaultPathDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && vaultPathDraft.trim()) {
-                  void handleOpenVault(vaultPathDraft.trim());
-                }
-              }}
-              autoFocus
-            />
-            <div className="mw-vault-modal-actions">
-              <button
-                type="button"
-                className="mw-secondary-btn"
-                onClick={() => setShowVaultInput(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="mw-primary-btn"
-                onClick={() => {
-                  if (vaultPathDraft.trim()) void handleOpenVault(vaultPathDraft.trim());
+          <div
+            ref={vaultModalRef}
+            tabIndex={-1}
+            className="mw-quick-modal mw-vault-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="打开笔记目录"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>打开笔记目录</h3>
+            <form noValidate onSubmit={(e) => void submitVaultPath(e)}>
+              <label htmlFor={vaultInputId} className="wb-sr-only">
+                目录路径
+              </label>
+              <input
+                ref={vaultInputRef}
+                id={vaultInputId}
+                type="text"
+                className="mw-quick-input"
+                placeholder="/Users/you/my_world"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={vaultPathDraft}
+                readOnly={vaultOpening}
+                aria-invalid={vaultInputError ? true : undefined}
+                aria-describedby={vaultErrorId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setVaultPathDraft(next);
+                  if (vaultInputError && next.trim()) setVaultInputError(null);
                 }}
+                onBlur={() => {
+                  if (!vaultPathDraft.trim()) setVaultInputError("输入目录路径后再打开。");
+                }}
+              />
+              <p
+                id={vaultErrorId}
+                className={`wb-field-feedback${vaultInputError ? " is-error" : ""}`}
+                role={vaultInputError ? "alert" : undefined}
               >
-                打开
-              </button>
-            </div>
+                {vaultInputError ?? ""}
+              </p>
+              <div className="mw-vault-modal-actions">
+                <button
+                  type="button"
+                  className="mw-secondary-btn"
+                  aria-disabled={vaultOpening || undefined}
+                  onClick={() => {
+                    if (!vaultOpening) {
+                      setShowVaultInput(false);
+                      setVaultInputError(null);
+                    }
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="mw-primary-btn"
+                  aria-disabled={vaultOpening || undefined}
+                  aria-busy={vaultOpening || undefined}
+                >
+                  <span className={`wb-btn-label-stack${vaultOpening ? " is-pending" : ""}`}>
+                    <span className="wb-btn-label-idle">打开目录</span>
+                    {vaultOpening && <span className="wb-btn-spinner" aria-hidden="true" />}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
       {/* Toast Stack */}
-      {vaultError && !isDemoMode && (
+      {vault.vaultError && !isDemoMode && (
         <div className="mw-error-banner" role="alert">
-          {vaultError}
+          {vault.vaultError}
         </div>
       )}
       <div className="mw-toast-stack" aria-live="polite">

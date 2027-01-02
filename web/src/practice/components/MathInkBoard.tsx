@@ -8,12 +8,16 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Minimize2, Trash2 } from "lucide-react";
-import { prefersReducedMotion, SPRING_CURVES } from "@/design-system";
+import { Check, Copy, Minimize2, Sparkles, Trash2, X } from "lucide-react";
+import { MOTION_DURATIONS, prefersReducedMotion, SPRING_CURVES } from "@/design-system";
 import {
   countDocumentStrokes,
+  exportStrokesToOcrPng,
+  extractImageBlobFromClipboardEvent,
+  extractReadableTextFromClipboard,
   filterStrokesInRect,
   InkEngine,
+  readImageBlob,
   TABLET_PAGE_HEIGHT,
   TABLET_PAGE_WIDTH,
   type InkBarrelAction,
@@ -35,7 +39,9 @@ import {
   useBarrelRadialMenu,
   useTabletAreaLock,
 } from "@/tablet";
+import { formatPracticeError, practiceApi } from "../api";
 import type { DataSourceMode } from "../types";
+import { SelectionActionBar } from "@workbench/ink-kit/radial";
 import {
   PenRadialPalette,
   RADIAL_OUTER_RADIUS,
@@ -112,6 +118,7 @@ export interface MathInkBoardProps {
   ) => void;
   onHasInkChange?: (hasInk: boolean) => void;
   onDocumentChange?: (doc: InkDocumentV1) => void;
+  onInsertOcrText?: (text: string) => void;
 }
 
 interface InkPreset {
@@ -153,6 +160,10 @@ const INITIAL_STATE: InkEngineState = {
   activePageId: "page-1",
   pages: [{ id: "page-1", role: "scratch", label: "演草", strokeCount: 0 }],
   totalStrokes: 0,
+  totalTexts: 0,
+  totalImages: 0,
+  selectionCount: 0,
+  selectionScreenRect: null,
   isDirty: false,
   activeModifier: "none",
 };
@@ -197,6 +208,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
       onSheetMetricsChange,
       onHasInkChange,
       onDocumentChange,
+      onInsertOcrText,
     },
     ref,
   ) => {
@@ -223,6 +235,10 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
       useState<InkPortraitRotation>(portraitRotation);
     const [localStemOnPaper, setLocalStemOnPaper] = useState(stemOnPaper);
     const [focusToolsOpen, setFocusToolsOpen] = useState(false);
+    const [ocrBusy, setOcrBusy] = useState(false);
+    const [ocrResult, setOcrResult] = useState<string | null>(null);
+    const [ocrError, setOcrError] = useState<string | null>(null);
+    const [ocrCopied, setOcrCopied] = useState(false);
     const [otdAspectLock, setOtdAspectLock] = useState<boolean>(() => {
       try {
         const saved = window.localStorage?.getItem("pw:otd-aspect-lock");
@@ -340,7 +356,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
       lockAspectRatio: otdAspectLock,
       offsetY: safeOffsetY,
       clientIdPrefix: "ink",
-      defaultErrorMessage: "同步 OTD 映射失败",
+      defaultErrorMessage: "无法锁定数位板区域，检查连接后重新检测。",
       onViewportOriginSampled: () => {
         if (otdOpenRef.current) setOriginSampleTick((n) => n + 1);
       },
@@ -359,7 +375,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
       deskSize,
       useExternalControls,
     });
-    const { sheetSize, targetW, targetH, tabletWidthMm, tabletHeightMm } = layout;
+    const { sheetSize, targetW, targetH } = layout;
 
     useEffect(() => {
       if (!effectiveOtdAutoLock || !tablet.available) return;
@@ -405,7 +421,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
           { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
         ],
         {
-          duration: 260,
+          duration: MOTION_DURATIONS.move,
           easing: SPRING_CURVES.fluid,
         },
       );
@@ -562,6 +578,9 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
           case "eraser":
             toggleEraser();
             break;
+          case "select":
+            engine.setTool("select");
+            break;
           case "add-page":
             handleAddPage();
             break;
@@ -579,7 +598,43 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
 
     useEffect(() => {
       closeRadialMenu();
+      setOcrResult(null);
+      setOcrError(null);
+      setOcrCopied(false);
     }, [questionId, closeRadialMenu]);
+
+    const handleMathOcr = useCallback(async () => {
+      if (ocrBusy) return;
+      const engine = engineRef.current;
+      const doc = engine?.getDocument();
+      const activePage = doc?.pages.find((p) => p.id === doc.activePageId) ?? doc?.pages[0] ?? null;
+      const strokes = activePage?.strokes ?? [];
+      if (strokes.length === 0) return;
+
+      const exported = exportStrokesToOcrPng(strokes);
+      if (!exported?.base64) {
+        setOcrError("无法导出手写笔迹，重试一次。");
+        return;
+      }
+
+      setOcrBusy(true);
+      setOcrError(null);
+      setOcrCopied(false);
+      try {
+        const res = await practiceApi.recognizeHandwriting(exported.base64, "math");
+        const recognized = (res.latex || res.text || "").trim();
+        if (!recognized) {
+          setOcrError("未识别出公式或文字，写清晰些再试。");
+          setOcrResult(null);
+        } else {
+          setOcrResult(recognized);
+        }
+      } catch (err) {
+        setOcrError(formatPracticeError(err, "手写识别失败，检查服务后重试。"));
+      } finally {
+        setOcrBusy(false);
+      }
+    }, [ocrBusy]);
 
     // Mount InkEngine once; destroy on unmount after flushing pending writes.
     useEffect(() => {
@@ -603,7 +658,7 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
           setEngineState(nextState);
           if (nextState.tool === "pen" || nextState.tool === "highlighter") {
             lastPenRef.current = { tool: nextState.tool, color: nextState.color };
-          } else {
+          } else if (nextState.tool === "eraser-stroke" || nextState.tool === "eraser-split") {
             lastEraserKindRef.current = nextState.tool;
             setEraserKind(nextState.tool);
           }
@@ -731,6 +786,37 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
       toggleOtdAutoLock,
     });
 
+    useEffect(() => {
+      if (!shortcutsEnabled) return;
+      const onPaste = (e: ClipboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+        ) {
+          return;
+        }
+        const imageBlob = extractImageBlobFromClipboardEvent(e);
+        if (imageBlob) {
+          e.preventDefault();
+          void readImageBlob(imageBlob).then((decoded) => {
+            if (decoded) {
+              engineRef.current?.addImage(decoded, { selectAfter: true });
+            }
+          });
+          return;
+        }
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        const html = e.clipboardData?.getData("text/html") ?? "";
+        if (!text && !html) return;
+        const cleaned = extractReadableTextFromClipboard(text, html);
+        const item = cleaned ? engineRef.current?.addText(cleaned) : null;
+        if (item) e.preventDefault();
+      };
+      window.addEventListener("paste", onPaste);
+      return () => window.removeEventListener("paste", onPaste);
+    }, [shortcutsEnabled]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -771,6 +857,20 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
                   {SAVE_STATUS_LABELS[draft.saveStatus]}
                 </span>
               ) : null}
+              {engineState.totalStrokes > 0 ? (
+                <button
+                  type="button"
+                  data-testid="ink-math-ocr"
+                  className={`pw-ink-hud-btn is-compact ${ocrResult ? "is-active" : ""}`}
+                  aria-disabled={ocrBusy || undefined}
+                  aria-busy={ocrBusy || undefined}
+                  onClick={() => void handleMathOcr()}
+                  title="手写转公式 / 识字"
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{ocrBusy ? "识别中…" : "转公式"}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 data-testid="ink-clear-page"
@@ -790,14 +890,15 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
                     otdOpen || isOtdLocked ? "is-active" : ""
                   }`}
                   onClick={() => setOtdOpen((v) => !v)}
-                  title="手绘板设置与区域锁定 (L)"
+                  title="数位板设置（按 L 切换区域锁定）"
+                  aria-label={isOtdLocked ? "数位板设置（已锁定区域）" : "数位板设置"}
                 >
                   {isOtdLocked ? (
                     <span className="pw-otd-dot" aria-hidden="true" />
                   ) : effectiveOtdAutoLock && (!otdAvailable || tablet.syncError) ? (
                     <span className="pw-otd-dot is-warn" aria-hidden="true" />
                   ) : null}
-                  <span>{isOtdLocked ? "已锁" : "手绘板"}</span>
+                  <span>数位板</span>
                 </button>
               ) : null}
               {onToggleFocus && focusMode ? (
@@ -806,10 +907,11 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
                   className="pw-ink-hud-btn is-compact is-active"
                   data-testid="ink-focus-toggle"
                   onClick={onToggleFocus}
-                  title="退出专注模式 (F)"
+                  title="退出专注模式（F）"
+                  aria-label="退出专注模式"
                 >
-                  <Minimize2 size={13} />
-                  <span className="pw-ink-aux-label">退出</span>
+                  <Minimize2 size={13} aria-hidden="true" />
+                  <span className="pw-ink-aux-label">退出专注</span>
                 </button>
               ) : null}
             </div>
@@ -889,6 +991,18 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
             </div>
           ) : null}
           <div ref={stageRef} className="pw-ink-stage" data-testid="ink-canvas-stage" />
+          {engineState.selectionScreenRect && !radialMenu ? (
+            <SelectionActionBar
+              rect={engineState.selectionScreenRect}
+              containerWidth={sheetRef.current?.clientWidth || 600}
+              containerHeight={sheetRef.current?.clientHeight || 400}
+              theme={theme}
+              onScale={(factor) => engineRef.current?.scaleSelected(factor)}
+              onRecolor={(color) => engineRef.current?.recolorSelected(color)}
+              onDuplicate={() => engineRef.current?.duplicateSelected()}
+              onDelete={() => engineRef.current?.deleteSelected()}
+            />
+          ) : null}
           {radialMenu ? (
             <PenRadialPalette
               x={radialMenu.x}
@@ -902,6 +1016,62 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
               onSelect={executeRadialAction}
               onClose={closeRadialMenu}
             />
+          ) : null}
+          {ocrResult || ocrError ? (
+            <div
+              className="pw-ink-ocr-bar"
+              data-testid="ink-ocr-bar"
+              role={ocrError ? "alert" : "status"}
+            >
+              {ocrError ? (
+                <span className="pw-ink-ocr-err">{ocrError}</span>
+              ) : (
+                <>
+                  <code className="pw-ink-ocr-code">{ocrResult}</code>
+                  <div className="pw-ink-ocr-actions">
+                    {onInsertOcrText ? (
+                      <button
+                        type="button"
+                        className="pw-ink-hud-btn is-compact is-active"
+                        onClick={() => {
+                          if (ocrResult) onInsertOcrText(ocrResult);
+                        }}
+                      >
+                        插入作答
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="pw-ink-hud-btn is-compact"
+                      onClick={() => {
+                        if (!ocrResult) return;
+                        void navigator.clipboard?.writeText(ocrResult).catch(() => {});
+                        setOcrCopied(true);
+                        window.setTimeout(() => setOcrCopied(false), 1600);
+                      }}
+                    >
+                      {ocrCopied ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Copy size={12} aria-hidden="true" />
+                      )}
+                      <span>{ocrCopied ? "已复制" : "复制"}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+              <button
+                type="button"
+                className="pw-ink-hud-btn is-icon"
+                aria-label="关闭识别结果"
+                onClick={() => {
+                  setOcrResult(null);
+                  setOcrError(null);
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
           ) : null}
         </div>
 
@@ -917,13 +1087,9 @@ export const MathInkBoard = forwardRef<MathInkBoardHandle, MathInkBoardProps>(
           </div>
         ) : null}
 
-        {sheetMode === "physical" &&
-        sheetSize &&
-        (!useExternalControls || !sheetSize.isExactPhysical) ? (
-          <span className="pw-ink-sheet-caption" aria-hidden="true">
-            {sheetSize.isExactPhysical
-              ? `${tablet.status?.tablet ?? "L310"} 1:1 · ${Math.round(tabletWidthMm)}×${Math.round(tabletHeightMm)} mm (${sheetSize.width}×${sheetSize.height} px)`
-              : `窗口偏小已缩至 ${Math.round(sheetSize.scale * 100)}%（按 Q 收起题干或 F 全屏恢复真 1:1）`}
+        {sheetMode === "physical" && sheetSize && !sheetSize.isExactPhysical ? (
+          <span className="pw-ink-sheet-caption" role="status">
+            {`窗口偏小，已缩至 ${Math.round(sheetSize.scale * 100)}%，扩大窗口或按 F 进入专注模式可恢复 1:1。`}
           </span>
         ) : null}
       </div>

@@ -103,3 +103,78 @@ test('图解只随本题核对区出现，可以原地改动，切题后不泄�
   await expect(diagram).toHaveCount(0);
   await expect.poll(current).toEqual([]);
 });
+
+test('临时图解页独立于首页，支持远程跳转、原地更新、窄屏查看、撤下与关闭', async ({
+  page,
+  connectEnglish,
+}, info) => {
+  await connectEnglish();
+  const pageId = 'linear-eigen';
+  const tempTarget = { pageId };
+  const initialDiagram = {
+    ...examples.tangent.diagram,
+    title: '特征向量共线',
+  };
+  const { revision } = await agent(page, 'set_illustration', {
+    target: tempTarget,
+    diagram: initialDiagram,
+  });
+
+  // Home remains completely untouched by temporary page illustrations.
+  await expect(page.locator('.mw-figure')).toHaveCount(0);
+  await expect(page.getByTestId('nav-illustration')).toHaveCount(0);
+
+  await agent(page, 'navigate', { view: 'illustration', pageId });
+  const view = page.getByTestId('illustration-page');
+  await expect(view).toBeVisible();
+  await expect(view.getByText(pageId, { exact: true })).toBeVisible();
+  const diagram = view.locator('.mw-figure');
+  await expect(diagram.getByText('特征向量共线')).toBeVisible();
+  const slider = diagram.getByRole('slider', { name: '横坐标增量 h' });
+  await slider.fill('20');
+  await expect(diagram.getByText('k = 2.20')).toBeVisible();
+
+  // Switch back to Home: home stays clean, temporary rail entry allows returning.
+  await page.getByRole('button', { name: '首页', exact: true }).click();
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.locator('.mw-figure')).toHaveCount(0);
+  await page.getByTestId('nav-illustration').click();
+  await expect(view).toBeVisible();
+
+  // In-place update over SSE.
+  const updated = await agent(page, 'set_illustration', {
+    target: tempTarget,
+    revision,
+    diagram: { ...examples.process.diagram, title: '基变换分步' },
+  });
+  await expect(diagram.getByText('基变换分步')).toBeVisible();
+  await diagram.getByRole('button', { name: '读盘完成' }).click();
+  await expect(diagram.getByText(/P 进入就绪队列/)).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: info.outputPath('temp-illustration.png') });
+
+  // Agent withdraws diagram while page is open.
+  await agent(page, 'set_illustration', {
+    target: tempTarget,
+    revision: updated.revision,
+    diagram: null,
+  });
+  await expect(view.getByText('图解已撤下')).toBeVisible();
+
+  // Re-publish, then user closes the temp page: returns to home, removes rail icon, clears server copy.
+  await agent(page, 'set_illustration', {
+    target: tempTarget,
+    diagram: initialDiagram,
+  });
+  await expect(diagram.getByText('特征向量共线')).toBeVisible();
+  await view.getByTestId('close-illustration-page').click();
+  await expect(page.getByTestId('home-view')).toBeVisible();
+  await expect(page.getByTestId('nav-illustration')).toHaveCount(0);
+  await expect
+    .poll(() => agent(page, 'get_illustration', { target: tempTarget }))
+    .toEqual({ revision: null, diagram: null });
+});

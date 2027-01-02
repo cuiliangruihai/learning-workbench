@@ -19,7 +19,7 @@ import type {
 
 const CATEGORY_LABELS: Record<ActionCategory, string> = {
   clipboard: '剪贴板与输出',
-  pen: '画笔与橡皮',
+  pen: '绘图工具',
   canvas: '画布与窗口',
 };
 
@@ -180,7 +180,7 @@ export function RadialConfigModal({
               className={`qi-tab ${tab === 'radial' ? 'is-active' : ''}`}
               onClick={() => setTab('radial')}
             >
-              快捷圆环
+              快捷轮盘
             </button>
             <button
               type="button"
@@ -189,7 +189,7 @@ export function RadialConfigModal({
               className={`qi-tab ${tab === 'general' ? 'is-active' : ''}`}
               onClick={() => setTab('general')}
             >
-              快捷键与数位板
+              通用与数位板
             </button>
           </div>
           <button
@@ -205,7 +205,7 @@ export function RadialConfigModal({
         {tab === 'radial' ? (
           <div className="qi-modal-body qi-radial-editor">
             <div className="qi-radial-editor-top">
-              <div className="qi-seg" role="group" aria-label="圆环槽位数">
+              <div className="qi-seg" role="group" aria-label="轮盘槽位数">
                 {([4, 6, 8] as const).map((count) => (
                   <button
                     key={count}
@@ -213,7 +213,7 @@ export function RadialConfigModal({
                     className={`qi-seg-btn ${config.radialSlotCount === count ? 'is-active' : ''}`}
                     onClick={() => setSlotCount(count)}
                   >
-                    {count} 格
+                    {count} 槽
                   </button>
                 ))}
               </div>
@@ -221,10 +221,9 @@ export function RadialConfigModal({
                 type="button"
                 className="qi-text-btn"
                 onClick={resetRadial}
-                title="恢复默认槽位"
               >
                 <RotateCcw size={13} />
-                <span>恢复默认</span>
+                <span>恢复默认槽位</span>
               </button>
             </div>
 
@@ -337,10 +336,15 @@ export function RadialConfigModal({
         ) : (
           <div className="qi-modal-body qi-general-settings">
             <div className="qi-setting-row">
-              <span className="qi-setting-label">全局唤出</span>
+              <span className="qi-setting-label">全局快捷键</span>
               <div className="qi-hotkey-controls">
                 <button
                   type="button"
+                  aria-label={
+                    recordingHotkey
+                      ? '正在录制全局快捷键，按下组合键'
+                      : `修改全局快捷键（当前：${config.hotkey.label}）`
+                  }
                   className={`qi-hotkey-btn ${recordingHotkey ? 'is-recording' : ''}`}
                   onClick={() => setRecordingHotkey((prev) => !prev)}
                 >
@@ -443,6 +447,7 @@ export function RadialConfigModal({
               <button
                 type="button"
                 role="switch"
+                aria-label="等比映射"
                 aria-checked={config.tabletAspectLock}
                 className={`qi-switch ${config.tabletAspectLock ? 'is-on' : ''}`}
                 onClick={() =>
@@ -462,6 +467,7 @@ export function RadialConfigModal({
                 <button
                   type="button"
                   role="switch"
+                  aria-label="开机自动启动"
                   aria-checked={config.launchAtLogin}
                   className={`qi-switch ${config.launchAtLogin ? 'is-on' : ''}`}
                   onClick={() => onLaunchAtLoginChange(!config.launchAtLogin)}

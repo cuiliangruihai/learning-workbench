@@ -1,5 +1,3 @@
-export type StudySubjectTab = "cards" | "english";
-
 export interface ReviewForecastDay {
   date: string;
   label: string; // 今天 / 明天 / 周一...
@@ -13,12 +11,11 @@ export interface ReviewForecastDay {
 export interface DeckProgressItem {
   deckPath: string;
   name: string;
-  group: string;
+  subject?: string;
   masteredCount: number;
   learningCount: number;
   unseenCount: number;
   totalCards: number;
-  accuracyRate: number; // 0..100
   forgotTotal: number;
 }
 
@@ -26,7 +23,6 @@ export interface EnglishSkillStat {
   key: "reading" | "listening" | "spelling" | "speaking" | "usage";
   label: string;
   masteryPercent: number; // 0..100 radar axis value
-  accuracyRate: number; // 0..100
 }
 
 export interface EnglishProgressSummary {
@@ -37,20 +33,35 @@ export interface EnglishProgressSummary {
   unstartedWords: number;
   dueTodayTotal: number;
   overdueTotal: number;
+  available?: boolean;
   skills: EnglishSkillStat[];
 }
 
 export interface MistakeCauseItem {
   id: string;
   label: string;
-  hint: string;
   count: number;
   sharePercent: number;
-  targetDeckPath?: string;
-  targetSkill?: EnglishSkillStat["key"];
+}
+
+export interface FsrsCalibrationSummary {
+  algorithm: string;
+  sampleSize: number;
+  desiredRetention: number;
+  recommendedRetention: number | null;
+  observedRetention: number | null;
+  predictedRetention: number | null;
+  logLoss: number | null;
+  brierScore: number | null;
+  avgStabilityDays: number | null;
+  avgDifficulty: number | null;
+  weightsAdapted: boolean;
 }
 
 export interface InsightsSnapshot {
+  source?: "vault" | "mock";
+  isRealData?: boolean;
+  generatedAt?: string;
   cardsSummary: {
     masteredCount: number;
     learningCount: number;
@@ -68,4 +79,73 @@ export interface InsightsSnapshot {
   };
   englishMistakeCauses: MistakeCauseItem[];
   cardMistakeByDeck: MistakeCauseItem[];
+  fsrsCalibration?: FsrsCalibrationSummary;
+}
+
+export type SignalCategory = "signal" | "precondition" | "execution" | "memory";
+
+export interface SignalMistakeReasonItem {
+  reason: string;
+  signalCategory: SignalCategory;
+  count: number;
+  sharePercent: number;
+  questionIds: string[];
+  topSubjects: string[];
+}
+
+export interface WeakKnowledgeLinkItem {
+  link: string;
+  mistakeCount: number;
+  attemptCount: number;
+  errorRate: number;
+  topReasons: string[];
+  questionIds: string[];
+}
+
+export interface SignalClusterItem {
+  id: string;
+  subject: string;
+  deck: string;
+  reason: string;
+  signalCategory: SignalCategory;
+  mistakeCount: number;
+  activeMistakeQuestions: number;
+  hintAssistedCount: number;
+  knowledgeLinks: string[];
+  questionIds: string[];
+  sampleStems: string[];
+}
+
+export interface SignalTransferMetrics {
+  unfamiliarFirstAttempts: number;
+  unfamiliarIndependentCorrect: number;
+  unfamiliarTransferRate: number | null;
+  variantFirstAttempts: number;
+  variantIndependentCorrect: number;
+  variantTransferRate: number | null;
+  hintDependencyRate: number | null;
+}
+
+export interface DeckWeaknessItem {
+  sourcePath: string;
+  subject: string;
+  deck: string;
+  attemptCount: number;
+  mistakeCount: number;
+  activeMistakes: number;
+  errorRate: number;
+  topReason: string | null;
+}
+
+export interface SignalDiagnosticsSnapshot {
+  source: "vault" | "mock";
+  isRealData: boolean;
+  generatedAt: string;
+  totalAttempts: number;
+  totalMistakes: number;
+  mistakeReasons: SignalMistakeReasonItem[];
+  weakKnowledgeLinks: WeakKnowledgeLinkItem[];
+  signalClusters: SignalClusterItem[];
+  transferMetrics: SignalTransferMetrics;
+  deckWeaknesses: DeckWeaknessItem[];
 }

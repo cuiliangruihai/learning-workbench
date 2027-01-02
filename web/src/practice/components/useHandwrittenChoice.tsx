@@ -92,12 +92,12 @@ export function useHandwrittenChoice({
             className="pw-ink-hud-btn is-compact is-active"
             onClick={() => submit(suggested)}
           >
-            <Check size={12} />
-            <span>确认</span>
+            <Check size={12} aria-hidden="true" />
+            <span>提交 {suggested}</span>
           </button>
         </>
       ) : (
-        <span className="pw-choice-recog-label is-warn">未认清，重写或点选：</span>
+        <span className="pw-choice-recog-label is-warn">未能识别，点选选项或重写</span>
       )}
       {question?.payload.options
         .filter(({ key }) => key !== suggested)
@@ -106,13 +106,19 @@ export function useHandwrittenChoice({
             key={key}
             type="button"
             className="pw-ink-hud-btn is-compact"
+            aria-label={`提交选项 ${key}`}
             onClick={() => submit(key)}
-            title={suggested ? `改为 ${key}` : undefined}
+            title={suggested ? `改选 ${key} 并提交` : `选择 ${key} 并提交`}
           >
             {key}
           </button>
         ))}
-      <button type="button" className="pw-ink-hud-btn is-compact" onClick={rewrite}>
+      <button
+        type="button"
+        className="pw-ink-hud-btn is-compact"
+        aria-label="清空手写并重写"
+        onClick={rewrite}
+      >
         重写
       </button>
     </>

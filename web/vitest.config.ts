@@ -37,7 +37,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
-    pool: "threads",
+    pool: "vmThreads",
+    isolate: true,
     // Leave room for the other checks running alongside Vitest.
     maxWorkers: Math.min(process.env.CI ? 4 : 6, Math.max(1, availableParallelism() - 1)),
     testTimeout: process.env.CI ? 15_000 : 10_000,

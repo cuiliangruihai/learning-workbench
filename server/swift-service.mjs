@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +14,122 @@ export function swiftServicePaths(name) {
     sourcePath: path.join(native, `mac-${name}.swift`),
     binaryPath: path.join(root, 'work/bin', `mac-${name}`),
   };
+}
+
+let cachedToolchainFingerprint;
+
+export function swiftToolchainFingerprint(
+  probes = [
+    '/usr/bin/swiftc',
+    '/Applications/Xcode.app/Contents/version.plist',
+    '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/SDKSettings.json',
+  ],
+) {
+  const defaultProbes = probes.length === 3 && probes[0] === '/usr/bin/swiftc';
+  if (defaultProbes && cachedToolchainFingerprint) {
+    return cachedToolchainFingerprint;
+  }
+  const parts = [
+    process.arch,
+    process.env.DEVELOPER_DIR || '',
+    process.env.TOOLCHAINS || '',
+    process.env.SDKROOT || '',
+  ];
+  for (const probe of probes) {
+    try {
+      const stat = fs.statSync(probe);
+      parts.push(`${probe}:${stat.size}:${Math.trunc(stat.mtimeMs)}`);
+    } catch {
+      // Optional toolchain metadata file may not exist on every host.
+    }
+  }
+  if (parts.length === 4) {
+    try {
+      parts.push(
+        execFileSync('swiftc', ['--version'], {
+          encoding: 'utf8',
+          timeout: 15_000,
+        }).trim(),
+      );
+    } catch {
+      // Fall back to env/arch parts when swiftc cannot be queried.
+    }
+  }
+  const value = parts.join('|');
+  if (defaultProbes) cachedToolchainFingerprint = value;
+  return value;
+}
+
+function swiftCacheDir() {
+  const root = path.resolve(import.meta.dirname, '..');
+  const modules = path.join(root, 'node_modules');
+  return fs.existsSync(modules)
+    ? path.join(modules, '.cache/workbench/swift')
+    : path.join(root, 'work/bin/.cache');
+}
+
+function computeSourcesHash(sources, compileFlags) {
+  const hash = createHash('sha256')
+    .update('swift-service-v1\0')
+    .update(swiftToolchainFingerprint())
+    .update('\0')
+    .update(compileFlags.join(' '));
+  for (const file of sources) {
+    hash.update('\0').update(file).update('\0').update(fs.readFileSync(file));
+  }
+  return hash.digest('hex').slice(0, 24);
+}
+
+function readStamp(stampPath) {
+  try {
+    return JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, filePath);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function copyBinaryAtomic(src, dest) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.copyFileSync(src, tmp);
+    fs.chmodSync(tmp, 0o755);
+    fs.renameSync(tmp, dest);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+async function compileAtomic(
+  sources,
+  compileFlags,
+  binaryPath,
+  timeout,
+  runCompile = (args) => execFileAsync('swiftc', args, { timeout }),
+) {
+  const dir = path.dirname(binaryPath);
+  fs.mkdirSync(dir, { recursive: true });
+  // Compile inside a temp directory using the final basename so the Mach-O
+  // linker-signed CodeDirectory Identifier stays stable (never "*.tmp").
+  const stagingDir = fs.mkdtempSync(path.join(dir, '.swift-build-'));
+  const stagedBinary = path.join(stagingDir, path.basename(binaryPath));
+  try {
+    await runCompile([...compileFlags, ...sources, '-o', stagedBinary]);
+    fs.renameSync(stagedBinary, binaryPath);
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
 }
 
 function onMessage(stream, receive) {
@@ -42,6 +159,11 @@ export function createSwiftService(options, config) {
   const binaryPath = options.binaryPath || config.binaryPath;
   const existsSync = options.existsSync || fs.existsSync;
   const statSync = options.statSync || fs.statSync;
+  const useContentCache =
+    !options.compile && !options.existsSync && !options.statSync;
+  const runCompile = options.runCompile;
+  const compileFlags = ['-O'];
+  const stampPath = `${binaryPath}.stamp.json`;
   const timeoutMs = Number.isFinite(options.commandTimeoutMs)
     ? options.commandTimeoutMs
     : config.commandTimeoutMs;
@@ -66,12 +188,77 @@ export function createSwiftService(options, config) {
     }
   }
 
+  async function ensureCompiled(sources) {
+    if (!useContentCache) {
+      if (needsCompile(sources)) await compile(sources);
+      return;
+    }
+    const force = process.env.WORKBENCH_FORCE_BUILD === '1';
+    const hash = computeSourcesHash(sources, compileFlags);
+    const cacheDir = options.cacheDir || swiftCacheDir();
+    const cachedBinary = path.join(
+      cacheDir,
+      `${path.basename(binaryPath)}-${hash}`,
+    );
+
+    if (!force && fs.existsSync(binaryPath)) {
+      const stamp = readStamp(stampPath);
+      if (stamp?.hash === hash) {
+        const stat = fs.statSync(binaryPath);
+        if (
+          stat.size === stamp.size &&
+          Math.trunc(stat.mtimeMs) === stamp.mtimeMs
+        ) {
+          return;
+        }
+      } else if (!stamp && !needsCompile(sources)) {
+        // Adopt an existing up-to-date binary without replacing its inode/cdhash.
+        const stat = fs.statSync(binaryPath);
+        writeFileAtomic(
+          stampPath,
+          JSON.stringify({
+            hash,
+            size: stat.size,
+            mtimeMs: Math.trunc(stat.mtimeMs),
+          }),
+        );
+        return;
+      }
+    }
+
+    if (!force && fs.existsSync(cachedBinary)) {
+      copyBinaryAtomic(cachedBinary, binaryPath);
+    } else {
+      await compileAtomic(
+        sources,
+        compileFlags,
+        binaryPath,
+        config.compileTimeoutMs,
+        runCompile,
+      );
+      copyBinaryAtomic(binaryPath, cachedBinary);
+    }
+
+    const stat = fs.statSync(binaryPath);
+    writeFileAtomic(
+      stampPath,
+      JSON.stringify({
+        hash,
+        size: stat.size,
+        mtimeMs: Math.trunc(stat.mtimeMs),
+      }),
+    );
+  }
+
   async function compile(sources) {
     if (options.compile) return options.compile(sourcePath, binaryPath);
-    fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
-    await execFileAsync('swiftc', ['-O', ...sources, '-o', binaryPath], {
-      timeout: config.compileTimeoutMs,
-    });
+    await compileAtomic(
+      sources,
+      compileFlags,
+      binaryPath,
+      config.compileTimeoutMs,
+      runCompile,
+    );
   }
 
   function stop(session, error) {
@@ -116,7 +303,7 @@ export function createSwiftService(options, config) {
       corePath !== sourcePath && existsSync(corePath)
         ? [corePath, sourcePath]
         : [sourcePath];
-    if (needsCompile(sources)) await compile(sources);
+    await ensureCompiled(sources);
     if (active !== session) throw new Error(errors.closed);
 
     const child = options.spawnProcess

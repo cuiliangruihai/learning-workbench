@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readJsonBody, sendJson } from '../http-json.mjs';
 import { Readable } from 'node:stream';
 import { localUrl } from '../connections.mjs';
@@ -13,6 +14,10 @@ const SAFE_ID_RE = /^[\w-]{1,128}$/;
 const SAFE_FILENAME_RE = /^[\w.-]{1,180}$/;
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_SUBMIT_BYTES = 16 * 1024;
+const MAX_AUDIO_SOURCE_BYTES = 5 * 1024 * 1024;
+const MAX_TRANSCODED_CACHE = 128;
+const transcodedAudioCache = new Map();
+const inFlightTranscodes = new Map();
 
 function readSegment(encoded, label, validate = (id) => SAFE_ID_RE.test(id)) {
   let value;
@@ -225,6 +230,178 @@ async function proxyAudioStream(req, res, upstreamUrl) {
   }
 }
 
+function storeTranscodedAudio(key, buffer) {
+  if (transcodedAudioCache.has(key)) transcodedAudioCache.delete(key);
+  else if (transcodedAudioCache.size >= MAX_TRANSCODED_CACHE) {
+    const oldest = transcodedAudioCache.keys().next().value;
+    if (oldest !== undefined) transcodedAudioCache.delete(oldest);
+  }
+  transcodedAudioCache.set(key, buffer);
+}
+
+function transcodeOggBufferToMp3(inputBuffer, signal) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        'pipe:0',
+        '-f',
+        'mp3',
+        '-codec:a',
+        'libmp3lame',
+        '-b:a',
+        '64k',
+        'pipe:1',
+      ],
+      { signal, stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    const chunks = [];
+    let stderr = '';
+    proc.stdout.on('data', (chunk) => chunks.push(chunk));
+    proc.stderr.on('data', (chunk) => {
+      if (stderr.length < 1024) stderr += chunk.toString('utf8');
+    });
+    proc.on('error', (err) => {
+      reject(
+        Object.assign(
+          new Error(
+            err?.code === 'ENOENT'
+              ? '未找到 ffmpeg，无法转换 .ogg 发音音频。'
+              : '音频转码启动失败。',
+          ),
+          { status: 502 },
+        ),
+      );
+    });
+    proc.on('close', (code) => {
+      if (code === 0 && chunks.length > 0) {
+        resolve(Buffer.concat(chunks));
+        return;
+      }
+      reject(
+        Object.assign(
+          new Error(
+            stderr.trim() ? `音频转码失败：${stderr.trim()}` : '音频转码失败。',
+          ),
+          { status: 502 },
+        ),
+      );
+    });
+    proc.stdin.on('error', () => {
+      // Ignore EPIPE when ffmpeg exits early; close handler reports error.
+    });
+    proc.stdin.end(inputBuffer);
+  });
+}
+
+async function fetchTranscodedMp3(upstreamUrl) {
+  const cached = transcodedAudioCache.get(upstreamUrl);
+  if (cached) {
+    storeTranscodedAudio(upstreamUrl, cached);
+    return { status: 200, buffer: cached };
+  }
+  const existing = inFlightTranscodes.get(upstreamUrl);
+  if (existing) return existing;
+
+  const work = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const upstream = await fetch(upstreamUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        throw Object.assign(new Error('音频地址发生重定向。'), { status: 502 });
+      }
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        return {
+          status: upstream.status,
+          error: '无法读取发音音频。',
+        };
+      }
+      const chunks = [];
+      let size = 0;
+      if (upstream.body) {
+        for await (const chunk of upstream.body) {
+          size += chunk.length;
+          if (size > MAX_AUDIO_SOURCE_BYTES) {
+            controller.abort();
+            throw Object.assign(new Error('发音音频文件过大。'), {
+              status: 502,
+            });
+          }
+          chunks.push(chunk);
+        }
+      }
+      const mp3 = await transcodeOggBufferToMp3(
+        Buffer.concat(chunks),
+        controller.signal,
+      );
+      storeTranscodedAudio(upstreamUrl, mp3);
+      return { status: 200, buffer: mp3 };
+    } finally {
+      clearTimeout(timer);
+    }
+  })().finally(() => {
+    if (inFlightTranscodes.get(upstreamUrl) === work) {
+      inFlightTranscodes.delete(upstreamUrl);
+    }
+  });
+
+  inFlightTranscodes.set(upstreamUrl, work);
+  return work;
+}
+
+function sendAudioBuffer(req, res, buffer, contentType) {
+  const total = buffer.length;
+  const baseHeaders = {
+    'content-type': contentType,
+    'accept-ranges': 'bytes',
+    'cache-control': 'public, max-age=31536000, immutable',
+  };
+  const rangeHeader = req.headers.range;
+  if (typeof rangeHeader === 'string') {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (match && (match[1] !== '' || match[2] !== '')) {
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const end = match[2] ? Number.parseInt(match[2], 10) : total - 1;
+      if (
+        Number.isNaN(start) ||
+        Number.isNaN(end) ||
+        start < 0 ||
+        start >= total ||
+        end < start
+      ) {
+        res.writeHead(416, { 'content-range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      const clampedEnd = Math.min(end, total - 1);
+      const slice = buffer.subarray(start, clampedEnd + 1);
+      res.writeHead(206, {
+        ...baseHeaders,
+        'content-range': `bytes ${start}-${clampedEnd}/${total}`,
+        'content-length': String(slice.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : slice);
+      return;
+    }
+  }
+  res.writeHead(200, {
+    ...baseHeaders,
+    'content-length': String(total),
+  });
+  res.end(req.method === 'HEAD' ? undefined : buffer);
+}
+
 export function createEnglishProxy({ getApiUrl }) {
   function resolveBaseUrl() {
     const raw = typeof getApiUrl === 'function' ? getApiUrl() : '';
@@ -356,6 +533,18 @@ export function createEnglishProxy({ getApiUrl }) {
           `api/pronunciation-audio/${encodeURIComponent(filename)}`,
           base,
         );
+        const wantsMp3 =
+          parsedUrl.searchParams.get('format') === 'mp3' &&
+          filename.toLowerCase().endsWith('.ogg');
+        if (wantsMp3) {
+          const result = await fetchTranscodedMp3(upstream.href);
+          if (result.error) {
+            sendJson(res, result.status, { error: result.error });
+            return true;
+          }
+          sendAudioBuffer(req, res, result.buffer, 'audio/mpeg');
+          return true;
+        }
         await proxyAudioStream(req, res, upstream.href);
         return true;
       }

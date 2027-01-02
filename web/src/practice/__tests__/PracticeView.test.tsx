@@ -177,7 +177,7 @@ function TestPractice({
   initialStrategy,
 }: {
   onOpenWorkbenchNote?: (path: string, title: string) => void;
-  initialStrategy?: { key: "fsrs" | "once"; token: number } | null;
+  initialStrategy?: { key: "fsrs" | "once" | "today"; token: number } | null;
 }) {
   const practice = usePractice();
   return (
@@ -191,6 +191,48 @@ function TestPractice({
 }
 
 describe("练习数据隔离", () => {
+  it("短暂离开复用题库，离开一分钟后只保留最新学科摘要，再进入时重新加载", async () => {
+    const initial = makePayload();
+    const next = { ...initial, questionsVersion: "v2" };
+    const bootstrap = vi
+      .spyOn(practiceApi.mock, "bootstrap")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(next);
+    const overview = vi.spyOn(practiceApi.mock, "overview");
+    const { result, rerender } = renderHook((active) => usePractice(active), {
+      initialProps: true,
+    });
+    await waitFor(() => expect(result.current.data).toBe(initial));
+    const { scopeId } = result.current;
+    vi.useFakeTimers();
+    rerender(false);
+    act(() => vi.advanceTimersByTime(30_000));
+    rerender(true);
+    act(() => vi.advanceTimersByTime(90_000));
+    expect(result.current.data).toBe(initial);
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+
+    rerender(false);
+    act(() => vi.advanceTimersByTime(45_000));
+    act(() =>
+      result.current.applyProgress("q_choice_1", {
+        progress: { attempts: [] },
+        subjects: [{ ...initial.subjects[0], mistakes: 0 }],
+      }),
+    );
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(result.current.data).toBeNull();
+    expect(result.current.subjects).toEqual([
+      { subject: "408", total: 1, attempted: 1, mistakes: 0, dueFsrs: 0, newFsrs: 0, deckCount: 1 },
+    ]);
+    expect(result.current.scopeId).toBe(scopeId);
+    expect(overview).not.toHaveBeenCalled();
+    await act(async () => rerender(true));
+    expect(bootstrap).toHaveBeenCalledTimes(2);
+    expect(result.current.data).toBe(next);
+    expect(result.current.scopeId).toBe(scopeId);
+  });
+
   it("返回题库复用未变的题目并更新进度，版本变化或手动刷新时加载完整数据", async () => {
     const initial = { ...makePayload(), questionsVersion: "v1" };
     const updated = { ...initial, questions: undefined, state: { ...initial.state, sessions: [] } };
@@ -384,7 +426,7 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
       expect(practiceApi.mock.updateSettings).toHaveBeenCalledWith({ ratingMode: "four" }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /题库刷题/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^题库$/ }));
     fireEvent.click(screen.getByRole("button", { name: /真实题库/ }));
     expect(await screen.findByRole("button", { name: "录入新题" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "模拟演练库" }));
@@ -414,7 +456,7 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
 
     // Finish session -> summary
     fireEvent.click(screen.getByRole("button", { name: "结算本轮" }));
-    expect(await screen.findByText("刷题复盘结算")).toBeInTheDocument();
+    expect(await screen.findByText("本轮练习完成")).toBeInTheDocument();
   });
 
   it("validates and submits CreateQuestionModal and renders KnowledgeDrawer error fallback", async () => {
@@ -431,7 +473,7 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
     );
 
     fireEvent.click(screen.getByRole("button", { name: "保存题目" }));
-    expect(screen.getByText("请填写题干。")).toBeInTheDocument();
+    expect(screen.getByText("填写题干后再保存。")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "选择题" }));
     fireEvent.click(screen.getByRole("button", { name: "对错判断" }));
@@ -524,7 +566,7 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
     const input = await screen.findByLabelText("填空 1");
     fireEvent.change(input, { target: { value: "先进先出" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    const overrideBtn = await screen.findByRole("button", { name: /等价表述，算我对/ });
+    const overrideBtn = await screen.findByRole("button", { name: /标为答对/ });
     expect(practiceApi.mock.recordAttempt).toHaveBeenCalled();
 
     fireEvent.click(overrideBtn);
@@ -534,7 +576,7 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /查看复盘结算/ }));
+    fireEvent.click(screen.getByRole("button", { name: "结算本轮（Enter）" }));
     expect(await screen.findByText("只练一次 · 已接受")).toBeInTheDocument();
   });
 
@@ -582,9 +624,9 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
     });
     expect(screen.queryByText("已加入 FSRS")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /查看复盘结算/ }));
+    fireEvent.click(screen.getByRole("button", { name: "结算本轮（Enter）" }));
     expect(await screen.findByText("只练一次 · 已接受")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /全部开启记忆卡/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /全部加入 FSRS/ })).not.toBeInTheDocument();
   });
 
   it("runs a 思路快练 session with flip and self-grade without enrolling in FSRS", async () => {
@@ -638,6 +680,361 @@ describe("PracticeView, Dashboard, SessionRunner, KnowledgeDrawer, CreateQuestio
     expect(await screen.findByTestId("approach-summary")).toBeInTheDocument();
     expect(onSessionFinished).toHaveBeenCalledWith(
       expect.objectContaining({ label: "思路快练", total: 1, correct: 1, wrong: 0 }),
+    );
+  });
+
+  it("defaults to 已加入 view, lets users browse or search all decks, and hides row actions inside ⋯ menu", async () => {
+    const laQ: QuestionItem<"qa"> = {
+      id: "q_la_fsrs_1",
+      sourcePath: "check/线性代数｜必备知识点通关.md",
+      sourceTitle: "线性代数｜必备知识点通关",
+      subject: "线性代数",
+      deck: "必备知识点通关",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "什么是矩阵转置？",
+      correctAnswer: "行列互换。",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: true,
+      lineNo: 1,
+    };
+    const onceQ: QuestionItem<"qa"> = {
+      id: "q_once_deck_1",
+      sourcePath: "check/408｜临时速刷.md",
+      sourceTitle: "408｜临时速刷",
+      subject: "408",
+      deck: "临时速刷",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "什么是栈？",
+      correctAnswer: "后进先出。",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: false,
+      lineNo: 1,
+    };
+    const mixedFsrsQ: QuestionItem<"qa"> = {
+      id: "q_mix_fsrs_1",
+      sourcePath: "check/微积分｜隐函数.md",
+      sourceTitle: "微积分｜隐函数",
+      subject: "微积分",
+      deck: "隐函数",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "混合题 1",
+      correctAnswer: "1",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: true,
+      lineNo: 1,
+    };
+    const mixedOnceQ: QuestionItem<"qa"> = {
+      id: "q_mix_once_2",
+      sourcePath: "check/微积分｜隐函数.md",
+      sourceTitle: "微积分｜隐函数",
+      subject: "微积分",
+      deck: "隐函数",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "混合题 2",
+      correctAnswer: "2",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: false,
+      lineNo: 5,
+    };
+    const data = makePayload();
+    data.questions = [...data.questions, laQ, onceQ, mixedFsrsQ, mixedOnceQ];
+    data.subjects[0].decks.push({
+      subject: "408",
+      deck: "临时速刷",
+      sourcePath: onceQ.sourcePath,
+      sourceTitle: onceQ.sourceTitle,
+      total: 1,
+      byKind: { qa: 1 },
+      attempted: 0,
+      mistakes: 0,
+      dueFsrs: 0,
+      newFsrs: 0,
+    });
+    data.subjects[1].decks.push({
+      subject: "微积分",
+      deck: "隐函数",
+      sourcePath: mixedFsrsQ.sourcePath,
+      sourceTitle: mixedFsrsQ.sourceTitle,
+      total: 2,
+      byKind: { qa: 2 },
+      attempted: 0,
+      mistakes: 0,
+      dueFsrs: 0,
+      newFsrs: 1,
+    });
+    data.subjects = [
+      ...data.subjects,
+      {
+        subject: "线性代数",
+        total: 1,
+        attempted: 0,
+        mistakes: 0,
+        dueFsrs: 0,
+        newFsrs: 1,
+        decks: [
+          {
+            subject: "线性代数",
+            deck: "必备知识点通关",
+            sourcePath: laQ.sourcePath,
+            sourceTitle: laQ.sourceTitle,
+            total: 1,
+            byKind: { qa: 1 },
+            attempted: 0,
+            mistakes: 0,
+            dueFsrs: 0,
+            newFsrs: 1,
+          },
+        ],
+      },
+    ];
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(data);
+    const updateSettingsSpy = vi
+      .spyOn(practiceApi.mock, "updateSettings")
+      .mockImplementation(async (patch) => ({
+        settings: { ...data.state.settings, ...patch },
+      }));
+
+    render(<TestPractice />);
+    const deckList = await screen.findByTestId("practice-decks");
+    // Default 已加入 view starts calm and empty when nothing is enrolled
+    expect(deckList).toHaveTextContent("还没有题组加入「开始」。");
+    expect(screen.queryByTestId("practice-subjects")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("roadmap-graph")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("roadmap-material")).not.toBeInTheDocument();
+
+    // Searching from default 已加入 view scans across ALL decks
+    const searchInput = screen.getByLabelText("搜索题组");
+    fireEvent.change(searchInput, { target: { value: "必备" } });
+    expect(deckList).toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("排序");
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(deckList).toHaveTextContent("还没有题组加入「开始」。");
+
+    // 浏览全部 switches dropdown to 全部 and shows all decks flat with clear strategy badges
+    fireEvent.click(screen.getByRole("button", { name: "查看全部题组" }));
+    expect(deckList).toHaveTextContent("必备知识点通关");
+    expect(deckList).toHaveTextContent("临时速刷");
+    expect(deckList).toHaveTextContent("隐函数");
+    const fsrsRow = Array.from(deckList.querySelectorAll('[data-strategy="fsrs"]')).find((el) =>
+      el.textContent?.includes("必备知识点通关"),
+    );
+    expect(fsrsRow).toHaveTextContent("FSRS");
+    const onceRow = deckList.querySelector('[data-strategy="once"]');
+    expect(onceRow).toHaveTextContent("临时速刷");
+    expect(onceRow).toHaveTextContent("只练一次");
+    const mixedRow = deckList.querySelector('[data-strategy="mixed"]');
+    expect(mixedRow).toHaveTextContent("隐函数");
+    expect(mixedRow).toHaveTextContent("FSRS 1/2");
+
+    // Filter by strategy dropdown
+    const strategySelect = screen.getByLabelText("筛选策略");
+    fireEvent.change(strategySelect, { target: { value: "fsrs" } });
+    expect(deckList).toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("临时速刷");
+    expect(deckList).not.toHaveTextContent("隐函数");
+
+    fireEvent.change(strategySelect, { target: { value: "mixed" } });
+    expect(deckList).toHaveTextContent("隐函数");
+    expect(deckList).not.toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("临时速刷");
+
+    fireEvent.change(strategySelect, { target: { value: "once" } });
+    expect(deckList).toHaveTextContent("临时速刷");
+    expect(deckList).not.toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("隐函数");
+
+    fireEvent.change(strategySelect, { target: { value: "all" } });
+
+    // Filter by subject dropdown
+    const select = screen.getByLabelText("筛选范围");
+    fireEvent.change(select, { target: { value: "线性代数" } });
+    expect(deckList).toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("排序");
+
+    // Open ⋯ menu -> Escape closes it cleanly
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：必备知识点通关" }));
+    expect(screen.getByRole("menu", { name: "必备知识点通关" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "必备知识点通关" })).not.toBeInTheDocument();
+
+    // Open ⋯ menu -> enroll deck in Home 开始 queue
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：必备知识点通关" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "加入「开始」" }));
+    await waitFor(() =>
+      expect(updateSettingsSpy).toHaveBeenCalledWith({
+        activeStudyDecks: [laQ.sourcePath],
+      }),
+    );
+
+    // Switch back to 已加入 -> only enrolled deck appears
+    fireEvent.change(select, { target: { value: "__enrolled__" } });
+    expect(deckList).toHaveTextContent("必备知识点通关");
+    expect(deckList).not.toHaveTextContent("排序");
+
+    // Open ⋯ menu -> 开始 FSRS 复习（1） enters scoped FSRS session
+    fireEvent.click(screen.getByRole("button", { name: "更多操作：必备知识点通关" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "开始 FSRS 复习（1）" }));
+    expect(await screen.findByText("什么是矩阵转置？")).toBeInTheDocument();
+  });
+
+  it("supports two-step deletion inside the ⋯ menu without deleting on cancel", async () => {
+    const laQ: QuestionItem<"qa"> = {
+      id: "q_la_del_1",
+      sourcePath: "check/线性代数｜待删组.md",
+      sourceTitle: "线性代数｜待删组",
+      subject: "线性代数",
+      deck: "待删组",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "测试题",
+      correctAnswer: "答案",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: true,
+      lineNo: 1,
+    };
+    const vaultData = {
+      ...makePayload(),
+      source: "vault" as const,
+      questions: [laQ],
+      subjects: [
+        {
+          subject: "线性代数",
+          total: 1,
+          attempted: 0,
+          mistakes: 0,
+          dueFsrs: 0,
+          newFsrs: 1,
+          decks: [
+            {
+              subject: "线性代数",
+              deck: "待删组",
+              sourcePath: laQ.sourcePath,
+              sourceTitle: laQ.sourceTitle,
+              total: 1,
+              byKind: { qa: 1 },
+              attempted: 0,
+              mistakes: 0,
+              dueFsrs: 0,
+              newFsrs: 1,
+            },
+          ],
+        },
+      ],
+    };
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(makePayload());
+    vi.spyOn(practiceApi.vault, "bootstrap").mockResolvedValue(vaultData);
+    const deleteSpy = vi.spyOn(practiceApi, "deleteDeck").mockResolvedValue({
+      sourcePath: laQ.sourcePath,
+      trashedPath: ".trash/check/线性代数｜待删组.md",
+      questionsVersion: "v2",
+      questions: [],
+      subjects: [],
+      state: vaultData.state,
+    });
+
+    render(<TestPractice />);
+    await screen.findByTestId("practice-decks");
+    fireEvent.click(screen.getByRole("button", { name: "真实题库" }));
+
+    // Browse all in real vault
+    fireEvent.change(await screen.findByLabelText("筛选范围"), { target: { value: "__all__" } });
+
+    // Open ⋯ -> 移入回收站… -> 保留题组 keeps deck intact
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作：待删组" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入回收站…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "保留题组" }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // 移入回收站… -> 移入回收站 moves deck to .trash/ and clears it from the view
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入回收站…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "移入回收站" }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(laQ.sourcePath));
+    expect(await screen.findByText("题库中暂无题目。")).toBeInTheDocument();
+  });
+
+  it("today shortcut only starts configured activeStudyDecks and blocks unconfigured decks", async () => {
+    const fsrsQ: QuestionItem<"qa"> = {
+      id: "q_today_fsrs",
+      sourcePath: "check/线性代数｜速记.md",
+      sourceTitle: "线性代数｜速记",
+      subject: "线性代数",
+      deck: "速记",
+      kind: "qa",
+      payload: { compact: true },
+      stem: "今日 FSRS 首题",
+      correctAnswer: "答案",
+      hints: [],
+      knowledgeLinks: [],
+      defaultInFsrs: true,
+      lineNo: 1,
+    };
+
+    // Unconfigured -> refuses to auto-start random decks and stays on Dashboard
+    const unconfigured = makePayload();
+    unconfigured.questions = [fsrsQ, unconfigured.questions[0]];
+    unconfigured.state.settings.activeStudyDecks = [];
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(unconfigured);
+    const { unmount } = render(<TestPractice initialStrategy={{ key: "today", token: 9 }} />);
+    expect(
+      await screen.findByText("尚未加入「开始」题组，在下方题库菜单中将题组加入「开始」。"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("practice-decks")).toBeInTheDocument();
+    unmount();
+
+    // Configured to only fsrsQ's deck -> launches fsrsQ even though another deck has a due card
+    const configuredFsrs = makePayload();
+    configuredFsrs.questions = [fsrsQ, ...configuredFsrs.questions];
+    configuredFsrs.state.settings.activeStudyDecks = [fsrsQ.sourcePath];
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(configuredFsrs);
+    const { unmount: unmount2 } = render(
+      <TestPractice initialStrategy={{ key: "today", token: 10 }} />,
+    );
+    expect(await screen.findByText("今日 FSRS 首题")).toBeInTheDocument();
+    unmount2();
+
+    // Configured deck with only non-FSRS question -> falls back to once drill
+    const onceOnly = makePayload();
+    onceOnly.questions = [onceOnly.questions[0]];
+    onceOnly.state.progress = {};
+    onceOnly.state.settings.activeStudyDecks = [onceOnly.questions[0].sourcePath];
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(onceOnly);
+    render(<TestPractice initialStrategy={{ key: "today", token: 11 }} />);
+    expect(await screen.findByText("冒泡")).toBeInTheDocument();
+  });
+
+  it("launches ApproachDrillRunner from Dashboard when visible QA questions have approach cues", async () => {
+    const payload = makePayload();
+    payload.questions = [
+      {
+        ...payload.questions[1],
+        approach: "先验证闭区域单连通性，再计算偏导差",
+      },
+    ];
+    payload.subjects = [payload.subjects[1]];
+    payload.state.settings.activeStudyDecks = [payload.questions[0].sourcePath];
+    vi.spyOn(practiceApi.mock, "bootstrap").mockResolvedValue(payload);
+
+    render(<TestPractice />);
+    const trigger = await screen.findByTestId("approach-drill-trigger");
+    expect(trigger).toHaveTextContent("思路快练（1）");
+
+    fireEvent.click(trigger);
+    await act(vi.dynamicImportSettled);
+    const runner = await screen.findByTestId("approach-drill-runner");
+    expect(runner).toHaveTextContent("格林公式适用的核心前提？");
+
+    fireEvent.click(screen.getByRole("button", { name: /翻面核对/ }));
+    expect(await screen.findByTestId("approach-back")).toHaveTextContent(
+      "先验证闭区域单连通性，再计算偏导差",
     );
   });
 });

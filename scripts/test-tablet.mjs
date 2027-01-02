@@ -84,21 +84,33 @@ const concurrency = Math.min(
   3,
   Math.max(1, Math.floor(availableParallelism() / 3)),
 );
+const stageEntries = Object.entries(stages);
+// Schedule longest stages first (browser/ink) so the critical path starts at t=0,
+// then restore canonical stage order in the final report.
+const priority = ['browser', 'ink', 'bluetooth', 'ocr', 'driver'];
+const scheduled = [...stageEntries].sort(
+  ([a], [b]) => priority.indexOf(a) - priority.indexOf(b),
+);
 const report = await createReport(
   {
     files: [...current.keys()].sort(),
-    commands: Object.values(stages),
+    commands: scheduled.map(([, command]) => command),
     skipped: native ? [] : ['蓝牙 Swift 映射与 Vision 识别仅在 macOS 执行'],
   },
   { current, inspect, concurrency },
 );
 // Playwright clears its output directory on startup. Preserve the evidence on reruns.
+const byStage = new Map();
 for (const [i, result] of report.results.entries()) {
-  result.stage = Object.keys(stages)[i];
+  const stage = scheduled[i][0];
+  result.stage = stage;
   result.rerun = result.command
     .filter((arg) => !arg.startsWith('--output='))
     .join(' ');
+  byStage.set(stage, result);
 }
+report.commands = stageEntries.map(([, command]) => command);
+report.results = stageEntries.map(([stage]) => byStage.get(stage));
 report.artifacts = globSync(
   output + '/*/{tablet.json,*.png,trace.zip,error-context.md}',
 ).sort();

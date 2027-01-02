@@ -13,6 +13,7 @@ export type QuickInkActionId =
   | 'pen-red'
   | 'pen-highlight'
   | 'eraser'
+  | 'select'
   | 'undo'
   | 'redo'
   | 'clear'

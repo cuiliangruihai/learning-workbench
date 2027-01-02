@@ -66,7 +66,7 @@ describe("ocrClient", () => {
     expect(ok.text).toBe("approach");
     await expect(recognizeHandwritingPng("data:image/png;base64,AAA")).rejects.toThrow("不支持");
     await expect(recognizeHandwritingPng("data:image/png;base64,AAA")).rejects.toThrow(
-      "手写识别失败 (502)",
+      "无法识别笔迹，重画或切到键盘。",
     );
   });
 
@@ -246,5 +246,37 @@ describe("english api & audio playback", () => {
     expect(instances[3].paused).toBe(true);
     instances[3].dispatchEvent(new Event("ended"));
     await playing;
+  });
+
+  it("requests mp3 transcode for local .ogg pronunciation audio when browser cannot play ogg", async () => {
+    const instances: NoOggAudio[] = [];
+    class NoOggAudio extends EventTarget {
+      src: string;
+      constructor(src = "") {
+        super();
+        this.src = src;
+        if (src) instances.push(this);
+      }
+      canPlayType() {
+        return "";
+      }
+      play() {
+        return Promise.resolve();
+      }
+      pause() {}
+    }
+    vi.stubGlobal("Audio", NoOggAudio);
+
+    const p1 = playEnglishAudioUrl("/api/english/pronunciation-audio/4b8d8f1085080c81.ogg");
+    expect(instances[0].src).toBe(
+      "/api/english/pronunciation-audio/4b8d8f1085080c81.ogg?format=mp3",
+    );
+    instances[0].dispatchEvent(new Event("ended"));
+    await p1;
+
+    const p2 = playEnglishAudioUrl("/api/english/pronunciation-audio/f7c60c841c6fd48b.wav");
+    expect(instances[1].src).toBe("/api/english/pronunciation-audio/f7c60c841c6fd48b.wav");
+    instances[1].dispatchEvent(new Event("ended"));
+    await p2;
   });
 });

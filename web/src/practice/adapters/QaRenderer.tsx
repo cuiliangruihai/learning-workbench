@@ -94,45 +94,40 @@ const CompactQaView: React.FC<AdapterRenderProps<"qa">> = ({
     <div className="pw-flashcard-wrap">
       {primaryAudio ? <audio ref={audioRef} src={primaryAudio} preload="metadata" /> : null}
 
-      <div className="pw-adapter-tip">
-        <span>
-          {mode === "fsrs"
-            ? inkActive
-              ? "记忆卡复习：右侧可演草，按 Tab 翻面后自评"
-              : "记忆卡复习策略：先在脑中回想，按 Space 翻面评分"
-            : inkActive
-              ? "简短问答：按 Tab 核对答案"
-              : "简短问答：先独立回想答案，按 Space 核对"}
-        </span>
-        <div className="pw-btn-row">
-          {reversible ? (
-            <button
-              type="button"
-              className="pw-btn pw-btn-ghost pw-btn-xs"
-              onClick={() => setReversed((v) => !v)}
-            >
-              <Repeat size={13} />
-              <span>{reversed ? "切回正向" : "切换反向"}</span>
-            </button>
-          ) : null}
-          {!inkActive ? (
-            <button
-              type="button"
-              className="pw-btn pw-btn-ghost pw-btn-xs"
-              onClick={() => setShowSketchPad((v) => !v)}
-            >
-              <PenTool size={13} />
-              <span>{showSketchPad ? "收起草稿板" : "草稿板"}</span>
-            </button>
-          ) : null}
+      {reversible || !inkActive ? (
+        <div className="pw-adapter-tip">
+          <div className="pw-btn-row">
+            {reversible ? (
+              <button
+                type="button"
+                aria-pressed={reversed}
+                className="pw-btn pw-btn-ghost pw-btn-xs"
+                onClick={() => setReversed((v) => !v)}
+              >
+                <Repeat size={13} aria-hidden="true" />
+                <span>{reversed ? "切回正向" : "切换反向"}</span>
+              </button>
+            ) : null}
+            {!inkActive ? (
+              <button
+                type="button"
+                aria-pressed={showSketchPad}
+                className="pw-btn pw-btn-ghost pw-btn-xs"
+                onClick={() => setShowSketchPad((v) => !v)}
+              >
+                <PenTool size={13} aria-hidden="true" />
+                <span>{showSketchPad ? "收起演草纸" : "展开演草纸"}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="pw-flashcard-front">
         {reversed && primaryAudio ? (
           <button type="button" className="pw-audio-big-btn" onClick={playAudio}>
             <Volume2 size={22} />
-            <span>播放发音 (R)</span>
+            <span>播放发音（R）</span>
           </button>
         ) : (
           <div className={`pw-stem ${isPhonetic ? "is-phonetic" : ""}`}>
@@ -154,7 +149,15 @@ const CompactQaView: React.FC<AdapterRenderProps<"qa">> = ({
         <div className="pw-flashcard-reveal">
           <button type="button" className="pw-btn pw-btn-primary pw-btn-lg" onClick={onReveal}>
             <Eye size={16} />
-            <span>{inkActive ? "显示参考答案 (Tab)" : "显示参考答案 (Space)"}</span>
+            <span>
+              {reversed
+                ? inkActive
+                  ? "查看原题（Tab）"
+                  : "查看原题（Space）"
+                : inkActive
+                  ? "查看参考答案（Tab）"
+                  : "查看参考答案（Space）"}
+            </span>
           </button>
         </div>
       ) : (
@@ -163,7 +166,7 @@ const CompactQaView: React.FC<AdapterRenderProps<"qa">> = ({
             <div className="pw-audio-row">
               <button type="button" className="pw-btn pw-btn-ghost pw-btn-sm" onClick={playAudio}>
                 <Volume2 size={15} />
-                <span>播放发音 (R)</span>
+                <span>播放发音（R）</span>
               </button>
             </div>
           ) : null}
@@ -172,7 +175,7 @@ const CompactQaView: React.FC<AdapterRenderProps<"qa">> = ({
             <RichText text={backText} onWikiClick={onOpenKnowledge} />
             {question.explanation ? (
               <div className="pw-explanation">
-                <strong>补充：</strong>
+                <strong>解析：</strong>
                 <RichText text={question.explanation} onWikiClick={onOpenKnowledge} />
               </div>
             ) : null}
@@ -190,17 +193,17 @@ const CompactQaView: React.FC<AdapterRenderProps<"qa">> = ({
               {gradedOutcome === "correct" ? (
                 <>
                   <CheckCircle2 size={16} />
-                  <span>已记为掌握</span>
+                  <span>已记为答对</span>
                 </>
               ) : gradedOutcome === "partial" ? (
                 <>
                   <Sparkles size={16} />
-                  <span>记为较难，将在近期巩固</span>
+                  <span>已记为部分掌握</span>
                 </>
               ) : (
                 <>
                   <XCircle size={16} />
-                  <span>已标为重来 / 待巩固</span>
+                  <span>已记为待巩固</span>
                 </>
               )}
             </div>
@@ -217,6 +220,7 @@ const MultiPartSubQuestionsPanel: React.FC<{
   subQuestions: QaSubQuestion[];
   revealed: boolean;
   gradedOutcome: Outcome | null;
+  inkActive?: boolean;
   onReveal: () => void;
   onHasAttemptDraftChange?: (hasDraft: boolean) => void;
   onSelfGrade: AdapterRenderProps<"qa">["onSelfGrade"];
@@ -226,6 +230,7 @@ const MultiPartSubQuestionsPanel: React.FC<{
   subQuestions,
   revealed,
   gradedOutcome,
+  inkActive = false,
   onReveal,
   onHasAttemptDraftChange,
   onSelfGrade,
@@ -234,11 +239,14 @@ const MultiPartSubQuestionsPanel: React.FC<{
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [revealedMap, setRevealedMap] = useState<Record<string, boolean>>({});
   const [marks, setMarks] = useState<Record<string, Outcome>>({});
+  const [finalizeError, setFinalizeError] = useState("");
+  const subqListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setAnswers({});
     setRevealedMap({});
     setMarks({});
+    setFinalizeError("");
   }, [questionId]);
 
   // Sync global reveal (e.g., Tab shortcut) to open all sub-question answers
@@ -270,6 +278,12 @@ const MultiPartSubQuestionsPanel: React.FC<{
 
   const handleFinalize = () => {
     if (gradedOutcome) return;
+    if (markedCount === 0) {
+      setFinalizeError("先展开并至少自评一小问后再保存。");
+      subqListRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      return;
+    }
+    setFinalizeError("");
     const outcomes = subQuestions.map((s) => marks[s.id] || "partial");
     const correctCount = outcomes.filter((o) => o === "correct").length;
     const wrongCount = outcomes.filter((o) => o === "wrong").length;
@@ -283,7 +297,7 @@ const MultiPartSubQuestionsPanel: React.FC<{
     const userAnswer = subQuestions
       .map(
         (s, idx) =>
-          `(${idx + 1}) [${marks[s.id] || "partial"}] ${(answers[s.id] || "").trim() || "(未填文字)"}`,
+          `(${idx + 1}) [${marks[s.id] || "partial"}] ${(answers[s.id] || "").trim() || "（未填）"}`,
       )
       .join("\n");
     onReveal();
@@ -296,12 +310,12 @@ const MultiPartSubQuestionsPanel: React.FC<{
         <div className="pw-adapter-tip">
           <button type="button" className="pw-btn pw-btn-ghost pw-btn-xs" onClick={handleRevealAll}>
             <Eye size={13} />
-            <span>展开全部答案 (Tab)</span>
+            <span>{inkActive ? "展开全部答案（Tab）" : "展开全部答案"}</span>
           </button>
         </div>
       ) : null}
 
-      <div className="pw-subq-list">
+      <div className="pw-subq-list" ref={subqListRef}>
         {subQuestions.map((sub, idx) => {
           const isOpen = Boolean(revealedMap[sub.id]);
           const mark = marks[sub.id];
@@ -317,9 +331,10 @@ const MultiPartSubQuestionsPanel: React.FC<{
               <textarea
                 rows={2}
                 className="pw-subq-input"
+                aria-label={`第 ${idx + 1} 问作答`}
                 value={answers[sub.id] || ""}
                 disabled={Boolean(gradedOutcome)}
-                placeholder={`第 (${idx + 1}) 问备注`}
+                placeholder={`第 ${idx + 1} 问作答（可选）`}
                 onChange={(e) => setAnswers((prev) => ({ ...prev, [sub.id]: e.target.value }))}
               />
 
@@ -329,19 +344,22 @@ const MultiPartSubQuestionsPanel: React.FC<{
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-xs"
                     onClick={() => {
-                      setRevealedMap((prev) => ({ ...prev, [sub.id]: true }));
-                      onReveal();
+                      const next = { ...revealedMap, [sub.id]: true };
+                      setRevealedMap(next);
+                      if (subQuestions.every((s) => Boolean(next[s.id]))) {
+                        onReveal();
+                      }
                     }}
                   >
-                    <Eye size={13} />
-                    <span>查看本问参考答案</span>
+                    <Eye size={13} aria-hidden="true" />
+                    <span>查看本问答案</span>
                   </button>
                 </div>
               ) : (
                 <div className="pw-subq-answer">
                   <RichText text={sub.answer} onWikiClick={onOpenKnowledge} />
                   {!gradedOutcome ? (
-                    <div className="pw-subq-marks">
+                    <div className="pw-subq-marks" role="group" aria-label={`第 ${idx + 1} 问自评`}>
                       {(
                         [
                           ["correct", "做对"],
@@ -352,8 +370,12 @@ const MultiPartSubQuestionsPanel: React.FC<{
                         <button
                           key={val}
                           type="button"
+                          aria-pressed={mark === val}
                           className={`pw-chip ${mark === val ? "is-active" : ""}`}
-                          onClick={() => setMarks((prev) => ({ ...prev, [sub.id]: val }))}
+                          onClick={() => {
+                            if (finalizeError) setFinalizeError("");
+                            setMarks((prev) => ({ ...prev, [sub.id]: val }));
+                          }}
                         >
                           {label}
                         </button>
@@ -368,16 +390,17 @@ const MultiPartSubQuestionsPanel: React.FC<{
       </div>
 
       {!gradedOutcome ? (
-        <div className="pw-workspace-footer">
-          <button
-            type="button"
-            className="pw-btn pw-btn-primary"
-            disabled={markedCount === 0}
-            onClick={handleFinalize}
+        <div className="pw-workspace-footer pw-submit-stack">
+          <p
+            className={`wb-field-feedback${finalizeError ? " is-error" : ""}`}
+            role={finalizeError ? "alert" : undefined}
           >
-            <Check size={15} />
+            {finalizeError}
+          </p>
+          <button type="button" className="pw-btn pw-btn-primary" onClick={handleFinalize}>
+            <Check size={15} aria-hidden="true" />
             <span>
-              提交本题结果（已自评 {markedCount}/{subQuestions.length} 问）
+              保存自评（已评 {markedCount}/{subQuestions.length} 问）
             </span>
           </button>
         </div>
@@ -405,7 +428,7 @@ const MultiPartQaMainView: React.FC<AdapterRenderProps<"qa">> = (props) => {
           <div className="pw-qa-reveal-bar is-compact">
             <button type="button" className="pw-btn pw-btn-primary pw-btn-sm" onClick={onReveal}>
               <Eye size={14} />
-              <span>展开全部答案 (Tab)</span>
+              <span>展开全部答案（Tab）</span>
             </button>
           </div>
         </div>
@@ -419,7 +442,7 @@ const MultiPartQaMainView: React.FC<AdapterRenderProps<"qa">> = (props) => {
           </div>
           <button type="button" className="pw-btn pw-btn-primary pw-btn-sm" onClick={onReveal}>
             <Eye size={14} />
-            <span>展开全部答案 (Tab)</span>
+            <span>展开全部答案（Tab）</span>
           </button>
         </div>
         <ol className="pw-subq-compact-list">
@@ -439,7 +462,7 @@ const MultiPartQaMainView: React.FC<AdapterRenderProps<"qa">> = (props) => {
     <div className="pw-scenario-context">
       {!inkActive ? (
         <>
-          <span className="pw-scenario-tag">题干条件 · 共 {subQuestions.length} 小问</span>
+          <span className="pw-scenario-tag">共 {subQuestions.length} 小问</span>
           <div className="pw-stem">
             <RichText text={question.stem} onWikiClick={onOpenKnowledge} />
           </div>
@@ -451,6 +474,7 @@ const MultiPartQaMainView: React.FC<AdapterRenderProps<"qa">> = (props) => {
           subQuestions={subQuestions}
           revealed={revealed}
           gradedOutcome={gradedOutcome}
+          inkActive={inkActive}
           onReveal={onReveal}
           onHasAttemptDraftChange={props.onHasAttemptDraftChange}
           onSelfGrade={props.onSelfGrade}
@@ -463,17 +487,17 @@ const MultiPartQaMainView: React.FC<AdapterRenderProps<"qa">> = (props) => {
             {gradedOutcome === "correct" ? (
               <>
                 <CheckCircle2 size={17} />
-                <span>全部小问独立通过</span>
+                <span>全部答对</span>
               </>
             ) : gradedOutcome === "partial" ? (
               <>
                 <Sparkles size={17} />
-                <span>部分小问需要巩固</span>
+                <span>部分掌握</span>
               </>
             ) : (
               <>
                 <XCircle size={17} />
-                <span>本题已记录待巩固</span>
+                <span>待巩固</span>
               </>
             )}
           </div>
@@ -508,22 +532,24 @@ const MultiPartQaWorkspaceView: React.FC<AdapterRenderProps<"qa">> = ({
   return (
     <section className="pw-card pw-workspace-pane">
       <div className="pw-workspace-head">
-        <div className="pw-workspace-tabs">
+        <div className="pw-workspace-tabs" role="group" aria-label="作答工作区">
           <button
             type="button"
+            aria-pressed={paneTab === "subq"}
             className={`pw-tab-btn ${paneTab === "subq" ? "is-active" : ""}`}
             onClick={() => setPaneTab("subq")}
           >
-            <FileText size={14} />
-            <span>分问作答 ({subQuestions.length})</span>
+            <FileText size={14} aria-hidden="true" />
+            <span>分问作答（{subQuestions.length}）</span>
           </button>
           <button
             type="button"
+            aria-pressed={paneTab === "sketch"}
             className={`pw-tab-btn ${paneTab === "sketch" ? "is-active" : ""}`}
             onClick={() => setPaneTab("sketch")}
           >
-            <PenTool size={14} />
-            <span>手写草稿板</span>
+            <PenTool size={14} aria-hidden="true" />
+            <span>演草纸</span>
           </button>
         </div>
       </div>
@@ -580,7 +606,7 @@ const StandardQaMainView: React.FC<AdapterRenderProps<"qa">> = ({
         <div className="pw-qa-reveal-bar is-compact">
           <button type="button" className="pw-btn pw-btn-primary pw-btn-sm" onClick={onReveal}>
             <Eye size={14} />
-            <span>查看参考解答并自评 (Tab)</span>
+            <span>查看参考解答（Tab）</span>
           </button>
         </div>
       ) : (
@@ -588,7 +614,7 @@ const StandardQaMainView: React.FC<AdapterRenderProps<"qa">> = ({
           {checkpoints && checkpoints.length > 0 ? (
             <div className="pw-checkpoints-box">
               <div className="pw-adapter-tip">
-                <strong>采分点自查清单</strong>
+                <strong>关键步骤</strong>
                 <span>
                   已勾选 {checkedCount} / {checkpoints.length}
                 </span>
@@ -657,38 +683,42 @@ const StandardQaWorkspaceView: React.FC<AdapterRenderProps<"qa">> = ({
   return (
     <section className="pw-card pw-workspace-pane">
       <div className="pw-workspace-head">
-        <div className="pw-workspace-tabs">
+        <div className="pw-workspace-tabs" role="group" aria-label="作答工作区">
           <button
             type="button"
+            aria-pressed={tab === "text"}
             className={`pw-tab-btn ${tab === "text" ? "is-active" : ""}`}
             onClick={() => setTab("text")}
           >
-            <FileText size={14} />
+            <FileText size={14} aria-hidden="true" />
             <span>文字草稿</span>
           </button>
           <button
             type="button"
+            aria-pressed={tab === "code"}
             className={`pw-tab-btn ${tab === "code" ? "is-active" : ""}`}
             onClick={() => setTab("code")}
           >
-            <Code2 size={14} />
-            <span>{codeLanguage ? `代码 (${codeLanguage})` : "代码"}</span>
+            <Code2 size={14} aria-hidden="true" />
+            <span>{codeLanguage ? `代码（${codeLanguage}）` : "代码"}</span>
           </button>
           <button
             type="button"
+            aria-pressed={tab === "preview"}
             className={`pw-tab-btn ${tab === "preview" ? "is-active" : ""}`}
             onClick={() => setTab("preview")}
           >
-            <Eye size={14} />
+            <Eye size={14} aria-hidden="true" />
             <span>公式预览</span>
           </button>
           <button
             type="button"
+            aria-pressed={tab === "sketch"}
             className={`pw-tab-btn ${tab === "sketch" ? "is-active" : ""}`}
             onClick={() => setTab("sketch")}
           >
-            <PenTool size={14} />
-            <span>手写草稿板</span>
+            <PenTool size={14} aria-hidden="true" />
+            <span>演草纸</span>
           </button>
         </div>
       </div>
@@ -696,9 +726,9 @@ const StandardQaWorkspaceView: React.FC<AdapterRenderProps<"qa">> = ({
       {tab === "text" || tab === "code" ? (
         <textarea
           className={`pw-draft-editor ${tab === "code" ? "is-code" : ""}`}
+          aria-label={tab === "code" ? "代码草稿" : "文字草稿"}
           value={draftText}
           onChange={(e) => onDraftTextChange(e.target.value)}
-          placeholder={tab === "code" ? codeLanguage || "代码" : ""}
           spellCheck={false}
         />
       ) : tab === "preview" ? (
@@ -718,7 +748,7 @@ const StandardQaWorkspaceView: React.FC<AdapterRenderProps<"qa">> = ({
       {revealed && checkpoints && checkpoints.length > 0 ? (
         <div className="pw-checkpoints-box">
           <div className="pw-adapter-tip">
-            <strong>采分点自查清单</strong>
+            <strong>关键步骤</strong>
             <span>
               已勾选 {checkedCount} / {checkpoints.length}
             </span>
@@ -742,7 +772,7 @@ const StandardQaWorkspaceView: React.FC<AdapterRenderProps<"qa">> = ({
         {!revealed ? (
           <button type="button" className="pw-btn pw-btn-primary pw-btn-lg" onClick={onReveal}>
             <Eye size={16} />
-            <span>查看参考解答并自评 (Space)</span>
+            <span>查看参考解答（Space）</span>
           </button>
         ) : !gradedOutcome ? (
           <div className="pw-self-grade">

@@ -44,7 +44,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     const response = await fetch(serviceOrigin + path, { ...options, signal });
     const data = await response.json();
     if (!response.ok) {
-      throw Object.assign(new Error(data.error || "请求失败，请重试。"), {
+      throw Object.assign(new Error(data.error || "请求未成功，重试一次。"), {
         status: response.status,
       });
     }
@@ -110,7 +110,7 @@ export function useProjects(view: "home" | "english" | null) {
           project = {
             id,
             url: "",
-            availability: { status: "error", message: "请启动学习工作台服务后重试。" },
+            availability: { status: "error", message: "无法连接工作台服务，启动服务后重试。" },
             today: null,
           };
         }

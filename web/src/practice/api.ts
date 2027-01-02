@@ -11,7 +11,9 @@ import type {
   MistakeReason,
   OtdStatus,
   Outcome,
+  PracticeOcrResult,
   PracticeOverview,
+  PracticeSearchResult,
   PracticeSettings,
   QuestionProgress,
   RoadmapInput,
@@ -20,6 +22,17 @@ import type {
   SubjectSummary,
 } from "./types";
 
+export function formatPracticeError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const msg = err.message.trim();
+    if (/[\u4e00-\u9fff]/.test(msg) && !/^请求失败\s*\(\d+\)$/.test(msg)) {
+      return msg.replace(/^请(?=[\u4e00-\u9fff])/, "");
+    }
+  }
+  console.warn("[Practice]", err);
+  return fallback;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${serviceOrigin}${url}`, {
     ...init,
@@ -27,7 +40,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw Object.assign(new Error(data.error || `请求失败 (${res.status})`), {
+    console.warn(`[Practice] HTTP ${res.status} for ${url}`);
+    throw Object.assign(new Error(data.error || "请求未成功，稍后重试。"), {
       status: res.status,
     });
   }
@@ -201,6 +215,22 @@ function createSourceApi(source: DataSourceMode) {
         method: "DELETE",
       });
     },
+
+    searchQuestions(params: {
+      q?: string;
+      subject?: string;
+      scope?: "all" | "mistakes" | "unattempted" | "due" | "starred";
+      limit?: number;
+      offset?: number;
+    }): Promise<PracticeSearchResult> {
+      const query: Record<string, string> = {};
+      if (params.q) query.q = params.q;
+      if (params.subject) query.subject = params.subject;
+      if (params.scope) query.scope = params.scope;
+      if (typeof params.limit === "number") query.limit = String(params.limit);
+      if (typeof params.offset === "number") query.offset = String(params.offset);
+      return request(withSource("/api/practice/questions/search", query));
+    },
   };
 }
 
@@ -228,8 +258,32 @@ export const practiceApi = {
     });
   },
 
+  deleteDeck(sourcePath: string): Promise<{
+    sourcePath: string;
+    trashedPath: string;
+    questionsVersion?: string;
+    questions: BootstrapPayload["questions"];
+    subjects: SubjectSummary[];
+    state: BootstrapPayload["state"];
+  }> {
+    const params = new URLSearchParams({ source: "vault", sourcePath });
+    return request(`/api/practice/deck?${params.toString()}`, {
+      method: "DELETE",
+    });
+  },
+
   getKnowledge(title: string): Promise<KnowledgeDoc> {
     return request(`/api/practice/knowledge?title=${encodeURIComponent(title)}`);
+  },
+
+  recognizeHandwriting(
+    pngBase64: string,
+    mode: "math" | "multilingual" | "english" = "math",
+  ): Promise<PracticeOcrResult> {
+    return request("/api/practice/ocr", {
+      method: "POST",
+      body: JSON.stringify({ pngBase64, mode }),
+    });
   },
 
   getOtdStatus(refresh = false): Promise<OtdStatus> {

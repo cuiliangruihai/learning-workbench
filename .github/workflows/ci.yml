@@ -69,6 +69,14 @@ jobs:
       - run: npm ci
         env:
           HUSKY: '0'
+      - name: Cache check tools (TypeScript, ESLint, Prettier)
+        if: needs.scope.outputs.code == 'true'
+        uses: actions/cache@v6
+        with:
+          path: node_modules/.cache/workbench
+          key: ${{ runner.os }}-${{ runner.arch }}-workbench-cache-${{ hashFiles('package-lock.json', 'tsconfig.base.json', 'eslint.config.mjs', '.prettierrc.json', 'web/.prettierrc.json', '.prettierignore') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-workbench-cache-
       - name: Check formatting, documentation and analytics
         if: needs.scope.outputs.code == 'false'
         run: |
@@ -82,8 +90,21 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/coverage-changed.mjs --base "$BASE" >> "$GITHUB_STEP_SUMMARY"
-      - run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Resolve Playwright version
         if: needs.scope.outputs.browser == 'true'
+        id: pw
+        run: node -e "const lock = JSON.parse(require('fs').readFileSync('package-lock.json','utf8')); console.log('version=' + (lock.packages['node_modules/@playwright/test']?.version ?? 'unknown'));" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium
+        if: needs.scope.outputs.browser == 'true'
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.pw.outputs.version }}
+      - run: npx --no-install playwright install-deps chromium
+        if: needs.scope.outputs.browser == 'true' && steps.pw-cache.outputs.cache-hit == 'true'
+      - run: npx --no-install playwright install --with-deps --only-shell chromium
+        if: needs.scope.outputs.browser == 'true' && steps.pw-cache.outputs.cache-hit != 'true'
       - run: npm run test:e2e
         if: needs.scope.outputs.browser == 'true'
       - uses: actions/upload-artifact@v7
@@ -118,11 +139,29 @@ jobs:
       - run: npm ci
         env:
           HUSKY: '0'
-      - run: npm run test:model
+      - name: Cache Stryker incremental state
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules/.cache/workbench/stryker-incremental.json
+            node_modules/.cache/workbench/stryker-env.stamp.json
+          key: ${{ runner.os }}-${{ runner.arch }}-stryker-${{ hashFiles('stryker.config.json', 'package-lock.json', 'scripts/run-mutation.mjs', 'server/**/*.mjs', 'crates/mw-learn/tests/fixtures/fsrs7_golden_1050.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-stryker-
+      - name: Run model and mutation tests in parallel
         env:
           FC_RUNS: '500'
           FC_SEED: ${{ github.run_number }}
-      - run: npm run test:mutation
+        run: |
+          npm run test:model &
+          p1=$!
+          npm run test:mutation &
+          p2=$!
+          s1=0
+          wait "$p1" || s1=$?
+          s2=0
+          wait "$p2" || s2=$?
+          exit $((s1 || s2))
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -216,15 +255,26 @@ jobs:
         uses: actions/cache@v6
         with:
           path: node_modules/.cache/workbench/swift
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ steps.tools.outputs.apple }}-${{ hashFiles('apps/markdown/macos/*.swift', 'packages/mac-webview/*.swift', 'scripts/build-markdown.mjs', 'scripts/build-webview-app.mjs', 'apps/quick-ink/macos/*.swift', 'packages/ink-kit/native/*.swift', 'server/testing/tablet-replay.swift', 'server/tablet-native.test.mjs', 'server/handwriting-ocr.test.mjs', 'scripts/build-quick-ink.mjs') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ steps.tools.outputs.apple }}-${{ hashFiles('apps/markdown/macos/*.swift', 'apps/markdown/tests/*.swift', 'packages/mac-webview/*.swift', 'scripts/build-markdown.mjs', 'scripts/test-markdown.mjs', 'scripts/build-webview-app.mjs', 'apps/quick-ink/macos/*.swift', 'apps/quick-ink/tests/*.swift', 'packages/ink-kit/native/*.swift', 'server/testing/tablet-replay.swift', 'server/tablet-native.test.mjs', 'server/handwriting-ocr.test.mjs', 'scripts/build-quick-ink.mjs') }}
       - name: Check macOS tablet mapper and OCR, verify QuickInk and Markdown
         if: needs.scope.outputs.swift == 'true'
         run: |
           node --test server/tablet-native.test.mjs server/handwriting-ocr.test.mjs
           npm run build:quick-ink
           npm run test:markdown
-      - run: npx --no-install playwright install --only-shell chromium
+      - name: Resolve Playwright version
         if: needs.scope.outputs.browser == 'true'
+        id: pw-mac
+        run: node -e "const lock = JSON.parse(require('fs').readFileSync('package-lock.json','utf8')); console.log('version=' + (lock.packages['node_modules/@playwright/test']?.version ?? 'unknown'));" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium (macOS)
+        if: needs.scope.outputs.browser == 'true'
+        id: pw-mac-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.pw-mac.outputs.version }}
+      - run: npx --no-install playwright install --only-shell chromium
+        if: needs.scope.outputs.browser == 'true' && steps.pw-mac-cache.outputs.cache-hit != 'true'
       - run: npm run test:visual
         if: needs.scope.outputs.browser == 'true'
       - uses: actions/upload-artifact@v7

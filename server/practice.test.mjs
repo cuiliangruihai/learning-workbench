@@ -846,7 +846,24 @@ test('PracticeStore clamps ergonomic settings and preserves inkSnapshotId on att
     otdOffsetY: 0,
     inkStemOnPaper: true,
     splitRatio: 0.32,
+    activeStudyDecks: [],
   });
+
+  const enrolled = store.updateSettings({
+    activeStudyDecks: [
+      ' check/线性代数｜必备知识点通关.md ',
+      '',
+      42,
+      'check/线性代数｜必备知识点通关.md',
+    ],
+  });
+  assert.deepEqual(enrolled.activeStudyDecks, [
+    'check/线性代数｜必备知识点通关.md',
+  ]);
+  const badEnroll = store.updateSettings({ activeStudyDecks: 'invalid' });
+  assert.deepEqual(badEnroll.activeStudyDecks, [
+    'check/线性代数｜必备知识点通关.md',
+  ]);
 
   const updated = store.updateSettings({
     handedness: 'left',
@@ -2952,4 +2969,103 @@ test('vault asset stream errors, fs.watch errors, and prototype question IDs do 
   // Server remains healthy after stream error.
   const health = await sendRawHttp({ port, reqPath: '/api/config' });
   assert.equal(health.status, 200);
+});
+
+test('DELETE /api/practice/deck moves check/*.md to .trash/ collision-safely while preserving progress and blocking traversal', async (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-deck-trash-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  const checkDir = path.join(vault, 'check');
+  fs.mkdirSync(checkDir, { recursive: true });
+  const rel = 'check/线性代数｜测试组.md';
+  const filePath = path.join(vault, rel);
+  fs.writeFileSync(
+    filePath,
+    '#flashcards/线性代数/测试组\n\n1 + 1::2\n',
+    'utf8',
+  );
+  const outsidePath = path.join(vault, 'outside.md');
+  fs.writeFileSync(outsidePath, 'keep me', 'utf8');
+
+  // Symlink escaping check/ must also be blocked.
+  const symlinkPath = path.join(checkDir, 'escape.md');
+  fs.symlinkSync(outsidePath, symlinkPath);
+
+  const server = await createWorkbench({
+    vaultDir: vault,
+    configFile: path.join(vault, 'connections.json'),
+    practiceStatePath: path.join(vault, 'vault-state.json'),
+    mockStatePath: path.join(vault, 'mock-state.json'),
+    watchVault: false,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  // Seed a real attempt on the question to confirm progress is kept after trashing.
+  const boot = await (
+    await fetch(`${base}/api/practice/bootstrap?source=vault`)
+  ).json();
+  assert.equal(boot.questions.length, 1);
+  const qid = boot.questions[0].id;
+  await fetch(`${base}/api/practice/attempts?source=vault`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({
+      questionId: qid,
+      mode: 'drill',
+      outcome: 'correct',
+    }),
+  });
+
+  // Reject cross-origin/missing-origin DELETE requests.
+  const noOrigin = await fetch(
+    `${base}/api/practice/deck?source=vault&sourcePath=${encodeURIComponent(rel)}`,
+    { method: 'DELETE' },
+  );
+  assert.equal(noOrigin.status, 403);
+
+  // Reject path traversal, non-check paths, symlink escapes, and mock source.
+  for (const bad of [
+    `source=vault&sourcePath=${encodeURIComponent('../outside.md')}`,
+    `source=vault&sourcePath=${encodeURIComponent('outside.md')}`,
+    `source=vault&sourcePath=${encodeURIComponent('check/escape.md')}`,
+    `source=mock&sourcePath=${encodeURIComponent(rel)}`,
+  ]) {
+    const res = await fetch(`${base}/api/practice/deck?${bad}`, {
+      method: 'DELETE',
+      headers: { origin: base },
+    });
+    assert.equal(res.status, 400, bad);
+  }
+  assert.equal(fs.existsSync(outsidePath), true);
+
+  // First delete moves file to .trash/check/线性代数｜测试组.md and keeps state.progress[qid].
+  const del1 = await fetch(
+    `${base}/api/practice/deck?source=vault&sourcePath=${encodeURIComponent(rel)}`,
+    { method: 'DELETE', headers: { origin: base } },
+  );
+  assert.equal(del1.status, 200);
+  const body1 = await del1.json();
+  assert.equal(body1.trashedPath, '.trash/check/线性代数｜测试组.md');
+  assert.equal(fs.existsSync(filePath), false);
+  assert.equal(fs.existsSync(path.join(vault, body1.trashedPath)), true);
+  assert.equal(body1.questions.length, 0);
+  assert.equal(body1.state.progress[qid]?.attempts?.length, 1);
+
+  // Re-creating the same filename and deleting again must not overwrite the first trashed copy.
+  fs.writeFileSync(
+    filePath,
+    '#flashcards/线性代数/测试组\n\n2 + 2::4\n',
+    'utf8',
+  );
+  const del2 = await fetch(
+    `${base}/api/practice/deck?source=vault&sourcePath=${encodeURIComponent(rel)}`,
+    { method: 'DELETE', headers: { origin: base } },
+  );
+  assert.equal(del2.status, 200);
+  const body2 = await del2.json();
+  assert.equal(body2.trashedPath, '.trash/check/线性代数｜测试组-1.md');
+  assert.equal(fs.existsSync(path.join(vault, body1.trashedPath)), true);
+  assert.equal(fs.existsSync(path.join(vault, body2.trashedPath)), true);
 });

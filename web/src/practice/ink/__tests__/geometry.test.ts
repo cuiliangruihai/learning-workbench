@@ -3,21 +3,34 @@ import { describe, expect, it } from "vitest";
 import {
   buildRulerPoints,
   buildStrokeOutline,
+  clampScaleToBounds,
+  clampTranslationToBounds,
+  computeSelectionBounds,
   computeStrokeBBox,
+  cornerPoint,
   createInkId,
   filterJitter,
   findStrokesHit,
+  findStrokesInRect,
+  hitTestResizeCorner,
   hitTestStroke,
   isPressureless,
+  normalizeRect,
+  oppositeCorner,
+  pointInRect,
   PressureFilter,
   quantizeCoord,
   quantizePressure,
   radiusFor,
+  scaleStroke,
+  segmentIntersectsRect,
   shapePressure,
   smoothPressure,
   snapRulerEnd,
   splitStrokeByEraser,
+  strokeIntersectsRect,
   StrokeStabilizer,
+  translateStroke,
   velocityPressure,
   type InkStroke,
 } from "../index";
@@ -206,5 +219,58 @@ describe("ink geometry", () => {
     // Fast stroke has minimal lag
     const fast = light.next(80, 0, 25);
     expect(fast.x).toBeGreaterThan(70);
+  });
+
+  it("selects strokes accurately with segment-vs-rect testing and translates immutably", () => {
+    expect(normalizeRect(80, 90, 20, 30)).toEqual([20, 30, 80, 90]);
+    expect(pointInRect(10, 15, [12, 12, 20, 20], 4)).toBe(true);
+    expect(pointInRect(5, 15, [12, 12, 20, 20], 4)).toBe(false);
+
+    // Diagonal stroke from (0, 0) to (100, 100): bottom-left corner of bbox is empty.
+    const diag = makeStroke([0, 0, 0.7, 100, 100, 0.7], 4);
+    const dot = makeStroke([200, 40, 0.8], 4);
+    const cornerMiss: [number, number, number, number] = [0, 75, 25, 100];
+    const centerHit: [number, number, number, number] = [40, 40, 60, 60];
+    expect(segmentIntersectsRect(0, 0, 100, 100, cornerMiss)).toBe(false);
+    expect(segmentIntersectsRect(0, 0, 100, 100, centerHit)).toBe(true);
+    expect(strokeIntersectsRect(diag, cornerMiss)).toBe(false);
+    expect(strokeIntersectsRect(diag, centerHit)).toBe(true);
+    expect(strokeIntersectsRect(dot, [195, 35, 205, 45])).toBe(true);
+    expect(findStrokesInRect([diag, dot], [190, 30, 210, 50]).map((s) => s.id)).toEqual([dot.id]);
+
+    // Translation preserves original object and updates quantized points & bbox.
+    expect(translateStroke(diag, 0, 0)).toBe(diag);
+    const moved = translateStroke(diag, 15.24, -8.76);
+    expect(moved).not.toBe(diag);
+    expect(moved.id).toBe(diag.id);
+    expect(moved.points).toEqual([15.2, -8.8, 0.7, 115.2, 91.2, 0.7]);
+    expect(diag.points).toEqual([0, 0, 0.7, 100, 100, 0.7]);
+    expect(moved.bbox[0]).toBeCloseTo(12.7, 1);
+    expect(moved.bbox[2]).toBeCloseTo(117.7, 1);
+
+    const bounds = computeSelectionBounds([diag, dot]);
+    expect(bounds).not.toBeNull();
+    expect(clampTranslationToBounds([10, 10, 50, 50], -30, 80, 100, 100, 2)).toEqual({
+      dx: -8,
+      dy: 48,
+    });
+    expect(clampTranslationToBounds([0, 0, 120, 40], 20, 10, 100, 100, 2)).toEqual({
+      dx: 0,
+      dy: 10,
+    });
+
+    // Resize corners & immutable uniform stroke scaling
+    expect(cornerPoint([10, 20, 110, 120], "se")).toEqual({ x: 110, y: 120 });
+    expect(oppositeCorner("se")).toBe("nw");
+    expect(hitTestResizeCorner(117, 127, [10, 20, 110, 120], 6, 14)).toBe("se");
+    expect(hitTestResizeCorner(60, 70, [10, 20, 110, 120], 6, 14)).toBeNull();
+
+    const scaled = scaleStroke(makeStroke([10, 10, 0.7, 60, 60, 0.7], 4), 10, 10, 2);
+    expect(scaled.points).toEqual([10, 10, 0.7, 110, 110, 0.7]);
+    expect(scaled.width).toBe(8);
+    expect(clampScaleToBounds([10, 10, 50, 50], 10, 10, 5, 0.2, 6, 100, 100, 2)).toBeCloseTo(
+      2.2,
+      2,
+    );
   });
 });

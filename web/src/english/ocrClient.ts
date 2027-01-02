@@ -88,7 +88,8 @@ export async function recognizeHandwritingPng(
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || `手写识别失败 (${response.status})`);
+    console.warn(`[English OCR] HTTP ${response.status}`);
+    throw new Error(data.error || "无法识别笔迹，重画或切到键盘。");
   }
   return data as HandwritingOcrResponse;
 }

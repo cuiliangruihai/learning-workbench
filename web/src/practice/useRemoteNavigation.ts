@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { serviceOrigin } from "@/contracts/serviceOrigin";
 import type { DataSourceMode } from "./types";
 
-export type RemoteView = "home" | "practice" | "english" | "insights" | "editor";
+export type RemoteView = "home" | "practice" | "english" | "insights" | "editor" | "illustration";
 
 export interface RemoteNavigationCommand {
   id: string;
@@ -12,9 +12,17 @@ export interface RemoteNavigationCommand {
   roadmapId?: string;
   milestoneId?: string;
   startDeck?: string;
+  pageId?: string;
 }
 
-const VALID_VIEWS = new Set<RemoteView>(["home", "practice", "english", "insights", "editor"]);
+const VALID_VIEWS = new Set<RemoteView>([
+  "home",
+  "practice",
+  "english",
+  "insights",
+  "editor",
+  "illustration",
+]);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
 function parseCommand(raw: string): RemoteNavigationCommand | null {
@@ -29,6 +37,8 @@ function parseCommand(raw: string): RemoteNavigationCommand | null {
     if (parsed.roadmapId !== undefined && !SAFE_ID_RE.test(parsed.roadmapId)) return null;
     if (parsed.milestoneId !== undefined && !SAFE_ID_RE.test(parsed.milestoneId)) return null;
     if (parsed.startDeck !== undefined && typeof parsed.startDeck !== "string") return null;
+    if (parsed.pageId !== undefined && !SAFE_ID_RE.test(parsed.pageId)) return null;
+    if (parsed.view === "illustration" && !parsed.pageId) return null;
     return {
       id: parsed.id,
       view: parsed.view,
@@ -37,6 +47,7 @@ function parseCommand(raw: string): RemoteNavigationCommand | null {
       roadmapId: parsed.roadmapId,
       milestoneId: parsed.milestoneId,
       startDeck: parsed.startDeck?.trim() || undefined,
+      pageId: parsed.pageId,
     };
   } catch {
     return null;

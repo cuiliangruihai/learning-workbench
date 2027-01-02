@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, CaseSensitive, ChevronRight, X } from "lucide-react";
 import { Compartment, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -113,6 +113,7 @@ export function EditorSearch({ view, onClose }: { view: EditorView; onClose: () 
   const [{ total, active }, setCounts] = useState(() => count(view));
   const input = useRef<HTMLInputElement>(null);
   const replacementInput = useRef<HTMLInputElement>(null);
+  const replaceRowId = useId();
 
   useLayoutEffect(() => {
     input.current?.focus();
@@ -172,19 +173,22 @@ export function EditorSearch({ view, onClose }: { view: EditorView; onClose: () 
   }
 
   return (
-    <div role="search" aria-label="文内查找" className="ce-find">
+    <div role="search" aria-label="查找和替换" className="ce-find">
       <div>
         <button
           type="button"
-          aria-label="展开替换"
+          aria-label={expanded ? "收起替换" : "展开替换"}
+          title={expanded ? "收起替换" : "展开替换"}
           aria-expanded={expanded}
+          aria-controls={expanded ? replaceRowId : undefined}
           onClick={() => setExpanded(!expanded)}
         >
-          <ChevronRight size={15} />
+          <ChevronRight size={15} aria-hidden="true" />
         </button>
         <input
           ref={input}
           type="text"
+          enterKeyHint="search"
           aria-label="查找内容"
           placeholder="查找"
           spellCheck={false}
@@ -204,33 +208,38 @@ export function EditorSearch({ view, onClose }: { view: EditorView; onClose: () 
           title="区分大小写"
           onClick={() => setQuery({ ...query, exact: !query.exact })}
         >
-          <CaseSensitive size={17} />
+          <CaseSensitive size={17} aria-hidden="true" />
         </button>
         <output>{query.text && `${active} / ${total}`}</output>
         <button
           type="button"
-          disabled={!total}
-          aria-label="上一处"
-          title="上一处 (Shift Enter)"
+          aria-disabled={!total || undefined}
+          aria-label="上一处匹配"
+          title="上一处匹配（Shift+Enter）"
           onClick={() => step(-1)}
         >
-          <ArrowUp size={15} />
+          <ArrowUp size={15} aria-hidden="true" />
         </button>
         <button
           type="button"
-          disabled={!total}
-          aria-label="下一处"
-          title="下一处 (Enter)"
+          aria-disabled={!total || undefined}
+          aria-label="下一处匹配"
+          title="下一处匹配（Enter）"
           onClick={() => step(1)}
         >
-          <ArrowDown size={15} />
+          <ArrowDown size={15} aria-hidden="true" />
         </button>
-        <button type="button" aria-label="关闭查找" onClick={onClose}>
-          <X size={15} />
+        <button
+          type="button"
+          aria-label="关闭查找和替换"
+          title="关闭查找和替换（Esc）"
+          onClick={onClose}
+        >
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
       {expanded && (
-        <div>
+        <div id={replaceRowId}>
           <input
             ref={replacementInput}
             type="text"
@@ -245,10 +254,10 @@ export function EditorSearch({ view, onClose }: { view: EditorView; onClose: () 
               }
             }}
           />
-          <button type="button" disabled={!total} onClick={() => replace(false)}>
+          <button type="button" aria-disabled={!total || undefined} onClick={() => replace(false)}>
             替换
           </button>
-          <button type="button" disabled={!total} onClick={() => replace(true)}>
+          <button type="button" aria-disabled={!total || undefined} onClick={() => replace(true)}>
             全部替换
           </button>
         </div>

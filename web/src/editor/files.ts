@@ -78,7 +78,7 @@ export class EditorFiles {
         ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
         : await file.text();
     } catch {
-      throw new Error("打开失败，请选择 UTF-8 Markdown 文件。");
+      throw new Error("无法打开文件：仅支持 UTF-8 编码的 Markdown 文件，选择其他文件重试。");
     }
     this.handle = handle;
     this.lastModified = file.lastModified;
@@ -114,7 +114,7 @@ export class EditorFiles {
       return name;
     }
     if (handle && (await handle.getFile()).lastModified !== this.lastModified)
-      throw new Error("文件已在外部修改，请另存为。");
+      throw new Error("文件已在外部修改，未覆盖原文件，另存副本以保留当前修改。");
     const suggestedName = saveAs ? name.replace(/(\.md|\.markdown)$/i, " 副本$1") : name;
     handle ??= await picker.showSaveFilePicker!({ types, suggestedName });
     if (
@@ -122,7 +122,7 @@ export class EditorFiles {
       this.handle &&
       (handle === this.handle || (await handle.isSameEntry?.(this.handle)))
     )
-      throw new Error("请选择其他文件保存副本。");
+      throw new Error("不能覆盖原文件，选择其他文件名或位置保存副本。");
     const writer = await handle.createWritable();
     try {
       await writer.write(content);

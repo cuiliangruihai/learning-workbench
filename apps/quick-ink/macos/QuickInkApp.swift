@@ -10,16 +10,16 @@ private struct ScreenCaptureError: Error {
 }
 
 private struct ScreenCapturePayload {
-  let dataUrl: String
+  let png: Data
   let width: Double
   let height: Double
   let pixelWidth: Int
   let pixelHeight: Int
   let topInset: Double
 
-  func toDictionary() -> [String: Any] {
+  func toDictionary(imageURL: URL) -> [String: Any] {
     [
-      "dataUrl": dataUrl,
+      "dataUrl": imageURL.absoluteString,
       "width": width,
       "height": height,
       "pixelWidth": pixelWidth,
@@ -40,31 +40,54 @@ final class QuickInkPanel: NSPanel {
   }
 }
 
+func shouldYieldGlobalHotkey(
+  keyCode: UInt32,
+  modifiers: UInt32,
+  frontmostBundleID: String?,
+  panelIsKeyWindow: Bool
+) -> Bool {
+  // Yield Option+D to MyWorld so its in-app PDF scratchpad shortcut runs natively.
+  guard keyCode == 2 && modifiers == UInt32(optionKey) else { return false }
+  guard !panelIsKeyWindow, let bundleID = frontmostBundleID else { return false }
+  return bundleID == "com.reha.myworld.workbench"
+}
+
 final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
   private var statusItem: NSStatusItem?
   private var toggleMenuItem: NSMenuItem?
+  private var restoreLastMenuItem: NSMenuItem?
   private var launchAtLoginMenuItem: NSMenuItem?
   private var panel: QuickInkPanel!
   private var webView: WKWebView!
+  private lazy var assets = QuickInkSchemeHandler(
+    rootDir: (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("web", isDirectory: true)
+  )
 
   private var hotkeyManager: GlobalHotkeyManager?
+  private var workspaceActivationObserver: NSObjectProtocol?
   private let tabletManager = TabletLockManager()
   private let ocrQueue = DispatchQueue(label: "com.reha.quickink.ocr", qos: .userInitiated)
 
   private var previousApp: NSRunningApplication?
   private var isPinned = false
+  private var tabletSuspendedForSettings = false
+  private var isHidingPanel = false
   private var webLoaded = false
+  private var pendingScreenAnnotation = false
+  private var pendingOpenSettings = false
+  private var pendingRestoreURL: URL?
+  private var sessionHasContent = false
+  private var canRestoreLast = false
+  private var lastSessionDisplayID: CGDirectDisplayID?
   private var lastShownAt: Date = .distantPast
   private var pendingMoveSync: DispatchWorkItem?
   private var isCapturingScreen = false
-  private var savedPanelFrame: NSRect?
 
   private var currentHotkeyLabel = "⌥ D"
   private var currentHotkeyCode: UInt32 = 2
   private var currentHotkeyMods: UInt32 = UInt32(optionKey)
   private var tabletRotation = 0
   private var tabletAspectLock = true
-  private var hasPositionedPanel = false
 
   private let topbarHeightPx: Double = 38.0
 
@@ -92,15 +115,14 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     loadInitialPrefsFromDisk()
     setupMainMenu()
     setupStatusItem()
-    setupPanel()
     setupHotkey()
-    tabletManager.startAndWarmup()
-
-    // Show immediately on first launch so the user sees it working right away
-    showPanel()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    if let observer = workspaceActivationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      workspaceActivationObserver = nil
+    }
     tabletManager.unlockSyncForTermination()
     hotkeyManager?.unregister()
   }
@@ -115,13 +137,14 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     let editMenuItem = NSMenuItem()
     mainMenu.addItem(editMenuItem)
-    let editMenu = NSMenu(title: "Edit")
-    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-    editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    let editMenu = NSMenu(title: "编辑")
+    editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+    editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
     editMenu.addItem(NSMenuItem.separator())
-    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     editMenuItem.submenu = editMenu
 
     NSApp.mainMenu = mainMenu
@@ -136,12 +159,12 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       } else {
         btn.title = "Ink"
       }
-      btn.toolTip = "QuickInk (\(currentHotkeyLabel))"
+      btn.toolTip = "QuickInk（\(currentHotkeyLabel)）"
     }
 
     let menu = NSMenu()
     let toggleItem = NSMenuItem(
-      title: "显示 / 隐藏画板 (\(currentHotkeyLabel))",
+      title: "屏幕批注（\(currentHotkeyLabel)）",
       action: #selector(handleToggleMenu),
       keyEquivalent: ""
     )
@@ -149,16 +172,18 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     menu.addItem(toggleItem)
     self.toggleMenuItem = toggleItem
 
-    let screenItem = NSMenuItem(
-      title: "屏幕批注",
-      action: #selector(handleScreenAnnotateMenu),
+    let restoreItem = NSMenuItem(
+      title: "恢复上次批注",
+      action: #selector(handleRestoreLastMenu),
       keyEquivalent: ""
     )
-    screenItem.target = self
-    menu.addItem(screenItem)
+    restoreItem.target = self
+    restoreItem.isEnabled = false
+    menu.addItem(restoreItem)
+    self.restoreLastMenuItem = restoreItem
 
     let settingsItem = NSMenuItem(
-      title: "圆环与快捷键设置…",
+      title: "设置…",
       action: #selector(handleOpenSettingsMenu),
       keyEquivalent: ","
     )
@@ -190,7 +215,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     self.statusItem = item
   }
 
-  private func setupPanel() {
+  private func ensurePanel() {
+    guard panel == nil else { return }
     let defaultFrame = NSRect(x: 0, y: 0, width: 780, height: 500)
     let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .fullSizeContentView]
     let p = QuickInkPanel(
@@ -200,6 +226,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       defer: false
     )
     p.level = .floating
+    // The delegate owns hiding and releasing the tablet, including pinned panels.
+    p.hidesOnDeactivate = false
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     p.titleVisibility = .hidden
     p.titlebarAppearsTransparent = true
@@ -219,9 +247,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     config.userContentController = ucc
     config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
-    if let webDir = Bundle.main.resourceURL?.appendingPathComponent("web", isDirectory: true) {
-      config.setURLSchemeHandler(LocalBundleSchemeHandler(rootDir: webDir), forURLScheme: "quickink")
-    }
+    config.setURLSchemeHandler(assets, forURLScheme: "quickink")
 
     let wv = WKWebView(frame: p.contentView?.bounds ?? defaultFrame, configuration: config)
     wv.autoresizingMask = [.width, .height]
@@ -244,11 +270,45 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+  // Navigation can finish before React subscribes to the first hotkey or menu request.
+  private func webAppReady() {
+    guard !webLoaded else { return }
     webLoaded = true
-    if panel.isVisible {
+    if pendingScreenAnnotation {
+      pendingScreenAnnotation = false
+      pendingOpenSettings = false
+      pendingRestoreURL = nil
+      emitToWeb(event: "startScreenAnnotation", payload: [:])
+    } else if let restoreURL = pendingRestoreURL {
+      pendingRestoreURL = nil
+      pendingOpenSettings = false
+      emitToWeb(event: "restoreLastAnnotation", payload: ["dataUrl": restoreURL.absoluteString])
+    } else if pendingOpenSettings {
+      pendingOpenSettings = false
+      emitToWeb(event: "openSettings", payload: [:])
+    } else if panel.isVisible && panel.isScreenAnnotationMode {
       emitToWeb(event: "panelShown", payload: [:])
       lockTabletForCurrentPanel()
+    }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    webLoaded = false
+    webView.reload()
+  }
+
+  private func syncHotkeyForApp(_ app: NSRunningApplication?) {
+    guard let mgr = hotkeyManager else { return }
+    let yield = shouldYieldGlobalHotkey(
+      keyCode: currentHotkeyCode,
+      modifiers: currentHotkeyMods,
+      frontmostBundleID: app?.bundleIdentifier,
+      panelIsKeyWindow: panel?.isKeyWindow ?? false
+    )
+    if yield {
+      mgr.suspend()
+    } else {
+      _ = mgr.resume()
     }
   }
 
@@ -258,6 +318,15 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
     _ = mgr.register(keyCode: currentHotkeyCode, modifiers: currentHotkeyMods)
     self.hotkeyManager = mgr
+    workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] notification in
+      let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      self?.syncHotkeyForApp(app)
+    }
+    syncHotkeyForApp(NSWorkspace.shared.frontmostApplication)
   }
 
   private func loadInitialPrefsFromDisk() {
@@ -303,7 +372,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   }
 
   private func lockTabletForCurrentPanel(insets: (left: Double, top: Double, width: Double, height: Double)? = nil) {
-    guard panel.isVisible else { return }
+    guard panel.isVisible, panel.isKeyWindow, panel.isScreenAnnotationMode, !isHidingPanel, !tabletSuspendedForSettings else { return }
     let contentSize = panel.contentRect(forFrameRect: panel.frame).size
     let defaultTop = panel.isScreenAnnotationMode ? 0 : topbarHeightPx
     let left = insets?.left ?? 0
@@ -316,20 +385,26 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
   }
 
+  private func requestScreenAnnotation() {
+    guard webLoaded else {
+      pendingScreenAnnotation = true
+      return
+    }
+    emitToWeb(event: "startScreenAnnotation", payload: [:])
+  }
+
   func togglePanel() {
     if isCapturingScreen { return }
+    ensurePanel()
     if panel.isVisible && NSApp.isActive {
-      if !panel.isScreenAnnotationMode && webLoaded {
-        emitToWeb(event: "startScreenAnnotation", payload: [:])
-      } else {
-        hidePanel()
-      }
+      hidePanel()
     } else {
-      showPanel()
+      requestScreenAnnotation()
     }
   }
 
-  func showPanel() {
+  private func showSettingsPanel() {
+    ensurePanel()
     if let front = NSWorkspace.shared.frontmostApplication,
       front.bundleIdentifier != Bundle.main.bundleIdentifier
     {
@@ -337,27 +412,29 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     if !panel.isScreenAnnotationMode {
-      if !hasPositionedPanel {
-        centerPanelOnActiveScreen()
-        hasPositionedPanel = true
-      } else if let currentScreen = activeScreenForCursor()?.visibleFrame,
-        !currentScreen.intersects(panel.frame)
-      {
-        centerPanelOnActiveScreen()
-      }
+      panel.setContentSize(NSSize(width: 780, height: 500))
+      centerPanelOnActiveScreen()
     }
 
     lastShownAt = Date()
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
     panel.orderFrontRegardless()
+    _ = hotkeyManager?.resume()
 
-    // Immediately lock the tablet to this panel's screen rect without waiting for JS round-trip
-    lockTabletForCurrentPanel()
-    emitToWeb(event: "panelShown", payload: [:])
+    if webLoaded {
+      emitToWeb(event: "openSettings", payload: [:])
+    } else {
+      pendingOpenSettings = true
+    }
   }
 
   func hidePanel() {
+    guard panel != nil, !isHidingPanel else { return }
+    pendingOpenSettings = false
+    pendingScreenAnnotation = false
+    isHidingPanel = true
+    defer { isHidingPanel = false }
     pendingMoveSync?.cancel()
     pendingMoveSync = nil
     tabletManager.unlock { [weak self] status in
@@ -365,8 +442,10 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
     emitToWeb(event: "panelHidden", payload: [:])
     panel.orderOut(nil)
+    exitScreenAnnotationMode()
     if let prev = previousApp, !prev.isTerminated {
       prev.activate(options: [])
+      syncHotkeyForApp(prev)
     }
   }
 
@@ -374,14 +453,32 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     togglePanel()
   }
 
-  @objc private func handleScreenAnnotateMenu() {
-    guard webLoaded else { return }
-    emitToWeb(event: "startScreenAnnotation", payload: [:])
+  @objc private func handleRestoreLastMenu() {
+    guard !isCapturingScreen, canRestoreLast else { return }
+    ensurePanel()
+    guard let restoredURL = assets.restoreArchivedCapture() else { return }
+    let targetScreen =
+      lastSessionDisplayID.flatMap { id in
+        NSScreen.screens.first(where: { displayID(for: $0) == id })
+      } ?? activeScreenForCursor()
+    guard let screen = targetScreen else { return }
+    if !panel.isVisible,
+      let front = NSWorkspace.shared.frontmostApplication,
+      front.bundleIdentifier != Bundle.main.bundleIdentifier
+    {
+      previousApp = front
+    }
+    sessionHasContent = true
+    enterScreenAnnotationMode(on: screen)
+    if webLoaded {
+      emitToWeb(event: "restoreLastAnnotation", payload: ["dataUrl": restoredURL.absoluteString])
+    } else {
+      pendingRestoreURL = restoredURL
+    }
   }
 
   @objc private func handleOpenSettingsMenu() {
-    showPanel()
-    emitToWeb(event: "openSettings", payload: [:])
+    showSettingsPanel()
   }
 
   private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
@@ -391,6 +488,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   private func enterScreenAnnotationMode(on screen: NSScreen) {
     pendingMoveSync?.cancel()
     pendingMoveSync = nil
+    tabletSuspendedForSettings = false
+    lastSessionDisplayID = displayID(for: screen)
     panel.isScreenAnnotationMode = true
     panel.styleMask = [.borderless]
     panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
@@ -404,10 +503,20 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
     panel.orderFrontRegardless()
+    // Becoming key and changing the frame both schedule the same lock.
+    pendingMoveSync?.cancel()
     lockTabletForCurrentPanel(insets: (0, 0, Double(screen.frame.width), Double(screen.frame.height)))
   }
 
-  private func exitScreenAnnotationMode() {
+  private func exitScreenAnnotationMode(archiveIfContent: Bool = true) {
+    if archiveIfContent && sessionHasContent {
+      assets.archiveCapture()
+      canRestoreLast = true
+      restoreLastMenuItem?.isEnabled = true
+    } else {
+      assets.clearCapture()
+    }
+    sessionHasContent = false
     guard panel.isScreenAnnotationMode else { return }
     pendingMoveSync?.cancel()
     pendingMoveSync = nil
@@ -424,10 +533,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     panel.contentView?.wantsLayer = true
     panel.contentView?.layer?.cornerRadius = 12
     panel.contentView?.layer?.masksToBounds = true
-    if let saved = savedPanelFrame {
-      panel.setFrame(saved, display: true)
-      savedPanelFrame = nil
-    }
+    panel.setContentSize(NSSize(width: 780, height: 500))
     webView.frame = panel.contentView?.bounds ?? NSRect(origin: .zero, size: panel.frame.size)
     if panel.isVisible {
       lockTabletForCurrentPanel()
@@ -436,18 +542,16 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
   private func captureActiveScreen(reqId: String) {
     guard !isCapturingScreen else {
-      resolveToWeb(reqId: reqId, ok: false, payload: "正在截取屏幕")
+      resolveToWeb(reqId: reqId, ok: false, payload: "正在截取屏幕，稍候再试")
       return
     }
     guard let targetScreen = activeScreenForCursor() else {
-      resolveToWeb(reqId: reqId, ok: false, payload: "未找到可用屏幕")
+      resolveToWeb(reqId: reqId, ok: false, payload: "未找到可用屏幕，检查显示器连接后重试")
       return
     }
 
     let wasVisible = panel.isVisible
-    if !panel.isScreenAnnotationMode && wasVisible {
-      savedPanelFrame = panel.frame
-    }
+    let wasScreenMode = panel.isScreenAnnotationMode
     if !wasVisible,
       let front = NSWorkspace.shared.frontmostApplication,
       front.bundleIdentifier != Bundle.main.bundleIdentifier
@@ -465,7 +569,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       panel.orderOut(nil)
     }
 
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+    DispatchQueue.main.asyncAfter(deadline: .now() + (wasVisible ? 0.1 : 0)) { [weak self] in
       guard let self else { return }
       self.performScreenCapture(
         displayID: targetDisplayID,
@@ -478,16 +582,26 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
           self.isCapturingScreen = false
           switch result {
           case .success(let captured):
+            self.sessionHasContent = false
+            let url = self.assets.storeCapture(captured.png)
             self.enterScreenAnnotationMode(on: targetScreen)
-            self.resolveToWeb(reqId: reqId, ok: true, payload: captured.toDictionary())
+            self.resolveToWeb(reqId: reqId, ok: true, payload: captured.toDictionary(imageURL: url))
           case .failure(let error):
-            if wasVisible {
+            self.resolveToWeb(reqId: reqId, ok: false, payload: error.message)
+            if wasVisible && wasScreenMode {
               self.lastShownAt = Date()
               NSApp.activate(ignoringOtherApps: true)
               self.panel.makeKeyAndOrderFront(nil)
               self.lockTabletForCurrentPanel()
+            } else {
+              let alert = NSAlert()
+              alert.alertStyle = .warning
+              alert.messageText = "无法开始屏幕批注"
+              alert.informativeText = error.message
+              alert.addButton(withTitle: "知道了")
+              NSApp.activate(ignoringOtherApps: true)
+              alert.runModal()
             }
-            self.resolveToWeb(reqId: reqId, ok: false, payload: error.message)
           }
         }
       }
@@ -510,7 +624,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             displayID.flatMap { id in content.displays.first(where: { $0.displayID == id }) }
             ?? content.displays.first
           guard let display = matchedDisplay else {
-            completion(.failure(ScreenCaptureError(message: "未找到可用屏幕")))
+            completion(.failure(ScreenCaptureError(message: "未找到可用屏幕，检查显示器连接后重试")))
             return
           }
           let bundleID = Bundle.main.bundleIdentifier
@@ -532,13 +646,13 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
           )
           let rep = NSBitmapImageRep(cgImage: cgImage)
           guard let pngData = rep.representation(using: .png, properties: [:]) else {
-            completion(.failure(ScreenCaptureError(message: "截图编码失败")))
+            completion(.failure(ScreenCaptureError(message: "无法编码截图，重试一次")))
             return
           }
           completion(
             .success(
               ScreenCapturePayload(
-                dataUrl: "data:image/png;base64,\(pngData.base64EncodedString())",
+                png: pngData,
                 width: Double(screenFrame.width),
                 height: Double(screenFrame.height),
                 pixelWidth: cgImage.width,
@@ -556,12 +670,12 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             completion(
               .failure(
                 ScreenCaptureError(
-                  message: "需要「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
+                  message: "需要「屏幕录制」权限，在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
                 )
               )
             )
           } else {
-            completion(.failure(ScreenCaptureError(message: "屏幕截取失败：\(error.localizedDescription)")))
+            completion(.failure(ScreenCaptureError(message: "无法截取屏幕，检查屏幕录制权限后重试")))
           }
         }
       }
@@ -584,7 +698,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         try proc.run()
         proc.waitUntilExit()
       } catch {
-        completion(.failure(ScreenCaptureError(message: "屏幕截取失败：\(error.localizedDescription)")))
+        completion(.failure(ScreenCaptureError(message: "无法截取屏幕，检查屏幕录制权限后重试")))
         return
       }
       guard proc.terminationStatus == 0,
@@ -598,7 +712,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         completion(
           .failure(
             ScreenCaptureError(
-              message: "需要「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
+              message: "需要「屏幕录制」权限，在系统设置 → 隐私与安全性 → 屏幕录制中允许 QuickInk 后重试"
             )
           )
         )
@@ -607,7 +721,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       completion(
         .success(
           ScreenCapturePayload(
-            dataUrl: "data:image/png;base64,\(pngData.base64EncodedString())",
+            png: pngData,
             width: Double(screenFrame.width),
             height: Double(screenFrame.height),
             pixelWidth: cgImage.width,
@@ -627,10 +741,20 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
   // MARK: - NSWindowDelegate
 
+  func windowDidBecomeKey(_ notification: Notification) {
+    // Activation may finish after entering screen annotation mode.
+    _ = hotkeyManager?.resume()
+    schedulePanelBoundsRelock()
+  }
+
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    schedulePanelBoundsRelock()
+  }
+
   func windowDidResignKey(_ notification: Notification) {
-    if isCapturingScreen { return }
+    if isCapturingScreen || isHidingPanel { return }
     // Brief grace window right after summoning while OTD finishes switching displays
-    if Date().timeIntervalSince(lastShownAt) < 0.85 {
+    if panel.isVisible && Date().timeIntervalSince(lastShownAt) < 0.85 {
       NSApp.activate(ignoringOtherApps: true)
       panel.makeKeyAndOrderFront(nil)
       return
@@ -638,12 +762,14 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     if !isPinned && panel.isVisible {
       hidePanel()
     } else {
+      pendingMoveSync?.cancel()
       tabletManager.unlock()
+      syncHotkeyForApp(NSWorkspace.shared.frontmostApplication)
     }
   }
 
   private func schedulePanelBoundsRelock() {
-    guard panel.isVisible else { return }
+    guard panel?.isVisible == true, panel.isScreenAnnotationMode, panel.isKeyWindow, !tabletSuspendedForSettings else { return }
     pendingMoveSync?.cancel()
     let work = DispatchWorkItem { [weak self] in
       self?.lockTabletForCurrentPanel()
@@ -698,6 +824,10 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     let payload = (body["payload"] as? [String: Any]) ?? [:]
 
     switch cmd {
+    case "ready":
+      webAppReady()
+      resolveToWeb(reqId: reqId, ok: true, payload: [:])
+
     case "loadConfig":
       var cfg: [String: Any] = [:]
       if let data = try? Data(contentsOf: configFileURL),
@@ -722,7 +852,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let keyCode = (hk["keyCode"] as? NSNumber)?.uint32Value,
         let modifiers = (hk["modifiers"] as? NSNumber)?.uint32Value
       else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "无效的快捷键参数")
+        resolveToWeb(reqId: reqId, ok: false, payload: "快捷键无效，换一个组合键重试")
         return
       }
       let label = (hk["label"] as? String) ?? currentHotkeyLabel
@@ -730,11 +860,12 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         currentHotkeyCode = keyCode
         currentHotkeyMods = modifiers
         currentHotkeyLabel = label
-        toggleMenuItem?.title = "显示 / 隐藏画板 (\(label))"
-        statusItem?.button?.toolTip = "QuickInk (\(label))"
+        toggleMenuItem?.title = "屏幕批注（\(label)）"
+        statusItem?.button?.toolTip = "QuickInk（\(label)）"
+        syncHotkeyForApp(NSWorkspace.shared.frontmostApplication)
         resolveToWeb(reqId: reqId, ok: true, payload: [:])
       } else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "快捷键 \(label) 可能已被其他应用占用")
+        resolveToWeb(reqId: reqId, ok: false, payload: "快捷键 \(label) 已被其他应用占用，换一个组合键重试")
       }
 
     case "setLaunchAtLogin":
@@ -747,7 +878,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       guard let base64 = payload["pngBase64"] as? String,
         let pngData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters)
       else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "无效的 PNG 数据")
+        resolveToWeb(reqId: reqId, ok: false, payload: "图片数据无效，重试一次")
         return
       }
       let pb = NSPasteboard.general
@@ -760,7 +891,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     case "copyText":
       guard let text = payload["text"] as? String else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "缺少文本")
+        resolveToWeb(reqId: reqId, ok: false, payload: "没有可复制的文字")
         return
       }
       let pb = NSPasteboard.general
@@ -768,11 +899,58 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       pb.setString(text, forType: .string)
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
 
+    case "readText":
+      let pb = NSPasteboard.general
+      let text = pb.string(forType: .string) ?? ""
+      let html = pb.string(forType: .html) ?? ""
+      resolveToWeb(reqId: reqId, ok: true, payload: ["text": text, "html": html])
+
+    case "readClipboard":
+      let clipPb = NSPasteboard.general
+      let clipText = clipPb.string(forType: .string) ?? ""
+      let clipHtml = clipPb.string(forType: .html) ?? ""
+      let trimmedText = clipText.trimmingCharacters(in: .whitespacesAndNewlines)
+      let htmlHasImg = clipHtml.range(of: "<img", options: .caseInsensitive) != nil
+
+      var rawImageData: Data?
+      if let png = clipPb.data(forType: .png) {
+        rawImageData = png
+      } else if let tiff = clipPb.data(forType: .tiff), (trimmedText.isEmpty || htmlHasImg) {
+        rawImageData = tiff
+      } else if let urls = clipPb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+        let firstURL = urls.first
+      {
+        let ext = firstURL.pathExtension.lowercased()
+        let isImageFile = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"].contains(ext)
+        if isImageFile && (trimmedText.isEmpty || trimmedText == firstURL.lastPathComponent) {
+          rawImageData = try? Data(contentsOf: firstURL)
+        }
+      }
+
+      if let data = rawImageData, let encoded = encodeClipboardImagePayload(data) {
+        var result = encoded
+        result["text"] = clipText
+        result["html"] = clipHtml
+        resolveToWeb(reqId: reqId, ok: true, payload: result)
+      } else {
+        resolveToWeb(
+          reqId: reqId,
+          ok: true,
+          payload: [
+            "imageDataUrl": NSNull(),
+            "imageWidth": 0,
+            "imageHeight": 0,
+            "text": clipText,
+            "html": clipHtml,
+          ]
+        )
+      }
+
     case "savePng":
       guard let base64 = payload["pngBase64"] as? String,
         let pngData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters)
       else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "无效的 PNG 数据")
+        resolveToWeb(reqId: reqId, ok: false, payload: "图片数据无效，重试一次")
         return
       }
       let desktop =
@@ -787,7 +965,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         try pngData.write(to: fileURL, options: .atomic)
         resolveToWeb(reqId: reqId, ok: true, payload: ["path": fileURL.path])
       } catch {
-        resolveToWeb(reqId: reqId, ok: false, payload: "保存失败：\(error.localizedDescription)")
+        resolveToWeb(reqId: reqId, ok: false, payload: "无法保存到桌面，检查桌面写入权限后重试")
       }
 
     case "runOcr":
@@ -795,7 +973,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let pngData = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
         let image = makeCGImage(from: pngData)
       else {
-        resolveToWeb(reqId: reqId, ok: false, payload: "无效的识别图片")
+        resolveToWeb(reqId: reqId, ok: false, payload: "无法读取待识别图片，重试一次")
         return
       }
       let langs = (payload["languages"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? ["zh-Hans", "en-US"]
@@ -806,7 +984,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
           let result = try recognizeHandwriting(
             image: image,
             languages: langs,
-            usesLanguageCorrection: correction
+            usesLanguageCorrection: correction,
+            preferCpuOnly: false
           )
           let ms = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
           DispatchQueue.main.async {
@@ -823,13 +1002,13 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
           }
         } catch {
           DispatchQueue.main.async {
-            self?.resolveToWeb(reqId: reqId, ok: false, payload: "手写识别失败：\(error.localizedDescription)")
+            self?.resolveToWeb(reqId: reqId, ok: false, payload: "无法识别手写文字，重试一次")
           }
         }
       }
 
     case "lockTablet":
-      guard panel.isVisible,
+      guard panel.isVisible, panel.isScreenAnnotationMode, panel.isKeyWindow, !panel.inLiveResize,
         let insets = payload["canvasInsets"] as? [String: Any],
         let left = (insets["left"] as? NSNumber)?.doubleValue,
         let top = (insets["top"] as? NSNumber)?.doubleValue,
@@ -841,6 +1020,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         resolveToWeb(reqId: reqId, ok: true, payload: TabletStatusSnapshot(available: false, locked: false, backend: nil, deviceName: nil, error: nil).toDictionary())
         return
       }
+      tabletSuspendedForSettings = false
       let rotation = (payload["rotation"] as? NSNumber)?.intValue ?? tabletRotation
       let lockAspect = (payload["lockAspectRatio"] as? NSNumber)?.boolValue ?? tabletAspectLock
       tabletRotation = rotation
@@ -851,6 +1031,8 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       }
 
     case "unlockTablet":
+      tabletSuspendedForSettings = true
+      pendingMoveSync?.cancel()
       tabletManager.unlock { [weak self] status in
         self?.resolveToWeb(reqId: reqId, ok: true, payload: status.toDictionary())
       }
@@ -863,11 +1045,23 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     case "captureScreen":
       captureActiveScreen(reqId: reqId)
 
+    case "setHasContent":
+      if panel.isScreenAnnotationMode {
+        sessionHasContent = (payload["hasContent"] as? Bool) ?? sessionHasContent
+      }
+      resolveToWeb(reqId: reqId, ok: true, payload: [:])
+
     case "exitScreenMode":
+      if let hasContent = payload["hasContent"] as? Bool {
+        sessionHasContent = hasContent
+      }
       exitScreenAnnotationMode()
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
 
     case "hideWindow":
+      if let hasContent = payload["hasContent"] as? Bool {
+        sessionHasContent = hasContent
+      }
       hidePanel()
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
 
@@ -882,7 +1076,7 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
       resolveToWeb(reqId: reqId, ok: true, payload: [:])
 
     default:
-      resolveToWeb(reqId: reqId, ok: false, payload: "未知指令：\(cmd)")
+      resolveToWeb(reqId: reqId, ok: false, payload: "不支持此操作，重启 QuickInk 后重试")
     }
   }
 
@@ -899,6 +1093,60 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     )
   }
 
+  private func encodeClipboardImagePayload(_ data: Data) -> [String: Any]? {
+    guard let nsImage = NSImage(data: data),
+      let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    else { return nil }
+
+    let rawW = Double(cgImage.width)
+    let rawH = Double(cgImage.height)
+    guard rawW > 0, rawH > 0 else { return nil }
+
+    let maxDim = 1600.0
+    let scale = min(1.0, maxDim / max(rawW, rawH))
+    let outW = max(1, Int((rawW * scale).rounded()))
+    let outH = max(1, Int((rawH * scale).rounded()))
+
+    let finalCGImage: CGImage
+    if scale < 1.0,
+      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+      let ctx = CGContext(
+        data: nil,
+        width: outW,
+        height: outH,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    {
+      ctx.interpolationQuality = .high
+      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+      finalCGImage = ctx.makeImage() ?? cgImage
+    } else {
+      finalCGImage = cgImage
+    }
+
+    let rep = NSBitmapImageRep(cgImage: finalCGImage)
+    if let png = rep.representation(using: .png, properties: [:]), png.count <= 2_700_000 {
+      return [
+        "imageDataUrl": "data:image/png;base64,\(png.base64EncodedString())",
+        "imageWidth": finalCGImage.width,
+        "imageHeight": finalCGImage.height,
+      ]
+    }
+    if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]),
+      jpeg.count <= 2_700_000
+    {
+      return [
+        "imageDataUrl": "data:image/jpeg;base64,\(jpeg.base64EncodedString())",
+        "imageWidth": finalCGImage.width,
+        "imageHeight": finalCGImage.height,
+      ]
+    }
+    return nil
+  }
+
   private func jsonStringLiteral(_ value: String) -> String {
     if let data = try? JSONSerialization.data(withJSONObject: [value]),
       let arr = String(data: data, encoding: .utf8),
@@ -910,7 +1158,6 @@ final class QuickInkAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
   }
 
   private func resolveToWeb(reqId: String, ok: Bool, payload: Any) {
-    guard webLoaded else { return }
     let serialized: String
     if JSONSerialization.isValidJSONObject(payload),
       let data = try? JSONSerialization.data(withJSONObject: payload),

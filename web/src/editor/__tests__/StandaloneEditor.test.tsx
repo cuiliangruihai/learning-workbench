@@ -49,8 +49,8 @@ describe("独立 Markdown", () => {
     for (const label of ["预览", "阅读", "源码", "插入工作台", "保存", "另存为"]) {
       expect(screen.queryByRole("button", { name: label })).toBeNull();
     }
-    expect(button("新建")).toBeVisible();
-    expect(button("打开")).toBeVisible();
+    expect(button("新建笔记")).toBeVisible();
+    expect(button("打开文件")).toBeVisible();
   });
 
   it("已打开的文件自动保存，失败时暂停重试直到下次编辑", async () => {
@@ -177,8 +177,8 @@ describe("独立 Markdown", () => {
       vi.fn().mockRejectedValue(new DOMException("cancel", "AbortError")),
     );
     render(<StandaloneEditor />);
-    fireEvent.click(button("打开"));
-    await waitFor(() => expect(button("打开")).toBeEnabled());
+    fireEvent.click(button("打开文件"));
+    await waitFor(() => expect(button("打开文件")).toBeEnabled());
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.change(screen.getByTestId("live-surface"), { target: { value: "这段还没保存" } });
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
@@ -209,7 +209,7 @@ describe("独立窗口", () => {
     act(() => {
       owner.dispatchEvent(new Event("pagehide"));
     });
-    expect(button("另存为")).toBeVisible();
+    expect(button("另存副本")).toBeVisible();
     expect(screen.getByTestId("live-surface")).toHaveValue("未保存的草稿");
     expect(session.release).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);

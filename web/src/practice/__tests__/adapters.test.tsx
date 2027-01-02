@@ -116,7 +116,7 @@ describe("practice adapters and sketch canvas", () => {
     const { rerender } = render(<ChoiceRenderer {...baseProps} />);
     // Eliminate option A then pick B via keyboard
     fireEvent.click(screen.getByRole("button", { name: "排除选项 A" }));
-    expect(screen.getByRole("button", { name: "排除选项 A" })).toHaveClass("is-active");
+    expect(screen.getByRole("button", { name: "恢复选项 A" })).toHaveClass("is-active");
     fireEvent.keyDown(window, { key: "2" });
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -134,7 +134,7 @@ describe("practice adapters and sketch canvas", () => {
     rerender(<ChoiceRenderer {...baseProps} question={multiQ} onAutoGradeSubmit={multiSubmit} />);
     fireEvent.click(screen.getByText("冒泡"));
     fireEvent.keyDown(window, { key: "B" });
-    fireEvent.click(screen.getByRole("button", { name: /确认提交（已选 AB）/ }));
+    fireEvent.click(screen.getByRole("button", { name: /核对答案（已选 AB）/ }));
     expect(multiSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
         userAnswer: "AB",
@@ -248,8 +248,8 @@ describe("practice adapters and sketch canvas", () => {
       },
     };
     rerender(<FillRenderer {...sharedProps} question={qOutput} onAutoGradeSubmit={onOutput} />);
-    fireEvent.change(screen.getByPlaceholderText("程序输出"), { target: { value: "42" } });
-    fireEvent.click(screen.getByRole("button", { name: "提交核对" }));
+    fireEvent.change(screen.getByLabelText("输出结果"), { target: { value: "42" } });
+    fireEvent.click(screen.getByRole("button", { name: "核对答案" }));
     expect(onOutput).toHaveBeenCalledWith(
       expect.objectContaining({ gradeResult: expect.objectContaining({ outcome: "correct" }) }),
     );
@@ -267,7 +267,7 @@ describe("practice adapters and sketch canvas", () => {
       },
     };
     rerender(<FillRenderer {...sharedProps} question={qTable} onAutoGradeSubmit={onTable} />);
-    const cell = screen.getByLabelText("表格空格 c1");
+    const cell = screen.getByLabelText("值 第 1 行");
     fireEvent.change(cell, { target: { value: "O(1)" } });
     fireEvent.keyDown(cell, { key: "Enter" });
     expect(onTable).toHaveBeenCalledWith(
@@ -279,16 +279,16 @@ describe("practice adapters and sketch canvas", () => {
     {
       mode: "drill",
       ratingMode: "two",
-      labels: ["独立做出", "部分做出", "卡住 · 不会"],
+      labels: ["独立做出", "部分做出", "不会"],
       ratings: [3, 2, 1],
     },
     {
       mode: "drill",
       ratingMode: "four",
-      labels: ["独立做出", "部分做出", "卡住 · 不会"],
+      labels: ["独立做出", "部分做出", "不会"],
       ratings: [3, 2, 1],
     },
-    { mode: "fsrs", ratingMode: "two", labels: ["没记住 · 重来", "记住了"], ratings: [1, 3] },
+    { mode: "fsrs", ratingMode: "two", labels: ["重来", "记得"], ratings: [1, 3] },
     {
       mode: "fsrs",
       ratingMode: "four",
@@ -349,7 +349,7 @@ describe("practice adapters and sketch canvas", () => {
 
     const { rerender } = render(<QaMainRenderer {...baseQaProps} question={compactQ} />);
     fireEvent.click(screen.getByRole("button", { name: "切换反向" }));
-    fireEvent.click(screen.getByRole("button", { name: "显示参考答案 (Space)" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看原题（Space）" }));
     rerender(<QaMainRenderer {...baseQaProps} question={compactQ} revealed />);
     fireEvent.click(screen.getByRole("button", { name: /简单/ }));
     expect(baseQaProps.onSelfGrade).toHaveBeenCalledWith(
@@ -376,10 +376,10 @@ describe("practice adapters and sketch canvas", () => {
       </>,
     );
     fireEvent.click(screen.getByRole("button", { name: "公式预览" }));
-    fireEvent.click(screen.getByRole("button", { name: "手写草稿板" }));
+    fireEvent.click(screen.getByRole("button", { name: "演草纸" }));
     expect(screen.getByTestId("math-ink-board")).toBeInTheDocument();
     expect(screen.getByTestId("ink-canvas-stage")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "代码 (ts)" }));
+    fireEvent.click(screen.getByRole("button", { name: "代码（ts）" }));
 
     // Multi-part QA
     const multiQ: QuestionItem<"qa"> = {
@@ -400,7 +400,7 @@ describe("practice adapters and sketch canvas", () => {
         <QaWorkspaceRenderer {...baseQaProps} question={multiQ} />
       </>,
     );
-    expect(screen.getByText(/分问作答 \(2\)/)).toBeInTheDocument();
+    expect(screen.getByText(/分问作答（2）/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /展开全部答案/ }));
     expect(screen.getByText("答一")).toBeInTheDocument();
   });

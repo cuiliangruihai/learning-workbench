@@ -3,6 +3,9 @@ name = "mw-vault"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 mw-core = { path = "../mw-core" }
 notify.workspace = true

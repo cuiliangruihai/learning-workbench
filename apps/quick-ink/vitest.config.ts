@@ -6,7 +6,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    pool: 'threads',
+    pool: 'vmThreads',
+    isolate: true,
     testTimeout: process.env.CI ? 15_000 : 10_000,
     expect: { requireAssertions: true },
     fileParallelism: !process.env.CI,

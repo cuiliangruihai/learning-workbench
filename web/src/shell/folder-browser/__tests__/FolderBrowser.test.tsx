@@ -32,7 +32,7 @@ describe("FolderBrowser — Navigation, Modifiers, Context Menu & Delete Confirm
       />,
     );
 
-    const upBtn = screen.getByRole("button", { name: "上级目录" }) as HTMLButtonElement;
+    const upBtn = screen.getByRole("button", { name: "返回上级目录" }) as HTMLButtonElement;
     expect(upBtn.disabled).toBe(true);
 
     await waitFor(() => {
@@ -68,11 +68,11 @@ describe("FolderBrowser — Navigation, Modifiers, Context Menu & Delete Confirm
     const list = screen.getByTestId("folder-browser-list");
     const rowButtons = [...list.querySelectorAll<HTMLButtonElement>("button.mw-fb-item")];
     expect(rowButtons[0].dataset.path).toBe("knowledge/math");
-    expect(within(list).getByLabelText("已审核")).toBeInTheDocument();
+    expect(within(list).getByLabelText("已人工审核")).toBeInTheDocument();
     expect(within(list).getByText("#math")).toBeInTheDocument();
 
     // Up button navigates to root ""
-    const upBtn = screen.getByRole("button", { name: "上级目录" }) as HTMLButtonElement;
+    const upBtn = screen.getByRole("button", { name: "返回上级目录" }) as HTMLButtonElement;
     expect(upBtn.disabled).toBe(false);
     fireEvent.click(upBtn);
     expect(onNavigate).toHaveBeenCalledWith("");
@@ -144,7 +144,7 @@ describe("FolderBrowser — Navigation, Modifiers, Context Menu & Delete Confirm
 
     // Rename from context menu
     fireEvent.contextMenu(noteRow);
-    fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重命名…" }));
     expect(onRenameRequest).toHaveBeenCalledWith(
       expect.objectContaining({ path: "knowledge/线性代数.md" }),
     );
@@ -173,7 +173,7 @@ describe("FolderBrowser — Navigation, Modifiers, Context Menu & Delete Confirm
     expect(within(dialog).getByText("knowledge/微积分.md")).toBeInTheDocument();
 
     // Cancel keeps file
-    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保留文件" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
     // Trigger via Delete key and confirm

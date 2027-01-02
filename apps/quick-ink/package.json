@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5192",
-    "build": "node --run typecheck && vite build",
+    "build": "node ../../scripts/build-frontend.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

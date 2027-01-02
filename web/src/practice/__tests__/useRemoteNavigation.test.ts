@@ -44,6 +44,8 @@ describe("useRemoteNavigation", () => {
 
     stream.emit({ id: "bad-view", view: "nope" });
     stream.emit({ id: "bad-id", view: "practice", roadmapId: "../evil" });
+    stream.emit({ id: "bad-ill-missing", view: "illustration" });
+    stream.emit({ id: "bad-ill-id", view: "illustration", pageId: "../evil" });
     stream.emit({
       id: "cmd-1",
       view: "practice",
@@ -51,6 +53,11 @@ describe("useRemoteNavigation", () => {
       refresh: true,
       roadmapId: "linear-algebra",
       milestoneId: "m-1-1-mul",
+    });
+    stream.emit({
+      id: "cmd-2",
+      view: "illustration",
+      pageId: "linear-eigen",
     });
 
     expect(received).toEqual([
@@ -62,6 +69,17 @@ describe("useRemoteNavigation", () => {
         roadmapId: "linear-algebra",
         milestoneId: "m-1-1-mul",
         startDeck: undefined,
+        pageId: undefined,
+      },
+      {
+        id: "cmd-2",
+        view: "illustration",
+        source: undefined,
+        refresh: false,
+        roadmapId: undefined,
+        milestoneId: undefined,
+        startDeck: undefined,
+        pageId: "linear-eigen",
       },
     ]);
 

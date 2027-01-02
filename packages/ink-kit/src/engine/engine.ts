@@ -1,19 +1,46 @@
 import {
+  bboxIntersects,
   buildRulerPoints,
   clamp,
+  clampScaleToBounds,
+  clampTranslationToBounds,
   computeStrokeBBox,
+  cornerPoint,
   createInkId,
   filterJitter,
-  hitTestStroke,
+  hitTestResizeCorner,
+  normalizeRect,
+  oppositeCorner,
+  pointInRect,
   PressureFilter,
   quantizeCoord,
   quantizePressure,
   snapRulerEnd,
-  splitStrokeByEraser,
   StrokeStabilizer,
-  type EraserCapsule,
+  type InkRect,
+  type ResizeCorner,
 } from './geometry';
-import { resolveInkColor } from './palette';
+import { HistoryManager } from './historyManager';
+import { createInkImageItem, translateImageItem } from './image';
+import {
+  CORNER_HIT_RADIUS_PX,
+  MAX_SELECTION_SCALE,
+  MIN_SELECTION_SCALE,
+  MOVE_COMMIT_EPSILON,
+  SELECTION_BOX_PAD_PX,
+  SELECTION_HIT_PAD_PX,
+  SelectionState,
+} from './selectionState';
+import { StrokeSpatialIndex } from './spatialIndex';
+import { createInkTextItem, translateTextItem } from './text';
+import {
+  buildShapePoints,
+  recognizeShape,
+  shapeCenter,
+  updateShapeFromPointer,
+  type RecognizedShape,
+} from './shapeRecognizer';
+import { resolveInkColor, type InkPalette } from './palette';
 import {
   InkRenderer,
   renderInkDocumentToCanvas,
@@ -23,7 +50,9 @@ import {
 } from './renderer';
 import {
   cloneInkDocument,
+  countDocumentImages,
   countDocumentStrokes,
+  countDocumentTexts,
   createEmptyInkDocument,
   createInkPage,
   DEFAULT_PAGE_HEIGHT,
@@ -37,12 +66,14 @@ import type {
   InkDocumentV1,
   InkEngineOptions,
   InkEngineState,
+  InkImageItem,
   InkPage,
   InkPageRole,
   InkPaperTemplate,
   InkPenOnlyMode,
   InkStabilizerLevel,
   InkStroke,
+  InkTextItem,
   InkTheme,
   InkTool,
 } from './types';
@@ -51,21 +82,13 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
 const MIN_PEN_WIDTH = 0.8;
 const MAX_PEN_WIDTH = 16;
-const HISTORY_LIMIT = 120;
 const EXPAND_TRIGGER_MARGIN = 260;
 const EXPAND_STEP_PX = 800;
 const MAX_PAGE_HEIGHT = 12000;
 const STROKE_ERASER_RADIUS = 10;
 const SPLIT_ERASER_RADIUS = 9;
-
-type PageCommand =
-  | { type: 'add'; stroke: InkStroke }
-  | { type: 'replace'; before: InkStroke[]; after: InkStroke[] };
-
-interface PageHistory {
-  undo: PageCommand[];
-  redo: PageCommand[];
-}
+const SHAPE_HOLD_MS = 380;
+const SHAPE_HOLD_TOLERANCE_PX = 8;
 
 type GestureMode =
   | {
@@ -73,6 +96,11 @@ type GestureMode =
       pointerId: number;
       ruler: boolean;
       sawButtonsInMove: boolean;
+      snappedShape: RecognizedShape | null;
+      baseShape: RecognizedShape | null;
+      shapeBaseDist: number;
+      holdAnchorCssX: number;
+      holdAnchorCssY: number;
     }
   | {
       kind: 'erase';
@@ -98,6 +126,48 @@ type GestureMode =
       lastCssX: number;
       lastCssY: number;
       sawButtonsInMove: boolean;
+    }
+  | {
+      kind: 'select-marquee';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      curX: number;
+      curY: number;
+      sawButtonsInMove: boolean;
+    }
+  | {
+      kind: 'select-move';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      dx: number;
+      dy: number;
+      movingStrokes: InkStroke[];
+      movingTexts: InkTextItem[];
+      movingImages: InkImageItem[];
+      startBounds: InkRect;
+      beforeStrokes: InkStroke[];
+      beforeTexts: InkTextItem[];
+      beforeImages: InkImageItem[];
+      sawButtonsInMove: boolean;
+    }
+  | {
+      kind: 'select-resize';
+      pointerId: number;
+      corner: ResizeCorner;
+      anchorX: number;
+      anchorY: number;
+      startDist: number;
+      scale: number;
+      movingStrokes: InkStroke[];
+      movingTexts: InkTextItem[];
+      movingImages: InkImageItem[];
+      startBounds: InkRect;
+      beforeStrokes: InkStroke[];
+      beforeTexts: InkTextItem[];
+      beforeImages: InkImageItem[];
+      sawButtonsInMove: boolean;
     };
 
 interface ActiveDrawState extends InkActiveStroke {
@@ -117,31 +187,6 @@ interface TouchPoint {
   cssY: number;
 }
 
-// Keep the original array for misses and for undo. Allocate only on the first hit.
-function eraseSegment(
-  strokes: InkStroke[],
-  capsule: EraserCapsule,
-  split: boolean,
-): InkStroke[] {
-  let next: InkStroke[] | undefined;
-  for (let i = 0; i < strokes.length; i++) {
-    const stroke = strokes[i];
-    if (split) {
-      const pieces = splitStrokeByEraser(stroke, capsule);
-      if (pieces !== null) {
-        next ??= strokes.slice(0, i);
-        for (const piece of pieces) next.push(piece);
-        continue;
-      }
-    } else if (hitTestStroke(stroke, capsule)) {
-      next ??= strokes.slice(0, i);
-      continue;
-    }
-    next?.push(stroke);
-  }
-  return next ?? strokes;
-}
-
 /**
  * Pure TypeScript, zero-React ink engine driving the 4-layer canvas stack.
  * Hot drawing paths avoid React callbacks, JSON serialization, and bitmap exports.
@@ -158,6 +203,10 @@ export class InkEngine {
   }) => void;
 
   private theme: InkTheme;
+  private readonly paletteOverrides: Partial<
+    Record<InkTheme, Partial<InkPalette>>
+  >;
+  private readonly showExtensionCue?: boolean;
   private tool: InkTool;
   private color: InkColorRole;
   private penWidth: number;
@@ -165,6 +214,7 @@ export class InkEngine {
   private penOnlyMode: InkPenOnlyMode;
   private barrelAction: InkBarrelAction;
   private readonly requireTipContactForBarrelEraser: boolean;
+  private readonly quickShape: boolean;
   private stabilizer: InkStabilizerLevel;
   private canvasLocked: boolean;
   private readonly singlePage: boolean;
@@ -185,7 +235,9 @@ export class InkEngine {
     'eraser-stroke';
 
   private doc: InkDocumentV1;
-  private historyByPage = new Map<string, PageHistory>();
+  private readonly history = new HistoryManager();
+  private readonly selection = new SelectionState();
+  private readonly strokeIndexByPage = new Map<string, StrokeSpatialIndex>();
 
   private gesture: GestureMode | null = null;
   private pendingStylusErase: {
@@ -208,11 +260,14 @@ export class InkEngine {
   private activeRaf: number | null = null;
   private overlayRaf: number | null = null;
   private fullRaf: number | null = null;
+  private shapeTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
   constructor(container: HTMLElement, options: InkEngineOptions = {}) {
     this.container = container;
     this.theme = options.theme ?? 'light';
+    this.paletteOverrides = options.palettes ?? {};
+    this.showExtensionCue = options.showExtensionCue;
     this.tool = options.initialTool ?? 'pen';
     this.color = options.initialColor ?? 'ink';
     this.penWidth = clamp(
@@ -225,6 +280,7 @@ export class InkEngine {
     this.barrelAction = options.barrelAction ?? 'eraser';
     this.requireTipContactForBarrelEraser =
       options.requireTipContactForBarrelEraser ?? false;
+    this.quickShape = options.quickShape ?? true;
     this.stabilizer = options.stabilizer ?? 'smooth';
     this.canvasLocked = options.canvasLocked ?? false;
     this.singlePage = options.singlePage ?? false;
@@ -261,7 +317,6 @@ export class InkEngine {
 
   getState(): InkEngineState {
     const page = this.getActivePage();
-    const hist = this.getHistory(page.id);
     return {
       tool: this.tool,
       color: this.color,
@@ -276,8 +331,8 @@ export class InkEngine {
       zoom: this.zoom,
       panX: this.panX,
       panY: this.panY,
-      canUndo: hist.undo.length > 0,
-      canRedo: hist.redo.length > 0,
+      canUndo: this.history.canUndo(page.id),
+      canRedo: this.history.canRedo(page.id),
       activePageId: page.id,
       pages: this.doc.pages.map((p) => ({
         id: p.id,
@@ -286,6 +341,16 @@ export class InkEngine {
         strokeCount: p.strokes.length,
       })),
       totalStrokes: countDocumentStrokes(this.doc),
+      totalTexts: countDocumentTexts(this.doc),
+      totalImages: countDocumentImages(this.doc),
+      selectionCount: this.selection.count,
+      selectionScreenRect: this.selection.toScreenRect(
+        this.panX,
+        this.panY,
+        this.effectiveZoom(),
+        this.gesture?.kind === 'select-move' ||
+          this.gesture?.kind === 'select-resize',
+      ),
       isDirty: this.isDirty,
       activeModifier: this.computeActiveModifier(),
     };
@@ -297,11 +362,13 @@ export class InkEngine {
 
   loadDocument(doc: InkDocumentV1 | null): void {
     this.cancelActiveGesture();
+    this.selection.clear();
     const normalized = doc ? normalizeInkDocument(doc) : null;
     this.doc = normalized
       ? cloneInkDocument(normalized)
       : createEmptyInkDocument(this.defaultPaper, this.defaultPageDims());
-    this.historyByPage.clear();
+    this.history.clear();
+    this.strokeIndexByPage.clear();
     this.isDirty = false;
     this.zoom = 1;
     this.panX = 0;
@@ -321,6 +388,10 @@ export class InkEngine {
       this.preferredEraserKind = tool;
     }
     if (this.tool === tool) return;
+    if (this.tool === 'select' && tool !== 'select') {
+      this.cancelActiveGesture();
+      this.selection.clear();
+    }
     this.tool = tool;
     this.scheduleOverlayRender();
     this.emitState();
@@ -424,6 +495,7 @@ export class InkEngine {
     if (this.doc.activePageId === pageId) return;
     if (!this.doc.pages.some((p) => p.id === pageId)) return;
     this.cancelActiveGesture();
+    this.selection.clear();
     this.doc.activePageId = pageId;
     this.panX = 0;
     this.panY = 0;
@@ -433,6 +505,7 @@ export class InkEngine {
 
   addPage(role: InkPageRole = 'scratch', label?: string): InkPage {
     this.cancelActiveGesture();
+    this.selection.clear();
     const active = this.getActivePage();
     const nextLabel =
       label ?? DEFAULT_PAGE_LABELS[role] ?? `演草 ${this.doc.pages.length + 1}`;
@@ -469,20 +542,195 @@ export class InkEngine {
 
   clearActivePage(): void {
     this.cancelActiveGesture();
+    this.selection.clear();
     const page = this.getActivePage();
-    if (page.strokes.length === 0) return;
+    const beforeTexts = page.texts ? page.texts.slice() : [];
+    const beforeImages = page.images ? page.images.slice() : [];
+    if (
+      page.strokes.length === 0 &&
+      beforeTexts.length === 0 &&
+      beforeImages.length === 0
+    ) {
+      return;
+    }
     const before = page.strokes.slice();
     page.strokes = [];
-    this.pushCommand(page.id, { type: 'replace', before, after: [] });
+    if (beforeTexts.length > 0) page.texts = [];
+    if (beforeImages.length > 0) page.images = [];
+    this.rebuildStrokeIndex(page);
+    this.history.push(page.id, {
+      type: 'replace',
+      before,
+      after: [],
+      ...(beforeTexts.length > 0 ? { beforeTexts, afterTexts: [] } : {}),
+      ...(beforeImages.length > 0 ? { beforeImages, afterImages: [] } : {}),
+    });
     this.touchDocument();
-    this.renderer.renderCommitted(
-      this.currentViewport(),
-      page.strokes,
-      this.theme,
-    );
+    this.renderPageCommitted(page);
     this.scheduleOverlayRender();
     this.emitDocumentChange();
     this.emitState();
+  }
+
+  /** Pastes wrapped semantic-colored text onto the active page at CSS coordinates (or viewport center). */
+  addText(
+    rawText: string,
+    options?: {
+      cssX?: number;
+      cssY?: number;
+      safeTop?: number;
+      fontSize?: number;
+      maxWidth?: number;
+      color?: InkColorRole;
+      selectAfter?: boolean;
+    },
+  ): InkTextItem | null {
+    const page = this.getActivePage();
+    const cx =
+      options?.cssX !== undefined ? options.cssX : this.renderer.width * 0.5;
+    const cy =
+      options?.cssY !== undefined ? options.cssY : this.renderer.height * 0.5;
+    const rawWorld = this.cssToWorld(cx, cy);
+    const maxWidth =
+      options?.maxWidth ?? Math.min(640, Math.max(220, page.width - 40));
+    const color =
+      options?.color ?? (this.color === 'highlight' ? 'ink' : this.color);
+    const probe = createInkTextItem(rawText, rawWorld.x, rawWorld.y, {
+      fontSize: options?.fontSize,
+      maxWidth,
+      color,
+      ctx: this.renderer.getMeasureContext(),
+    });
+    if (!probe) return null;
+
+    const w = probe.bbox[2] - probe.bbox[0];
+    const h = probe.bbox[3] - probe.bbox[1];
+    const view = this.currentViewport();
+    const viewLeft = view.panX + 16;
+    const viewTop = view.panY + Math.max(12, options?.safeTop ?? 12);
+    const viewRight = view.panX + view.width / view.zoom - 16;
+    const viewBottom = view.panY + view.height / view.zoom - 16;
+    const targetX =
+      options?.cssX !== undefined ? rawWorld.x : rawWorld.x - w * 0.5;
+    const targetY =
+      options?.cssY !== undefined ? rawWorld.y : rawWorld.y - h * 0.5;
+    const clampedX = clamp(
+      targetX,
+      viewLeft,
+      Math.max(viewLeft, viewRight - w),
+    );
+    const clampedY = clamp(targetY, viewTop, Math.max(viewTop, viewBottom - h));
+    const item = translateTextItem(
+      probe,
+      clampedX - probe.x,
+      clampedY - probe.y,
+    );
+
+    this.cancelActiveGesture();
+    if (!page.texts) page.texts = [];
+    page.texts.push(item);
+    this.history.push(page.id, { type: 'add-text', text: item });
+    if (options?.selectAfter ?? this.tool === 'select') {
+      this.selection.selectSingleText(item);
+    }
+    const expanded = this.maybeExpandPageHeight(page, item.bbox[3]);
+    if (expanded) {
+      this.renderer.renderBackground(
+        this.currentViewport(),
+        page,
+        this.theme,
+        this.backgroundOptions(),
+      );
+    }
+    this.renderPageCommitted(page);
+    this.touchDocument();
+    this.emitDocumentChange();
+    this.emitState();
+    this.scheduleOverlayRender();
+    return item;
+  }
+
+  /** Pastes a base64 raster image onto the active page at CSS coordinates (or viewport center). */
+  addImage(
+    input: { src: string; width: number; height: number },
+    options?: {
+      cssX?: number;
+      cssY?: number;
+      safeTop?: number;
+      maxWidth?: number;
+      maxHeight?: number;
+      selectAfter?: boolean;
+    },
+  ): InkImageItem | null {
+    const page = this.getActivePage();
+    const cx =
+      options?.cssX !== undefined ? options.cssX : this.renderer.width * 0.5;
+    const cy =
+      options?.cssY !== undefined ? options.cssY : this.renderer.height * 0.5;
+    const rawWorld = this.cssToWorld(cx, cy);
+    const view = this.currentViewport();
+    const viewW = Math.max(120, view.width / view.zoom - 32);
+    const viewH = Math.max(120, view.height / view.zoom - 32);
+    const maxWidth =
+      options?.maxWidth ??
+      Math.min(560, Math.max(200, Math.min(page.width - 40, viewW * 0.85)));
+    const maxHeight =
+      options?.maxHeight ??
+      Math.min(480, Math.max(160, Math.min(page.height - 40, viewH * 0.78)));
+    const probe = createInkImageItem(
+      input.src,
+      rawWorld.x,
+      rawWorld.y,
+      input.width,
+      input.height,
+      { maxWidth, maxHeight },
+    );
+    if (!probe) return null;
+
+    const w = probe.width;
+    const h = probe.height;
+    const viewLeft = view.panX + 16;
+    const viewTop = view.panY + Math.max(12, options?.safeTop ?? 12);
+    const viewRight = view.panX + view.width / view.zoom - 16;
+    const viewBottom = view.panY + view.height / view.zoom - 16;
+    const targetX =
+      options?.cssX !== undefined ? rawWorld.x : rawWorld.x - w * 0.5;
+    const targetY =
+      options?.cssY !== undefined ? rawWorld.y : rawWorld.y - h * 0.5;
+    const clampedX = clamp(
+      targetX,
+      viewLeft,
+      Math.max(viewLeft, viewRight - w),
+    );
+    const clampedY = clamp(targetY, viewTop, Math.max(viewTop, viewBottom - h));
+    const item = translateImageItem(
+      probe,
+      clampedX - probe.x,
+      clampedY - probe.y,
+    );
+
+    this.cancelActiveGesture();
+    if (!page.images) page.images = [];
+    page.images.push(item);
+    this.history.push(page.id, { type: 'add-image', image: item });
+    if (options?.selectAfter ?? this.tool === 'select') {
+      this.selection.selectSingleImage(item);
+    }
+    const expanded = this.maybeExpandPageHeight(page, item.bbox[3]);
+    if (expanded) {
+      this.renderer.renderBackground(
+        this.currentViewport(),
+        page,
+        this.theme,
+        this.backgroundOptions(),
+      );
+    }
+    this.renderPageCommitted(page);
+    this.touchDocument();
+    this.emitDocumentChange();
+    this.emitState();
+    this.scheduleOverlayRender();
+    return item;
   }
 
   /** Converts a CSS-pixel rect relative to the surface into world coordinates. */
@@ -507,6 +755,127 @@ export class InkEngine {
     };
   }
 
+  /** Returns the IDs of currently selected strokes on the active page. */
+  getSelectedIds(): string[] {
+    return this.selection.getStrokeIds();
+  }
+
+  /** Clears the current box selection without modifying strokes or texts. */
+  clearSelection(): void {
+    if (
+      this.gesture?.kind === 'select-marquee' ||
+      this.gesture?.kind === 'select-move'
+    ) {
+      this.cancelActiveGesture();
+    }
+    if (this.selection.isEmpty && !this.selection.bounds) {
+      return;
+    }
+    this.selection.clear();
+    this.scheduleOverlayRender();
+    this.emitState();
+  }
+
+  /** Undoably deletes all currently selected strokes, texts, and images and clears selection. */
+  deleteSelected(): number {
+    if (this.selection.isEmpty) return 0;
+    this.cancelActiveGesture();
+    const page = this.getActivePage();
+    const { removed, command } = this.selection.deleteSelected(page);
+    if (removed === 0 || !command) return 0;
+    this.rebuildStrokeIndex(page);
+    this.history.push(page.id, command);
+    this.touchDocument();
+    this.renderPageCommitted(page);
+    this.scheduleOverlayRender();
+    this.emitDocumentChange();
+    this.emitState();
+    return removed;
+  }
+
+  /** Uniformly scales selected strokes, text blocks, and images around their selection center. */
+  scaleSelected(factor: number): boolean {
+    if (
+      !Number.isFinite(factor) ||
+      factor <= 0 ||
+      Math.abs(factor - 1) < 1e-4 ||
+      this.selection.isEmpty
+    ) {
+      return false;
+    }
+    this.cancelActiveGesture();
+    const page = this.getActivePage();
+    const { changed, command } = this.selection.scaleSelected(
+      page,
+      factor,
+      (bounds, anchorX, anchorY, desired) =>
+        this.clampSelectionScale(bounds, anchorX, anchorY, desired),
+      this.renderer.getMeasureContext(),
+    );
+    if (!changed || !command) return false;
+    this.rebuildStrokeIndex(page);
+    this.history.push(page.id, command);
+    const expanded = this.selection.bounds
+      ? this.maybeExpandPageHeight(page, this.selection.bounds[3])
+      : false;
+    if (expanded) {
+      this.renderer.renderBackground(
+        this.currentViewport(),
+        page,
+        this.theme,
+        this.backgroundOptions(),
+      );
+    }
+    this.touchDocument();
+    this.renderPageCommitted(page);
+    this.scheduleOverlayRender();
+    this.emitDocumentChange();
+    this.emitState();
+    return true;
+  }
+
+  /** Recolors all selected strokes and text items in a single undoable step. */
+  recolorSelected(color: InkColorRole): number {
+    if (
+      this.selection.strokeIds.size === 0 &&
+      this.selection.textIds.size === 0
+    ) {
+      return 0;
+    }
+    this.cancelActiveGesture();
+    const page = this.getActivePage();
+    const { changed, command } = this.selection.recolorSelected(page, color);
+    if (changed === 0 || !command) return 0;
+    this.rebuildStrokeIndex(page);
+    this.history.push(page.id, command);
+    this.touchDocument();
+    this.renderPageCommitted(page);
+    this.scheduleOverlayRender();
+    this.emitDocumentChange();
+    this.emitState();
+    return changed;
+  }
+
+  /** Duplicates the current selection offset slightly and selects the copies. */
+  duplicateSelected(): number {
+    if (this.selection.isEmpty) return 0;
+    this.cancelActiveGesture();
+    const page = this.getActivePage();
+    const { count, command } = this.selection.duplicateSelected(
+      page,
+      (bounds, dx, dy) => this.clampSelectionDelta(bounds, dx, dy),
+    );
+    if (count === 0 || !command) return 0;
+    this.rebuildStrokeIndex(page);
+    this.history.push(page.id, command);
+    this.touchDocument();
+    this.renderPageCommitted(page);
+    this.scheduleOverlayRender();
+    this.emitDocumentChange();
+    this.emitState();
+    return count;
+  }
+
   /** Undoably removes specific strokes from the active page by ID. */
   removeStrokesByIds(ids: ReadonlySet<string>): number {
     if (ids.size === 0) return 0;
@@ -517,13 +886,11 @@ export class InkEngine {
     const removed = before.length - after.length;
     if (removed === 0) return 0;
     page.strokes = after;
-    this.pushCommand(page.id, { type: 'replace', before, after });
+    this.rebuildStrokeIndex(page);
+    this.selection.prune(page);
+    this.history.push(page.id, { type: 'replace', before, after });
     this.touchDocument();
-    this.renderer.renderCommitted(
-      this.currentViewport(),
-      page.strokes,
-      this.theme,
-    );
+    this.renderPageCommitted(page);
     this.scheduleOverlayRender();
     this.emitDocumentChange();
     this.emitState();
@@ -533,22 +900,31 @@ export class InkEngine {
   undo(): boolean {
     this.cancelActiveGesture();
     const page = this.getActivePage();
-    const hist = this.getHistory(page.id);
-    const cmd = hist.undo.pop();
+    const cmd = this.history.undo(page.id);
     if (!cmd) return false;
-    hist.redo.push(cmd);
     if (cmd.type === 'add') {
       const idx = page.strokes.findIndex((s) => s.id === cmd.stroke.id);
       if (idx !== -1) page.strokes.splice(idx, 1);
+      this.strokeIndexByPage.get(page.id)?.remove(cmd.stroke.id);
+    } else if (cmd.type === 'add-text') {
+      if (page.texts) {
+        const idx = page.texts.findIndex((t) => t.id === cmd.text.id);
+        if (idx !== -1) page.texts.splice(idx, 1);
+      }
+    } else if (cmd.type === 'add-image') {
+      if (page.images) {
+        const idx = page.images.findIndex((img) => img.id === cmd.image.id);
+        if (idx !== -1) page.images.splice(idx, 1);
+      }
     } else {
       page.strokes = cmd.before.slice();
+      if (cmd.beforeTexts) page.texts = cmd.beforeTexts.slice();
+      if (cmd.beforeImages) page.images = cmd.beforeImages.slice();
+      this.rebuildStrokeIndex(page);
     }
     this.touchDocument();
-    this.renderer.renderCommitted(
-      this.currentViewport(),
-      page.strokes,
-      this.theme,
-    );
+    this.selection.prune(page);
+    this.renderPageCommitted(page);
     this.scheduleOverlayRender();
     this.emitDocumentChange();
     this.emitState();
@@ -558,18 +934,29 @@ export class InkEngine {
   redo(): boolean {
     this.cancelActiveGesture();
     const page = this.getActivePage();
-    const hist = this.getHistory(page.id);
-    const cmd = hist.redo.pop();
+    const cmd = this.history.redo(page.id);
     if (!cmd) return false;
-    hist.undo.push(cmd);
     const view = this.currentViewport();
     if (cmd.type === 'add') {
       page.strokes.push(cmd.stroke);
+      this.strokeIndexByPage.get(page.id)?.insert(cmd.stroke);
       this.renderer.appendCommitted(view, cmd.stroke, this.theme);
+    } else if (cmd.type === 'add-text') {
+      if (!page.texts) page.texts = [];
+      page.texts.push(cmd.text);
+      this.renderPageCommitted(page, view);
+    } else if (cmd.type === 'add-image') {
+      if (!page.images) page.images = [];
+      page.images.push(cmd.image);
+      this.renderPageCommitted(page, view);
     } else {
       page.strokes = cmd.after.slice();
-      this.renderer.renderCommitted(view, page.strokes, this.theme);
+      if (cmd.afterTexts) page.texts = cmd.afterTexts.slice();
+      if (cmd.afterImages) page.images = cmd.afterImages.slice();
+      this.rebuildStrokeIndex(page);
+      this.renderPageCommitted(page, view);
     }
+    this.selection.prune(page);
     this.touchDocument();
     this.scheduleOverlayRender();
     this.emitDocumentChange();
@@ -624,6 +1011,11 @@ export class InkEngine {
     this.rulerMode = active;
     if (this.gesture?.kind === 'draw') {
       this.gesture.ruler = active;
+      if (active) {
+        this.clearShapeTimer();
+        this.gesture.snappedShape = null;
+        this.gesture.baseShape = null;
+      }
     }
     this.scheduleOverlayRender();
     this.emitState();
@@ -651,6 +1043,7 @@ export class InkEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.unbindEvents();
+    this.clearShapeTimer();
     if (this.activeRaf !== null) {
       globalThis.cancelAnimationFrame?.(this.activeRaf);
       this.activeRaf = null;
@@ -677,20 +1070,23 @@ export class InkEngine {
     );
   }
 
-  private getHistory(pageId: string): PageHistory {
-    let hist = this.historyByPage.get(pageId);
-    if (!hist) {
-      hist = { undo: [], redo: [] };
-      this.historyByPage.set(pageId, hist);
+  private getStrokeIndex(page: InkPage): StrokeSpatialIndex {
+    let idx = this.strokeIndexByPage.get(page.id);
+    if (!idx) {
+      idx = new StrokeSpatialIndex();
+      idx.rebuild(page.strokes);
+      this.strokeIndexByPage.set(page.id, idx);
     }
-    return hist;
+    return idx;
   }
 
-  private pushCommand(pageId: string, cmd: PageCommand): void {
-    const hist = this.getHistory(pageId);
-    hist.undo.push(cmd);
-    if (hist.undo.length > HISTORY_LIMIT) hist.undo.shift();
-    hist.redo = [];
+  private rebuildStrokeIndex(page: InkPage): void {
+    let idx = this.strokeIndexByPage.get(page.id);
+    if (!idx) {
+      idx = new StrokeSpatialIndex();
+      this.strokeIndexByPage.set(page.id, idx);
+    }
+    idx.rebuild(page.strokes);
   }
 
   private defaultPageDims(): { width: number; height: number } {
@@ -700,10 +1096,13 @@ export class InkEngine {
   private backgroundOptions(): {
     showExtensionCue: boolean;
     fullBleed: boolean;
+    palette?: Partial<InkPalette>;
   } {
     return {
-      showExtensionCue: !(this.singlePage && this.canvasLocked),
+      showExtensionCue:
+        this.showExtensionCue ?? !(this.singlePage && this.canvasLocked),
       fullBleed: this.fullBleed,
+      palette: this.paletteOverrides[this.theme],
     };
   }
 
@@ -874,7 +1273,12 @@ export class InkEngine {
       this.theme,
       this.backgroundOptions(),
     );
-    this.renderer.renderCommitted(view, page.strokes, this.theme);
+    this.renderPageCommitted(
+      page,
+      view,
+      this.gesture?.kind === 'select-move' ||
+        this.gesture?.kind === 'select-resize',
+    );
     this.renderActiveNow();
     this.renderOverlayNow();
   }
@@ -892,7 +1296,56 @@ export class InkEngine {
     }
   }
 
+  private renderPageCommitted(
+    page: InkPage = this.getActivePage(),
+    view: InkViewport = this.currentViewport(),
+    hideSelection = false,
+  ): void {
+    this.renderer.renderCommitted(
+      view,
+      page.strokes,
+      this.theme,
+      hideSelection ? this.selection.strokeIds : undefined,
+      page.texts,
+      hideSelection ? this.selection.textIds : undefined,
+      page.images,
+      hideSelection ? this.selection.imageIds : undefined,
+      () => {
+        if (!this.destroyed) this.renderPageCommitted();
+      },
+      this.getStrokeIndex(page),
+    );
+  }
+
   private renderActiveNow(): void {
+    if (this.gesture?.kind === 'select-move') {
+      this.renderer.renderActiveTransformed(
+        this.currentViewport(),
+        this.gesture.movingStrokes,
+        this.gesture.dx,
+        this.gesture.dy,
+        this.theme,
+        this.gesture.movingTexts,
+        undefined,
+        1,
+        this.gesture.movingImages,
+      );
+      return;
+    }
+    if (this.gesture?.kind === 'select-resize') {
+      this.renderer.renderActiveTransformed(
+        this.currentViewport(),
+        this.gesture.movingStrokes,
+        0,
+        0,
+        this.theme,
+        this.gesture.movingTexts,
+        { x: this.gesture.anchorX, y: this.gesture.anchorY },
+        this.gesture.scale,
+        this.gesture.movingImages,
+      );
+      return;
+    }
     if (!this.activeDraw) {
       this.renderer.clearActive();
       return;
@@ -912,6 +1365,12 @@ export class InkEngine {
         draw.startY,
         snapped.x,
         snapped.y,
+        draw.lastPressure,
+      );
+      predicted = [];
+    } else if (this.gesture?.kind === 'draw' && this.gesture.snappedShape) {
+      previewPoints = buildShapePoints(
+        this.gesture.snappedShape,
         draw.lastPressure,
       );
       predicted = [];
@@ -942,9 +1401,144 @@ export class InkEngine {
     }
   }
 
+  private selectionHitPadWorld(): number {
+    return SELECTION_HIT_PAD_PX / Math.max(0.25, this.effectiveZoom());
+  }
+
+  private clampSelectionDelta(
+    bounds: InkRect,
+    dx: number,
+    dy: number,
+  ): { dx: number; dy: number } {
+    if (!this.canvasLocked) return { dx, dy };
+    const page = this.getActivePage();
+    const maxW = this.singlePage
+      ? this.fitToPage
+        ? page.width
+        : Math.max(page.width, this.renderer.width)
+      : Math.max(page.width, this.renderer.width);
+    const maxH = this.singlePage
+      ? this.fitToPage
+        ? page.height
+        : Math.max(page.height, this.renderer.height)
+      : MAX_PAGE_HEIGHT;
+    return clampTranslationToBounds(bounds, dx, dy, maxW, maxH, 2);
+  }
+
+  private clampSelectionScale(
+    bounds: InkRect,
+    anchorX: number,
+    anchorY: number,
+    desired: number,
+  ): number {
+    const bw = Math.max(1, bounds[2] - bounds[0]);
+    const bh = Math.max(1, bounds[3] - bounds[1]);
+    const minDimScale = 14 / Math.max(bw, bh);
+    const minScale = Math.max(MIN_SELECTION_SCALE, Math.min(1, minDimScale));
+    if (!this.canvasLocked) {
+      return clamp(desired, minScale, MAX_SELECTION_SCALE);
+    }
+    const page = this.getActivePage();
+    const maxW = this.singlePage
+      ? this.fitToPage
+        ? page.width
+        : Math.max(page.width, this.renderer.width)
+      : Math.max(page.width, this.renderer.width);
+    const maxH = this.singlePage
+      ? this.fitToPage
+        ? page.height
+        : Math.max(page.height, this.renderer.height)
+      : MAX_PAGE_HEIGHT;
+    return clampScaleToBounds(
+      bounds,
+      anchorX,
+      anchorY,
+      desired,
+      minScale,
+      MAX_SELECTION_SCALE,
+      maxW,
+      maxH,
+      2,
+    );
+  }
+
+  private activeSelectionRect(): InkRect | null {
+    if (this.gesture?.kind === 'select-move') {
+      const [x0, y0, x1, y1] = this.gesture.startBounds;
+      return [
+        x0 + this.gesture.dx,
+        y0 + this.gesture.dy,
+        x1 + this.gesture.dx,
+        y1 + this.gesture.dy,
+      ];
+    }
+    if (this.gesture?.kind === 'select-resize') {
+      const {
+        startBounds: b,
+        anchorX: ax,
+        anchorY: ay,
+        scale: s,
+      } = this.gesture;
+      return [
+        ax + (b[0] - ax) * s,
+        ay + (b[1] - ay) * s,
+        ax + (b[2] - ax) * s,
+        ay + (b[3] - ay) * s,
+      ];
+    }
+    return this.selection.bounds;
+  }
+
   private renderOverlayNow(): void {
+    const marqueeRect =
+      this.gesture?.kind === 'select-marquee'
+        ? normalizeRect(
+            this.gesture.startX,
+            this.gesture.startY,
+            this.gesture.curX,
+            this.gesture.curY,
+          )
+        : null;
+    const selectionRect = this.activeSelectionRect();
+    const activePage = this.getActivePage();
+    const selectionHighlight = marqueeRect
+      ? this.getStrokeIndex(activePage).findInRect(marqueeRect)
+      : undefined;
+    const selectionTextHighlight = marqueeRect
+      ? [
+          ...(activePage.texts ?? [])
+            .filter((t) => bboxIntersects(t.bbox, marqueeRect))
+            .map((t) => t.bbox),
+          ...(activePage.images ?? [])
+            .filter((img) => bboxIntersects(img.bbox, marqueeRect))
+            .map((img) => img.bbox),
+        ]
+      : undefined;
+
     if (!this.hoverCss) {
-      this.renderer.renderOverlay(this.currentViewport(), null, this.theme);
+      if (selectionRect || marqueeRect) {
+        this.renderer.renderOverlay(
+          this.currentViewport(),
+          {
+            x: 0,
+            y: 0,
+            mode: 'select',
+            radius: 0,
+            color: resolveInkColor(this.color, this.theme),
+            targets: [],
+            ruler: null,
+            hideCursor: true,
+            marqueeRect,
+            selectionRect,
+            selectionHighlight,
+            selectionTextHighlight,
+          },
+          this.theme,
+          this.paletteOverrides[this.theme],
+        );
+      } else {
+        this.renderer.renderOverlay(this.currentViewport(), null, this.theme);
+      }
       return;
     }
     const { x: wx, y: wy } = this.cssToWorld(this.hoverCss.x, this.hoverCss.y);
@@ -974,6 +1568,34 @@ export class InkEngine {
               ? this.tool
               : this.preferredEraserKind;
       radius = this.eraserRadius(eraserKind === 'eraser-split');
+    } else if (this.tool === 'select') {
+      const eff = Math.max(0.25, this.effectiveZoom());
+      const corner =
+        this.gesture?.kind === 'select-resize'
+          ? this.gesture.corner
+          : selectionRect && this.gesture?.kind !== 'select-marquee'
+            ? hitTestResizeCorner(
+                wx,
+                wy,
+                selectionRect,
+                SELECTION_BOX_PAD_PX / eff,
+                CORNER_HIT_RADIUS_PX / eff,
+              )
+            : null;
+      if (corner) {
+        cursorMode =
+          corner === 'nw' || corner === 'se' ? 'resize-nwse' : 'resize-nesw';
+      } else {
+        const insideSelection =
+          selectionRect !== null &&
+          pointInRect(wx, wy, selectionRect, this.selectionHitPadWorld());
+        cursorMode =
+          this.gesture?.kind === 'select-move' ||
+          (this.gesture?.kind !== 'select-marquee' && insideSelection)
+            ? 'move'
+            : 'select';
+      }
+      radius = 6;
     } else if (this.tool === 'highlighter') {
       cursorMode = 'highlighter';
       radius = this.activeStrokeWidth('highlighter') / 2;
@@ -1014,8 +1636,14 @@ export class InkEngine {
         ruler,
         eraserKind,
         erasing: this.gesture?.kind === 'erase',
+        marqueeRect,
+        selectionRect,
+        showHandles: this.tool === 'select' && !marqueeRect,
+        selectionHighlight,
+        selectionTextHighlight,
       },
       this.theme,
+      this.paletteOverrides[this.theme],
     );
   }
 
@@ -1080,7 +1708,7 @@ export class InkEngine {
 
   private resolvePointerAction(
     e: PointerEvent,
-  ): 'pan' | 'eraser-stroke' | 'eraser-split' | 'draw' | 'reject' {
+  ): 'pan' | 'eraser-stroke' | 'eraser-split' | 'select' | 'draw' | 'reject' {
     if (this.springPan) return 'pan';
     // Middle mouse button always pans.
     if ((e.buttons & 4) !== 0 || e.button === 1) return 'pan';
@@ -1109,6 +1737,9 @@ export class InkEngine {
     }
     if (this.tool === 'eraser-stroke' || this.tool === 'eraser-split') {
       return this.tool;
+    }
+    if (this.tool === 'select') {
+      return 'select';
     }
     return 'draw';
   }
@@ -1247,6 +1878,96 @@ export class InkEngine {
       return;
     }
 
+    if (action === 'select') {
+      const rawWorld = this.cssToWorld(css.x, css.y);
+      const { x: wx, y: wy } = this.clampWorldPoint(rawWorld.x, rawWorld.y);
+      const page = this.getActivePage();
+      if (this.selection.bounds && !this.selection.isEmpty) {
+        const eff = Math.max(0.25, this.effectiveZoom());
+        const corner = hitTestResizeCorner(
+          wx,
+          wy,
+          this.selection.bounds,
+          SELECTION_BOX_PAD_PX / eff,
+          CORNER_HIT_RADIUS_PX / eff,
+        );
+        if (corner) {
+          const snap = this.selection.gatherMovingItems(page);
+          if (snap) {
+            const anchor = cornerPoint(
+              this.selection.bounds,
+              oppositeCorner(corner),
+            );
+            const startDist = Math.max(
+              10,
+              Math.hypot(wx - anchor.x, wy - anchor.y),
+            );
+            this.gesture = {
+              kind: 'select-resize',
+              pointerId: e.pointerId,
+              corner,
+              anchorX: anchor.x,
+              anchorY: anchor.y,
+              startDist,
+              scale: 1,
+              ...snap,
+              startBounds: this.selection.bounds,
+              sawButtonsInMove: false,
+            };
+            this.setDrawingAttribute(true);
+            this.renderPageCommitted(page, this.currentViewport(), true);
+            this.renderActiveNow();
+            this.emitState();
+            this.scheduleOverlayRender();
+            return;
+          }
+        }
+        if (
+          pointInRect(
+            wx,
+            wy,
+            this.selection.bounds,
+            this.selectionHitPadWorld(),
+          )
+        ) {
+          const snap = this.selection.gatherMovingItems(page);
+          if (snap) {
+            this.gesture = {
+              kind: 'select-move',
+              pointerId: e.pointerId,
+              startX: wx,
+              startY: wy,
+              dx: 0,
+              dy: 0,
+              ...snap,
+              startBounds: this.selection.bounds,
+              sawButtonsInMove: false,
+            };
+            this.setDrawingAttribute(true);
+            this.renderPageCommitted(page, this.currentViewport(), true);
+            this.renderActiveNow();
+            this.emitState();
+            this.scheduleOverlayRender();
+            return;
+          }
+        }
+      }
+      this.selection.clear();
+      this.gesture = {
+        kind: 'select-marquee',
+        pointerId: e.pointerId,
+        startX: wx,
+        startY: wy,
+        curX: wx,
+        curY: wy,
+        sawButtonsInMove: false,
+      };
+      this.setDrawingAttribute(true);
+      this.emitState();
+      this.scheduleOverlayRender();
+      return;
+    }
+
     // Start drawing.
     const rawWorld = this.cssToWorld(css.x, css.y);
     const { x: wx, y: wy } = this.clampWorldPoint(rawWorld.x, rawWorld.y);
@@ -1267,6 +1988,11 @@ export class InkEngine {
       pointerId: e.pointerId,
       ruler: useRuler,
       sawButtonsInMove: false,
+      snappedShape: null,
+      baseShape: null,
+      shapeBaseDist: 0,
+      holdAnchorCssX: css.x,
+      holdAnchorCssY: css.y,
     };
     this.setDrawingAttribute(true);
     this.activeDraw = {
@@ -1416,6 +2142,47 @@ export class InkEngine {
       return;
     }
 
+    if (this.gesture.kind === 'select-marquee') {
+      const rawWorld = this.cssToWorld(css.x, css.y);
+      const { x: wx, y: wy } = this.clampWorldPoint(rawWorld.x, rawWorld.y);
+      this.gesture.curX = wx;
+      this.gesture.curY = wy;
+      this.scheduleOverlayRender();
+      return;
+    }
+
+    if (this.gesture.kind === 'select-move') {
+      const rawWorld = this.cssToWorld(css.x, css.y);
+      const clamped = this.clampSelectionDelta(
+        this.gesture.startBounds,
+        rawWorld.x - this.gesture.startX,
+        rawWorld.y - this.gesture.startY,
+      );
+      this.gesture.dx = clamped.dx;
+      this.gesture.dy = clamped.dy;
+      this.scheduleActiveRender();
+      this.scheduleOverlayRender();
+      return;
+    }
+
+    if (this.gesture.kind === 'select-resize') {
+      const rawWorld = this.cssToWorld(css.x, css.y);
+      const dist = Math.hypot(
+        rawWorld.x - this.gesture.anchorX,
+        rawWorld.y - this.gesture.anchorY,
+      );
+      const desired = dist / this.gesture.startDist;
+      this.gesture.scale = this.clampSelectionScale(
+        this.gesture.startBounds,
+        this.gesture.anchorX,
+        this.gesture.anchorY,
+        desired,
+      );
+      this.scheduleActiveRender();
+      this.scheduleOverlayRender();
+      return;
+    }
+
     const samples =
       typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     const list = samples.length > 0 ? samples : [e];
@@ -1429,7 +2196,28 @@ export class InkEngine {
     // Active draw gesture: hot path, zero state emission / zero document callbacks.
     const draw = this.activeDraw;
     if (!draw) return;
-    if (e.shiftKey && !this.gesture.ruler) this.gesture.ruler = true;
+    if (e.shiftKey && !this.gesture.ruler) {
+      this.gesture.ruler = true;
+      this.clearShapeTimer();
+      this.gesture.snappedShape = null;
+      this.gesture.baseShape = null;
+    }
+
+    if (this.gesture.snappedShape && this.gesture.baseShape) {
+      const rawWorld = this.cssToWorld(css.x, css.y);
+      const { x: wx, y: wy } = this.clampWorldPoint(rawWorld.x, rawWorld.y);
+      draw.endX = wx;
+      draw.endY = wy;
+      draw.predicted = [];
+      this.gesture.snappedShape = updateShapeFromPointer(
+        this.gesture.baseShape,
+        this.gesture.shapeBaseDist,
+        { x: wx, y: wy },
+      );
+      this.scheduleActiveRender();
+      this.scheduleOverlayRender();
+      return;
+    }
 
     for (const sample of list) {
       if (!Number.isFinite(sample.clientX) || !Number.isFinite(sample.clientY))
@@ -1449,6 +2237,21 @@ export class InkEngine {
       draw.endX = wx;
       draw.endY = wy;
       draw.lastPressure = p;
+    }
+
+    if (this.quickShape && !this.gesture.ruler) {
+      const movedFromAnchor = Math.hypot(
+        css.x - this.gesture.holdAnchorCssX,
+        css.y - this.gesture.holdAnchorCssY,
+      );
+      if (
+        this.shapeTimer === null ||
+        movedFromAnchor > SHAPE_HOLD_TOLERANCE_PX
+      ) {
+        this.gesture.holdAnchorCssX = css.x;
+        this.gesture.holdAnchorCssY = css.y;
+        this.scheduleShapeHoldCheck(e.pointerId);
+      }
     }
 
     const predictedEvents =
@@ -1500,6 +2303,7 @@ export class InkEngine {
   private finishActiveGesture(): void {
     const gesture = this.gesture;
     if (!gesture) return;
+    this.clearShapeTimer();
     this.gesture = null;
     this.pendingStylusErase = null;
     this.setDrawingAttribute(false);
@@ -1519,14 +2323,118 @@ export class InkEngine {
       return;
     }
 
+    if (gesture.kind === 'select-marquee') {
+      const page = this.getActivePage();
+      this.selection.selectByTapOrMarquee(
+        page,
+        gesture.startX,
+        gesture.startY,
+        gesture.curX,
+        gesture.curY,
+        this.effectiveZoom(),
+        this.getStrokeIndex(page),
+      );
+      this.emitState();
+      this.scheduleOverlayRender();
+      return;
+    }
+
+    if (gesture.kind === 'select-move') {
+      if (this.activeRaf !== null) {
+        globalThis.cancelAnimationFrame?.(this.activeRaf);
+        this.activeRaf = null;
+      }
+      this.renderer.clearActive();
+      const page = this.getActivePage();
+      const moved =
+        Math.abs(gesture.dx) >= MOVE_COMMIT_EPSILON ||
+        Math.abs(gesture.dy) >= MOVE_COMMIT_EPSILON;
+      if (moved) {
+        const command = this.selection.applyMove(
+          page,
+          gesture.dx,
+          gesture.dy,
+          gesture.beforeStrokes,
+          gesture.beforeTexts,
+          gesture.beforeImages,
+        );
+        this.rebuildStrokeIndex(page);
+        this.history.push(page.id, command);
+        const expanded = this.selection.bounds
+          ? this.maybeExpandPageHeight(page, this.selection.bounds[3])
+          : false;
+        const view = this.currentViewport();
+        if (expanded) {
+          this.renderer.renderBackground(
+            view,
+            page,
+            this.theme,
+            this.backgroundOptions(),
+          );
+        }
+        this.renderPageCommitted(page, view);
+        this.touchDocument();
+        this.emitDocumentChange();
+      } else {
+        this.renderPageCommitted(page);
+      }
+      this.emitState();
+      this.scheduleOverlayRender();
+      return;
+    }
+
+    if (gesture.kind === 'select-resize') {
+      if (this.activeRaf !== null) {
+        globalThis.cancelAnimationFrame?.(this.activeRaf);
+        this.activeRaf = null;
+      }
+      this.renderer.clearActive();
+      const page = this.getActivePage();
+      if (Math.abs(gesture.scale - 1) >= 0.005) {
+        const command = this.selection.applyResize(
+          page,
+          gesture.anchorX,
+          gesture.anchorY,
+          gesture.scale,
+          gesture.beforeStrokes,
+          gesture.beforeTexts,
+          gesture.beforeImages,
+          this.renderer.getMeasureContext(),
+        );
+        this.rebuildStrokeIndex(page);
+        this.history.push(page.id, command);
+        const expanded = this.selection.bounds
+          ? this.maybeExpandPageHeight(page, this.selection.bounds[3])
+          : false;
+        const view = this.currentViewport();
+        if (expanded) {
+          this.renderer.renderBackground(
+            view,
+            page,
+            this.theme,
+            this.backgroundOptions(),
+          );
+        }
+        this.renderPageCommitted(page, view);
+        this.touchDocument();
+        this.emitDocumentChange();
+      } else {
+        this.renderPageCommitted(page);
+      }
+      this.emitState();
+      this.scheduleOverlayRender();
+      return;
+    }
+
     if (gesture.kind === 'erase') {
       if (gesture.didChange) {
         const page = this.getActivePage();
-        this.pushCommand(page.id, {
+        this.history.push(page.id, {
           type: 'replace',
           before: gesture.beforeStrokes,
           after: page.strokes.slice(),
         });
+        this.selection.prune(page);
         this.touchDocument();
         this.emitDocumentChange();
       }
@@ -1564,6 +2472,8 @@ export class InkEngine {
         snapped.y,
         draw.lastPressure,
       );
+    } else if (gesture.snappedShape) {
+      finalPoints = buildShapePoints(gesture.snappedShape, draw.lastPressure);
     } else {
       const tail = draw.stabilizer.finish(draw.endX, draw.endY);
       const len = draw.rawPoints.length;
@@ -1597,7 +2507,8 @@ export class InkEngine {
 
     const page = this.getActivePage();
     page.strokes.push(stroke);
-    this.pushCommand(page.id, { type: 'add', stroke });
+    this.strokeIndexByPage.get(page.id)?.insert(stroke);
+    this.history.push(page.id, { type: 'add', stroke });
 
     const expanded = this.maybeExpandPageHeight(page, stroke.bbox[3]);
     const view = this.currentViewport();
@@ -1738,6 +2649,7 @@ export class InkEngine {
     const page = this.getActivePage();
     const split = gesture.eraserKind === 'eraser-split';
     const radius = this.eraserRadius(split);
+    const index = this.getStrokeIndex(page);
     let strokes = page.strokes;
     for (const sample of samples) {
       if (!Number.isFinite(sample.clientX) || !Number.isFinite(sample.clientY))
@@ -1753,17 +2665,13 @@ export class InkEngine {
         by: point.y,
         radius,
       };
-      strokes = eraseSegment(strokes, capsule, split);
+      strokes = index.eraseSegment(strokes, capsule, split);
       gesture.last = point;
     }
     if (strokes !== page.strokes) {
       page.strokes = strokes;
       gesture.didChange = true;
-      this.renderer.renderCommitted(
-        this.currentViewport(),
-        page.strokes,
-        this.theme,
-      );
+      this.renderPageCommitted(page);
     }
   }
 
@@ -1783,7 +2691,43 @@ export class InkEngine {
     return true;
   }
 
+  private clearShapeTimer(): void {
+    if (this.shapeTimer !== null) {
+      globalThis.clearTimeout(this.shapeTimer);
+      this.shapeTimer = null;
+    }
+  }
+
+  private scheduleShapeHoldCheck(pointerId: number): void {
+    this.clearShapeTimer();
+    this.shapeTimer = globalThis.setTimeout(() => {
+      this.shapeTimer = null;
+      if (this.destroyed) return;
+      const g = this.gesture;
+      const draw = this.activeDraw;
+      if (
+        !g ||
+        g.kind !== 'draw' ||
+        g.pointerId !== pointerId ||
+        g.ruler ||
+        g.snappedShape ||
+        !draw
+      ) {
+        return;
+      }
+      const recognized = recognizeShape(draw.rawPoints);
+      if (!recognized) return;
+      const center = shapeCenter(recognized);
+      g.snappedShape = recognized;
+      g.baseShape = recognized;
+      g.shapeBaseDist = Math.hypot(draw.endX - center.x, draw.endY - center.y);
+      draw.predicted = [];
+      this.renderActiveNow();
+    }, SHAPE_HOLD_MS);
+  }
+
   private cancelActiveDrawOnly(): void {
+    this.clearShapeTimer();
     this.activeDraw = null;
     if (this.activeRaf !== null) {
       globalThis.cancelAnimationFrame?.(this.activeRaf);
@@ -1793,14 +2737,12 @@ export class InkEngine {
   }
 
   private cancelActiveGesture(): void {
+    const prevKind = this.gesture?.kind;
     if (this.gesture?.kind === 'erase' && this.gesture.didChange) {
       const page = this.getActivePage();
       page.strokes = this.gesture.beforeStrokes;
-      this.renderer.renderCommitted(
-        this.currentViewport(),
-        page.strokes,
-        this.theme,
-      );
+      this.rebuildStrokeIndex(page);
+      this.renderPageCommitted(page);
     }
     this.gesture = null;
     this.pendingStylusErase = null;
@@ -1808,6 +2750,9 @@ export class InkEngine {
     this.activeTouches.clear();
     this.pinchSnapshot = null;
     this.cancelActiveDrawOnly();
+    if (prevKind === 'select-move' || prevKind === 'select-resize') {
+      this.renderPageCommitted();
+    }
   }
 
   private bindEvents(): void {

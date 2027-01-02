@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { URL } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from './fixtures.mjs';
 
@@ -44,20 +43,19 @@ test('独立 Markdown 默认实时预览，不显示模式切换、插入工作�
   page,
   connectEnglish,
 }) => {
-  await connectEnglish();
   const api = [];
   page.on('request', (req) => {
     if (req.url().includes('/api/')) api.push(req.url());
   });
-  await page.goto(new URL('/editor.html', page.url()).href);
+  await connectEnglish({ path: '/editor.html' });
   await expect(page.locator('.cm-content')).toBeEditable();
   expect(api).toEqual([]);
   const editor = page.locator('.md-tool');
   for (const name of ['预览', '阅读', '源码', '插入工作台', '保存', '另存为']) {
     await expect(editor.getByRole('button', { name })).toHaveCount(0);
   }
-  await expect(editor.getByRole('button', { name: '新建' })).toBeVisible();
-  await expect(editor.getByRole('button', { name: '打开' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: '新建笔记' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: '打开文件' })).toBeVisible();
   await page.locator('.cm-content').click();
   await page.keyboard.insertText('# 一篇笔记');
   await expect(editor.getByLabel('未保存')).toBeVisible();
@@ -115,13 +113,13 @@ test('关闭来源工作台后，独立窗口还能继续编辑并另存', async
   const moved = child.getByTestId('source-editor');
   await expect(moved).toHaveValue('原稿');
   await page.close();
-  await expect(child.getByRole('button', { name: '另存为' })).toBeVisible();
+  await expect(child.getByRole('button', { name: '另存副本' })).toBeVisible();
   await moved.fill('继续写的草稿');
   await child.evaluate(() => {
     globalThis.showSaveFilePicker = undefined;
   });
   const download = child.waitForEvent('download');
-  await child.getByRole('button', { name: '另存为' }).click();
+  await child.getByRole('button', { name: '另存副本' }).click();
   const file = await download;
   expect(await readFile(await file.path(), 'utf8')).toBe('继续写的草稿');
   await child.close();
@@ -142,7 +140,7 @@ test('实时预览在工作台弹窗保存后关闭，原处保留新内容', as
   await child.locator('.cm-content').click();
   await child.keyboard.insertText('一段新增文字');
   await expect(child.getByLabel('未保存')).toBeVisible();
-  await child.getByRole('button', { name: '保存' }).click();
+  await child.getByRole('button', { name: '保存笔记' }).click();
   await expect(child.getByLabel('未保存')).toHaveCount(0);
   await child.close();
   await expect(drawer.locator('.cm-content')).toContainText('一段新增文字');
@@ -153,8 +151,7 @@ test('独立编辑器可查找、替换、撤销和勾选任务，窄屏可跳�
   page,
   connectEnglish,
 }) => {
-  await connectEnglish();
-  await page.goto(new URL('/editor.html', page.url()).href);
+  await connectEnglish({ path: '/editor.html' });
   const body = page.locator('.cm-content');
   await expect(body).toBeEditable();
   await expect(page.getByTestId('article-rail')).toBeHidden();

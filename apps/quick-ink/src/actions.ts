@@ -35,15 +35,15 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
   },
   {
     id: 'copy-image-clear-hide',
-    label: '复制清空并收起',
+    label: '复制、清空并收起',
     shortLabel: '复制清空',
     category: 'clipboard',
     tone: 'accent',
   },
   {
     id: 'copy-image-transparent',
-    label: '复制透明 PNG',
-    shortLabel: '透明PNG',
+    label: '复制透明 PNG 并收起',
+    shortLabel: '透明 PNG',
     category: 'clipboard',
   },
   {
@@ -54,7 +54,7 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
   },
   {
     id: 'ocr-copy-hide',
-    label: '识别文字并收起',
+    label: '识别复制并收起',
     shortLabel: '识字收起',
     category: 'clipboard',
   },
@@ -66,7 +66,7 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
   },
   {
     id: 'pen-ink',
-    label: '墨黑笔',
+    label: '墨黑',
     shortLabel: '墨黑',
     category: 'pen',
     swatchLight: '#23221F',
@@ -104,6 +104,12 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
     category: 'pen',
   },
   {
+    id: 'select',
+    label: '框选',
+    shortLabel: '框选',
+    category: 'pen',
+  },
+  {
     id: 'undo',
     label: '撤销',
     shortLabel: '撤销',
@@ -135,8 +141,8 @@ export const QUICK_INK_ACTIONS: readonly QuickInkActionMeta[] = [
   },
   {
     id: 'toggle-screen-underlay',
-    label: '显隐截图底图',
-    shortLabel: '显隐底图',
+    label: '切换画布透明',
+    shortLabel: '换透明度',
     category: 'canvas',
   },
   {
@@ -155,17 +161,17 @@ export const ACTION_META_MAP: ReadonlyMap<
 export const DEFAULT_SLOTS_BY_COUNT: Readonly<
   Record<RadialSlotCount, readonly QuickInkActionId[]>
 > = {
-  4: ['copy-image-hide', 'eraser', 'clear', 'undo'],
-  6: ['copy-image-hide', 'ocr-copy-hide', 'pen-red', 'eraser', 'clear', 'undo'],
+  4: ['copy-image-hide', 'pen-red', 'eraser', 'select'],
+  6: ['copy-image-hide', 'pen-ink', 'pen-blue', 'pen-red', 'eraser', 'select'],
   8: [
     'copy-image-hide',
-    'ocr-copy-hide',
     'pen-ink',
     'pen-blue',
-    'eraser',
-    'clear',
     'pen-red',
-    'undo',
+    'pen-highlight',
+    'eraser',
+    'select',
+    'clear',
   ],
 };
 
@@ -185,8 +191,8 @@ export const DEFAULT_CONFIG: QuickInkConfig = {
   paper: 'grid',
   stabilizer: 'smooth',
   copyBackground: 'transparent',
-  radialSlotCount: 8,
-  radialSlots: [...DEFAULT_SLOTS_BY_COUNT[8]],
+  radialSlotCount: 6,
+  radialSlots: [...DEFAULT_SLOTS_BY_COUNT[6]],
   hotkey: HOTKEY_PRESETS[0],
   tabletAutoLock: true,
   tabletRotation: 0,

@@ -107,7 +107,7 @@ describe("practice grading & labels & markdown & api", () => {
     expect(formatDuration(120000)).toBe("2 分钟");
     expect(formatDuration(125000)).toBe("2 分 5 秒");
 
-    expect(formatRelativeTime(undefined)).toBe("尚未复习");
+    expect(formatRelativeTime(undefined)).toBe("尚未练习");
     expect(formatRelativeTime(new Date(now - 10_000).toISOString())).toBe("刚刚");
     expect(formatRelativeTime(new Date(now - 59_000).toISOString())).toBe("刚刚");
     expect(formatRelativeTime(new Date(now - 60_000).toISOString())).toBe("1 分钟前");
@@ -162,6 +162,72 @@ describe("practice grading & labels & markdown & api", () => {
     render(<RichText text="参考 [[格林公式]] 内容" onWikiClick={onWiki} />);
     fireEvent.click(screen.getByRole("button", { name: "格林公式" }));
     expect(onWiki).toHaveBeenCalledWith("格林公式");
+  });
+
+  it("auto-packages summary, example, pitfall, and signal sections and clean list callouts", () => {
+    const md = [
+      "### 讲解",
+      "",
+      "先交代来源。",
+      "",
+      "### 基础例题：算一遍",
+      "",
+      "取 $A$、$B$ 相乘。",
+      "",
+      "### 成立前提与反例",
+      "",
+      "非方阵无行列式。",
+      "",
+      "### 解题信号",
+      "",
+      "零元素多就沿该行展开。",
+      "",
+      "### 总结",
+      "",
+      "- **尺寸**：左列等于右行。",
+      "- **交换**：不总成立。",
+      "",
+      "### 练习与回查",
+      "",
+      "完成诊断题。",
+      "",
+      "> [!summary] 本章小结",
+      ">",
+      "> - 第一条",
+      "> - 第二条",
+    ].join("\n");
+
+    const html = renderMarkdown(md);
+    expect(html).toContain('data-section="example"');
+    expect(html).toContain('class="pw-callout is-example"');
+    expect(html).toContain('data-section="pitfall"');
+    expect(html).toContain('class="pw-callout is-pitfall"');
+    expect(html).toContain('data-section="signal"');
+    expect(html).toContain('class="pw-callout is-signal"');
+    expect(html).toContain('data-section="summary"');
+    expect(html).toContain('class="pw-callout is-summary"');
+    expect(html).toContain('<div class="pw-callout-title">总结</div>');
+    expect(html).toContain('<div class="pw-callout-title">本章小结</div>');
+    expect(html).not.toContain("<p></p><ul>");
+
+    const nextHeadingIdx = html.indexOf("<h3>练习与回查</h3>");
+    const summaryIdx = html.indexOf('data-section="summary"');
+    expect(summaryIdx).toBeGreaterThan(-1);
+    expect(nextHeadingIdx).toBeGreaterThan(summaryIdx);
+    const afterSummary = html.slice(nextHeadingIdx);
+    expect(afterSummary).not.toContain("</section>");
+
+    const titleWithEntity = renderMarkdown("### 落点：A & B\n\n要点。");
+    expect(titleWithEntity).toContain('data-section="summary"');
+    expect(titleWithEntity).toContain("A &amp; B");
+    expect(titleWithEntity).not.toContain("&amp;amp;");
+
+    const listOnly = renderMarkdown("### 代表例题与回查\n\n- 例 1");
+    expect(listOnly).not.toContain("is-example");
+
+    const shortMath = renderMarkdown("不能推 $B=C$，但 $(A+B)^2=A^2+2AB+B^2$ 可换行。");
+    expect(shortMath).toContain("pw-math-inline is-short");
+    expect(shortMath).toMatch(/pw-math-inline"[^>]*><span class="katex">/);
   });
 
   it("handles all practiceApi endpoints and non-OK errors", async () => {

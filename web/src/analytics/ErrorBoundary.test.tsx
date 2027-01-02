@@ -26,32 +26,20 @@ describe("AnalyticsErrorBoundary", () => {
   it("renders fallback alert without telemetry note when analytics is disabled and reloads on click", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const reload = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...originalLocation, reload },
-    });
 
-    try {
-      render(
-        <AnalyticsErrorBoundary>
-          <ThrowingChild shouldThrow />
-        </AnalyticsErrorBoundary>,
-      );
+    render(
+      <AnalyticsErrorBoundary onReload={reload}>
+        <ThrowingChild shouldThrow />
+      </AnalyticsErrorBoundary>,
+    );
 
-      const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("页面发生错误");
-      expect(alert).toHaveTextContent("请刷新页面重试。");
-      expect(alert).not.toHaveTextContent("已记录异常信息");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("页面无法显示");
+    expect(alert).toHaveTextContent("刷新页面重试。");
+    expect(alert).not.toHaveTextContent("已记录异常信息");
 
-      fireEvent.click(screen.getByRole("button", { name: "刷新页面" }));
-      expect(reload).toHaveBeenCalledTimes(1);
-    } finally {
-      Object.defineProperty(window, "location", {
-        configurable: true,
-        value: originalLocation,
-      });
-    }
+    fireEvent.click(screen.getByRole("button", { name: "刷新页面" }));
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("reports redacted exception and shows telemetry notice when analytics is enabled", async () => {

@@ -61,6 +61,7 @@ fn main() {
                     folder_scope: None,
                     limit: Some(30),
                     sort_by: Some("relevance".to_string()),
+                    ..Default::default()
                 })
                 .expect("search");
             let dt = qs.elapsed().as_secs_f64() * 1000.0;

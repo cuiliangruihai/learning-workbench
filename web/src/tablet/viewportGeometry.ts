@@ -151,6 +151,8 @@ export function sampleViewportOrigin(
   win: WindowGeometrySnapshot = window,
 ): ViewportOriginSample | null {
   if (!event.isTrusted || (event.screenX === 0 && event.screenY === 0)) return null;
+  // macOS WKWebView reports inverted/stale window.screenY and zero outerWidth/outerHeight.
+  if (win.outerWidth === 0 && win.outerHeight === 0) return null;
   const ox = event.screenX - event.clientX;
   const oy = event.screenY - event.clientY;
   const maxOX = win.screenX + Math.max(40, win.outerWidth - win.innerWidth + 24);
@@ -176,6 +178,8 @@ export function measureElementScreenRect(
   if (!el) return null;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return null;
+  // Without a calibrated origin, macOS WKWebView's zero outer size means window.screenY is bogus.
+  if (!viewportOrigin && win.outerWidth === 0 && win.outerHeight === 0) return null;
 
   const originX = viewportOrigin
     ? viewportOrigin.x + (win.screenX - viewportOrigin.screenX)

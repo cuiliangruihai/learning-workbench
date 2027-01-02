@@ -286,6 +286,31 @@ pub struct NoteDocument {
     pub meta: NoteRecord,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticSection {
+    /// One of `"signal"`, `"precondition"`, `"counterexample"`, `"mistake"`, `"summary"`.
+    pub kind: String,
+    pub heading: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMetadata {
+    pub is_check_note: bool,
+    pub question_count: usize,
+    #[serde(default)]
+    pub decks: Vec<String>,
+    #[serde(default)]
+    pub knowledge_links: Vec<String>,
+    #[serde(default)]
+    pub mistake_reasons: Vec<String>,
+    #[serde(default)]
+    pub question_kinds: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchQuery {
@@ -295,6 +320,10 @@ pub struct SearchQuery {
     pub folder_scope: Option<String>,
     pub limit: Option<usize>,
     pub sort_by: Option<String>,
+    /// Optional ADR-0007 semantic section filter:
+    /// `"signal"`, `"precondition"`, `"counterexample"`, `"mistake"`, `"summary"`, or `"any"`.
+    #[serde(default)]
+    pub signal_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,6 +340,15 @@ pub struct SearchHit {
     pub ctime_ms: i64,
     pub is_draft: bool,
     pub matched_properties: Vec<String>,
+    /// Matched ADR-0007 semantic section kinds (`signal`, `precondition`, `counterexample`, `mistake`, `summary`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_signals: Vec<String>,
+    /// Concise excerpt from the highest-priority matched ADR-0007 semantic section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_excerpt: Option<String>,
+    /// Structured metadata for `check/` question & flashcard notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_meta: Option<CheckMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

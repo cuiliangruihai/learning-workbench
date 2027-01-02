@@ -1,5 +1,8 @@
 use crate::parser::{parse_markdown_full, ParsedNote};
-use mw_core::{MwError, MwResult, NoteRecord, SearchHit, SearchQuery, VaultPath, VaultStats};
+use mw_core::{
+    CheckMetadata, MwError, MwResult, NoteRecord, SearchHit, SearchQuery, SemanticSection,
+    VaultPath, VaultStats,
+};
 use rayon::prelude::*;
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -8,6 +11,17 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use walkdir::{DirEntry, WalkDir};
 
 const TAG_SEP: char = '\x1F';
+const INDEX_BATCH_SIZE: usize = 64;
+const SCHEMA_VERSION: &str = "2";
+const SIGNALS_LOWER_MAX_CHARS: usize = 2048;
+const SIGNAL_EXCERPT_MAX_CHARS: usize = 160;
+const SIGNAL_KIND_ORDER: [&str; 5] = [
+    "signal",
+    "precondition",
+    "counterexample",
+    "mistake",
+    "summary",
+];
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS index_meta (
@@ -35,6 +49,9 @@ CREATE TABLE IF NOT EXISTS notes (
     tags_packed TEXT NOT NULL,
     tags_lower TEXT NOT NULL,
     headings_lower TEXT NOT NULL,
+    signals_lower TEXT NOT NULL DEFAULT '',
+    signal_kinds_packed TEXT NOT NULL DEFAULT '',
+    check_meta_lower TEXT NOT NULL DEFAULT '',
     record_json TEXT NOT NULL
 );
 
@@ -46,6 +63,12 @@ CREATE INDEX IF NOT EXISTS idx_notes_mtime ON notes(mtime_ms DESC);
 CREATE TABLE IF NOT EXISTS note_search_blob (
     note_id INTEGER PRIMARY KEY,
     blob TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS note_enrichment (
+    note_id INTEGER PRIMARY KEY,
+    signals_json TEXT NOT NULL,
+    check_meta_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS note_tags (
@@ -82,6 +105,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     path_text,
     tags,
     headings,
+    signals,
+    check_meta,
     body,
     tokenize = 'trigram'
 );
@@ -123,7 +148,48 @@ impl VaultIndex {
              PRAGMA foreign_keys = ON;",
         )
         .map_err(db_err)?;
+
+        let has_notes_table: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .map_err(db_err)?;
+
+        if has_notes_table {
+            let cur_version: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM index_meta WHERE key = 'schema_version'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            if cur_version.as_deref() != Some(SCHEMA_VERSION) {
+                // Index DB is a rebuildable cache; cleanly recreate tables on schema upgrade.
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS notes_fts;
+                     DROP TABLE IF EXISTS notes_cjk_fts;
+                     DROP TABLE IF EXISTS note_search_blob;
+                     DROP TABLE IF EXISTS note_enrichment;
+                     DROP TABLE IF EXISTS note_tags;
+                     DROP TABLE IF EXISTS note_properties;
+                     DROP TABLE IF EXISTS note_links;
+                     DROP TABLE IF EXISTS notes;",
+                )
+                .map_err(db_err)?;
+            }
+        }
+
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO index_meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SCHEMA_VERSION],
+        )
+        .map_err(db_err)?;
         Ok(Self { conn })
     }
 
@@ -225,7 +291,6 @@ impl VaultIndex {
                 .cloned()
                 .collect();
 
-            let prepared_notes = prepare_index_rows(md_entries);
             let non_md_total_files = total_files.saturating_sub(seen_md_paths.len());
             let non_md_book_files = book_all_files.saturating_sub(book_md_files_total);
 
@@ -236,8 +301,8 @@ impl VaultIndex {
                 delete_note_in_tx(&tx, del, &mut affected_targets)?;
             }
 
-            for row in &prepared_notes {
-                upsert_prepared_row_in_tx(&tx, row, &mut affected_targets)?;
+            for row in prepare_index_rows(&md_entries) {
+                upsert_prepared_row_in_tx(&tx, &row, &mut affected_targets)?;
             }
 
             if !affected_targets.is_empty() {
@@ -253,19 +318,14 @@ impl VaultIndex {
             return self.get_stats();
         }
 
-        // Parallel read + Markdown/YAML parsing + JSON/lowercasing preparation across CPU cores.
-        let prepared_notes = prepare_index_rows(md_entries);
-
-        let markdown_files = prepared_notes.len();
-        let book_md_files = prepared_notes.iter().filter(|row| row.is_book).count();
-        let non_md_total_files = total_files.saturating_sub(markdown_files);
-        let non_md_book_files = book_all_files.saturating_sub(book_md_files);
-
+        let mut markdown_files = 0;
+        let mut book_md_files = 0;
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute_batch(
             "DELETE FROM notes_fts;
              DELETE FROM notes_cjk_fts;
              DELETE FROM note_search_blob;
+             DELETE FROM note_enrichment;
              DELETE FROM note_tags;
              DELETE FROM note_properties;
              DELETE FROM note_links;
@@ -280,22 +340,31 @@ impl VaultIndex {
                         path, path_lower, path_no_ext_lower, title, title_lower,
                         folder, folder_lower, ext, size, ctime_ms, mtime_ms,
                         human_reviewed, is_draft, is_recent_excluded, backlinks_count,
-                        snippet, tags_packed, tags_lower, headings_lower, record_json
+                        snippet, tags_packed, tags_lower, headings_lower,
+                        signals_lower, signal_kinds_packed, check_meta_lower, record_json
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5,
                         ?6, ?7, ?8, ?9, ?10, ?11,
                         ?12, ?13, ?14, 0,
-                        ?15, ?16, ?17, ?18, ?19
+                        ?15, ?16, ?17, ?18,
+                        ?19, ?20, ?21, ?22
                     )",
                 )
                 .map_err(db_err)?;
             let mut stmt_blob = tx
                 .prepare("INSERT INTO note_search_blob (note_id, blob) VALUES (?1, ?2)")
                 .map_err(db_err)?;
+            let mut stmt_enrich = tx
+                .prepare(
+                    "INSERT INTO note_enrichment (note_id, signals_json, check_meta_json)
+                     VALUES (?1, ?2, ?3)",
+                )
+                .map_err(db_err)?;
             let mut stmt_fts = tx
                 .prepare(
-                    "INSERT INTO notes_fts (rowid, path, title, path_text, tags, headings, body)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO notes_fts (
+                        rowid, path, title, path_text, tags, headings, signals, check_meta, body
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 )
                 .map_err(db_err)?;
             let mut stmt_cjk_fts = tx
@@ -318,7 +387,9 @@ impl VaultIndex {
                 )
                 .map_err(db_err)?;
 
-            for row in &prepared_notes {
+            for row in prepare_index_rows(&md_entries) {
+                markdown_files += 1;
+                book_md_files += usize::from(row.is_book);
                 let fields = &row.fields;
                 stmt_note
                     .execute(params![
@@ -340,6 +411,9 @@ impl VaultIndex {
                         fields.tags_packed,
                         fields.tags_lower,
                         fields.headings_lower,
+                        fields.signals_lower,
+                        fields.signal_kinds_packed,
+                        fields.check_meta_lower,
                         fields.record_json,
                     ])
                     .map_err(db_err)?;
@@ -349,6 +423,12 @@ impl VaultIndex {
                     .execute(params![rowid, fields.search_blob])
                     .map_err(db_err)?;
 
+                if !fields.signals_json.is_empty() || !fields.check_meta_json.is_empty() {
+                    stmt_enrich
+                        .execute(params![rowid, fields.signals_json, fields.check_meta_json])
+                        .map_err(db_err)?;
+                }
+
                 stmt_fts
                     .execute(params![
                         rowid,
@@ -357,7 +437,9 @@ impl VaultIndex {
                         fields.path_lower,
                         fields.tags_lower,
                         fields.headings_lower,
-                        fields.body_lower,
+                        fields.signals_lower,
+                        fields.check_meta_lower,
+                        fields.body_lower(),
                     ])
                     .map_err(db_err)?;
 
@@ -403,6 +485,8 @@ impl VaultIndex {
         )
         .map_err(db_err)?;
 
+        let non_md_total_files = total_files.saturating_sub(markdown_files);
+        let non_md_book_files = book_all_files.saturating_sub(book_md_files);
         let duration_ms = started.elapsed().as_millis() as u64;
         set_meta(&tx, "vault_root", &vault_root.to_string_lossy())?;
         set_meta(&tx, "non_md_total_files", &non_md_total_files.to_string())?;
@@ -499,47 +583,58 @@ impl VaultIndex {
         let scope = normalize_folder_scope(query.folder_scope.as_deref());
         let prop_lowers = normalize_query_properties(&query.properties);
         let sort_mode = SortMode::from_opt(query.sort_by.as_deref());
+        let signal_kind_filter = normalize_signal_kind(query.signal_kind.as_deref());
 
         let clean_text = query.text.replace('\0', "").trim().to_string();
         let full_query_lower = clean_text.to_lowercase();
         let tokens = tokenize_query(&full_query_lower);
 
-        let mut hits = self.run_primary_search(
+        let (mut hits, mut rowids) = self.run_primary_search(
             &full_query_lower,
             &tokens,
             &prop_lowers,
             scope.as_deref(),
+            signal_kind_filter.as_deref(),
             sort_mode,
             query.limit,
         )?;
 
         // Fallback to title/path/tag ordered-subsequence fuzzy matching only when primary search finds nothing.
         if hits.is_empty() && !tokens.is_empty() {
-            hits = self.run_fuzzy_fallback_search(
+            let (fuzzy_hits, fuzzy_ids) = self.run_fuzzy_fallback_search(
                 &tokens,
                 &prop_lowers,
                 scope.as_deref(),
+                signal_kind_filter.as_deref(),
                 sort_mode,
                 query.limit,
             )?;
+            hits = fuzzy_hits;
+            rowids = fuzzy_ids;
         }
 
         if !prop_lowers.is_empty() && !hits.is_empty() {
             self.populate_matched_properties(&mut hits, &prop_lowers)?;
         }
 
+        if !hits.is_empty() {
+            self.populate_enrichment(&mut hits, &rowids, &tokens, signal_kind_filter.as_deref())?;
+        }
+
         Ok(hits)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_primary_search(
         &self,
         full_query_lower: &str,
         tokens: &[String],
         prop_lowers: &[String],
         scope_lower: Option<&str>,
+        signal_kind_filter: Option<&str>,
         sort_mode: SortMode,
         limit: Option<usize>,
-    ) -> MwResult<Vec<SearchHit>> {
+    ) -> MwResult<(Vec<SearchHit>, Vec<i64>)> {
         let mut long_tokens: Vec<&str> = Vec::new();
         let mut short_cjk_tokens: Vec<&str> = Vec::new();
         let mut short_blob_tokens: Vec<&str> = Vec::new();
@@ -553,7 +648,7 @@ impl VaultIndex {
             }
         }
 
-        let mut sql = String::with_capacity(512);
+        let mut sql = String::with_capacity(640);
         let mut bind_values: Vec<SqlValue> = Vec::new();
 
         let push_text = |binds: &mut Vec<SqlValue>, s: &str| -> usize {
@@ -562,7 +657,7 @@ impl VaultIndex {
         };
 
         // Field-weighted relevance score computed solely over compact metadata columns
-        // (never touches `record_json` overflow pages).
+        // (never touches `record_json` or `note_enrichment` overflow pages).
         let score_expr = if tokens.is_empty() {
             "1.0".to_string()
         } else {
@@ -584,10 +679,16 @@ impl VaultIndex {
                     "5.0 + (CASE WHEN instr(n.title_lower, ?{t_idx}) > 0 THEN 40.0 + (10.0 / (1.0 + length(n.title_lower))) ELSE 0.0 END)"
                 ));
                 terms.push(format!(
+                    "(CASE WHEN instr(n.signals_lower, ?{t_idx}) > 0 THEN 28.0 ELSE 0.0 END)"
+                ));
+                terms.push(format!(
                     "(CASE WHEN instr(n.tags_lower, ?{t_idx}) > 0 THEN 24.0 ELSE 0.0 END)"
                 ));
                 terms.push(format!(
                     "(CASE WHEN instr(n.path_lower, ?{t_idx}) > 0 THEN 18.0 ELSE 0.0 END)"
+                ));
+                terms.push(format!(
+                    "(CASE WHEN instr(n.check_meta_lower, ?{t_idx}) > 0 THEN 16.0 ELSE 0.0 END)"
                 ));
                 terms.push(format!(
                     "(CASE WHEN instr(n.headings_lower, ?{t_idx}) > 0 THEN 14.0 ELSE 0.0 END)"
@@ -596,7 +697,7 @@ impl VaultIndex {
             terms.join(" + ")
         };
 
-        sql.push_str("SELECT n.path, n.title, n.folder, (");
+        sql.push_str("SELECT n.rowid, n.path, n.title, n.folder, (");
         sql.push_str(&score_expr);
         sql.push_str(
             ") AS score, n.snippet, n.tags_packed, n.human_reviewed, n.mtime_ms, n.ctime_ms, n.is_draft ",
@@ -694,6 +795,18 @@ impl VaultIndex {
             ));
         }
 
+        if let Some(sk) = signal_kind_filter {
+            if sk == "any" {
+                where_clauses.push("n.signal_kinds_packed != ''".to_string());
+            } else {
+                let needle = format!("{TAG_SEP}{sk}{TAG_SEP}");
+                let sk_idx = push_text(&mut bind_values, &needle);
+                where_clauses.push(format!(
+                    "instr(char(31) || n.signal_kinds_packed || char(31), ?{sk_idx}) > 0"
+                ));
+            }
+        }
+
         if !where_clauses.is_empty() {
             sql.push_str("WHERE ");
             sql.push_str(&where_clauses.join(" AND "));
@@ -715,31 +828,41 @@ impl VaultIndex {
         let mut stmt = self.conn.prepare_cached(&sql).map_err(db_err)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(bind_values.iter()), |row| {
-                let tags_packed: String = row.get(5)?;
+                let rowid: i64 = row.get(0)?;
+                let tags_packed: String = row.get(6)?;
                 let tags = unpack_tags(&tags_packed);
-                let hr: Option<i64> = row.get(6)?;
-                let is_draft: i64 = row.get(9)?;
-                Ok(SearchHit {
-                    path: row.get(0)?,
-                    title: row.get(1)?,
-                    folder: row.get(2)?,
-                    score: row.get(3)?,
-                    snippet: row.get(4)?,
-                    tags,
-                    human_reviewed: hr.map(|v| v != 0),
-                    mtime_ms: row.get(7)?,
-                    ctime_ms: row.get(8)?,
-                    is_draft: is_draft != 0,
-                    matched_properties: Vec::new(),
-                })
+                let hr: Option<i64> = row.get(7)?;
+                let is_draft: i64 = row.get(10)?;
+                Ok((
+                    rowid,
+                    SearchHit {
+                        path: row.get(1)?,
+                        title: row.get(2)?,
+                        folder: row.get(3)?,
+                        score: row.get(4)?,
+                        snippet: row.get(5)?,
+                        tags,
+                        human_reviewed: hr.map(|v| v != 0),
+                        mtime_ms: row.get(8)?,
+                        ctime_ms: row.get(9)?,
+                        is_draft: is_draft != 0,
+                        matched_properties: Vec::new(),
+                        matched_signals: Vec::new(),
+                        signal_excerpt: None,
+                        check_meta: None,
+                    },
+                ))
             })
             .map_err(db_err)?;
 
         let mut hits = Vec::new();
-        for hit in rows {
-            hits.push(hit.map_err(db_err)?);
+        let mut rowids = Vec::new();
+        for item in rows {
+            let (rowid, hit) = item.map_err(db_err)?;
+            rowids.push(rowid);
+            hits.push(hit);
         }
-        Ok(hits)
+        Ok((hits, rowids))
     }
 
     fn run_fuzzy_fallback_search(
@@ -747,11 +870,12 @@ impl VaultIndex {
         tokens: &[String],
         prop_lowers: &[String],
         scope_lower: Option<&str>,
+        signal_kind_filter: Option<&str>,
         sort_mode: SortMode,
         limit: Option<usize>,
-    ) -> MwResult<Vec<SearchHit>> {
+    ) -> MwResult<(Vec<SearchHit>, Vec<i64>)> {
         let mut sql = String::from(
-            "SELECT n.path, n.title, n.title_lower, n.path_lower, n.tags_lower, \
+            "SELECT n.rowid, n.path, n.title, n.title_lower, n.path_lower, n.tags_lower, \
                     n.folder, n.snippet, n.tags_packed, n.human_reviewed, n.mtime_ms, n.ctime_ms, n.is_draft \
              FROM notes n ",
         );
@@ -774,6 +898,17 @@ impl VaultIndex {
                 "EXISTS (SELECT 1 FROM note_properties np WHERE np.path = n.path AND np.prop_key_lower = ?{p_idx})"
             ));
         }
+        if let Some(sk) = signal_kind_filter {
+            if sk == "any" {
+                where_clauses.push("n.signal_kinds_packed != ''".to_string());
+            } else {
+                bind_values.push(SqlValue::Text(format!("{TAG_SEP}{sk}{TAG_SEP}")));
+                let sk_idx = bind_values.len();
+                where_clauses.push(format!(
+                    "instr(char(31) || n.signal_kinds_packed || char(31), ?{sk_idx}) > 0"
+                ));
+            }
+        }
 
         if !where_clauses.is_empty() {
             sql.push_str("WHERE ");
@@ -784,7 +919,7 @@ impl VaultIndex {
         let rows = stmt
             .query_map(rusqlite::params_from_iter(bind_values.iter()), |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
@@ -792,17 +927,19 @@ impl VaultIndex {
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
-                    row.get::<_, Option<i64>>(8)?,
-                    row.get::<_, i64>(9)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
                     row.get::<_, i64>(10)?,
                     row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
                 ))
             })
             .map_err(db_err)?;
 
-        let mut hits: Vec<SearchHit> = Vec::new();
+        let mut hits: Vec<(i64, SearchHit)> = Vec::new();
         for row in rows {
             let (
+                rowid,
                 path,
                 title,
                 title_lower,
@@ -835,40 +972,46 @@ impl VaultIndex {
                 continue;
             }
 
-            hits.push(SearchHit {
-                path,
-                title,
-                folder,
-                score: total_score,
-                snippet,
-                tags: unpack_tags(&tags_packed),
-                human_reviewed: hr.map(|v| v != 0),
-                mtime_ms,
-                ctime_ms,
-                is_draft: is_draft != 0,
-                matched_properties: Vec::new(),
-            });
+            hits.push((
+                rowid,
+                SearchHit {
+                    path,
+                    title,
+                    folder,
+                    score: total_score,
+                    snippet,
+                    tags: unpack_tags(&tags_packed),
+                    human_reviewed: hr.map(|v| v != 0),
+                    mtime_ms,
+                    ctime_ms,
+                    is_draft: is_draft != 0,
+                    matched_properties: Vec::new(),
+                    matched_signals: Vec::new(),
+                    signal_excerpt: None,
+                    check_meta: None,
+                },
+            ));
         }
 
         match sort_mode {
-            SortMode::Relevance => hits.sort_by(|a, b| {
+            SortMode::Relevance => hits.sort_by(|(_, a), (_, b)| {
                 b.score
                     .total_cmp(&a.score)
                     .then_with(|| b.mtime_ms.cmp(&a.mtime_ms))
                     .then_with(|| a.path.cmp(&b.path))
             }),
-            SortMode::Recent => hits.sort_by(|a, b| {
+            SortMode::Recent => hits.sort_by(|(_, a), (_, b)| {
                 b.ctime_ms
                     .cmp(&a.ctime_ms)
                     .then_with(|| b.mtime_ms.cmp(&a.mtime_ms))
                     .then_with(|| a.path.cmp(&b.path))
             }),
-            SortMode::Mtime => hits.sort_by(|a, b| {
+            SortMode::Mtime => hits.sort_by(|(_, a), (_, b)| {
                 b.mtime_ms
                     .cmp(&a.mtime_ms)
                     .then_with(|| a.path.cmp(&b.path))
             }),
-            SortMode::Name => hits.sort_by(|a, b| {
+            SortMode::Name => hits.sort_by(|(_, a), (_, b)| {
                 a.title
                     .to_lowercase()
                     .cmp(&b.title.to_lowercase())
@@ -879,7 +1022,74 @@ impl VaultIndex {
         if let Some(lim) = limit {
             hits.truncate(lim);
         }
-        Ok(hits)
+        let mut out_hits = Vec::with_capacity(hits.len());
+        let mut out_ids = Vec::with_capacity(hits.len());
+        for (rid, hit) in hits {
+            out_ids.push(rid);
+            out_hits.push(hit);
+        }
+        Ok((out_hits, out_ids))
+    }
+
+    fn populate_enrichment(
+        &self,
+        hits: &mut [SearchHit],
+        rowids: &[i64],
+        tokens: &[String],
+        signal_kind_filter: Option<&str>,
+    ) -> MwResult<()> {
+        if rowids.is_empty() {
+            return Ok(());
+        }
+        let mut binds: Vec<SqlValue> = Vec::with_capacity(rowids.len());
+        let mut placeholders = Vec::with_capacity(rowids.len());
+        for &id in rowids {
+            binds.push(SqlValue::Integer(id));
+            placeholders.push(format!("?{}", binds.len()));
+        }
+
+        let sql = format!(
+            "SELECT note_id, signals_json, check_meta_json
+             FROM note_enrichment
+             WHERE note_id IN ({})",
+            placeholders.join(", ")
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+
+        let mut lookup: HashMap<i64, (String, String)> = HashMap::with_capacity(rowids.len());
+        for row in rows {
+            let (id, sig_json, chk_json) = row.map_err(db_err)?;
+            lookup.insert(id, (sig_json, chk_json));
+        }
+
+        for (hit, &rowid) in hits.iter_mut().zip(rowids.iter()) {
+            let Some((sig_json, chk_json)) = lookup.get(&rowid) else {
+                continue;
+            };
+            if !sig_json.is_empty() {
+                if let Ok(sections) = serde_json::from_str::<Vec<SemanticSection>>(sig_json) {
+                    let (matched_kinds, excerpt) =
+                        select_matched_signals(&sections, tokens, signal_kind_filter);
+                    hit.matched_signals = matched_kinds;
+                    hit.signal_excerpt = excerpt;
+                }
+            }
+            if !chk_json.is_empty() {
+                if let Ok(meta) = serde_json::from_str::<CheckMetadata>(chk_json) {
+                    hit.check_meta = Some(meta);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn populate_matched_properties(
@@ -1186,26 +1396,25 @@ impl PreparedIndexRow {
     }
 }
 
-fn prepare_index_rows(md_entries: Vec<(VaultPath, PathBuf)>) -> Vec<PreparedIndexRow> {
-    if md_entries.is_empty() {
-        return Vec::new();
-    }
-    md_entries
-        .into_par_iter()
-        .filter_map(|(vpath, abs_path)| {
-            let meta = std::fs::metadata(&abs_path).ok()?;
-            let raw_bytes = std::fs::read(&abs_path).ok()?;
-            let content = match String::from_utf8(raw_bytes) {
-                Ok(s) => s,
-                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-            };
-            let size = meta.len();
-            let mtime_ms = system_time_to_ms(meta.modified());
-            let ctime_ms = system_time_to_ms_opt(meta.created()).unwrap_or(mtime_ms);
-            let parsed = parse_markdown_full(&vpath, &content, size, ctime_ms, mtime_ms);
-            PreparedIndexRow::from_parsed(&vpath, &parsed).ok()
-        })
-        .collect()
+// Keep one batch of expanded search text in memory while SQLite consumes rows.
+// Both cold and incremental scans still commit all batches in one transaction.
+fn prepare_index_rows(
+    entries: &[(VaultPath, PathBuf)],
+) -> impl Iterator<Item = PreparedIndexRow> + '_ {
+    entries.chunks(INDEX_BATCH_SIZE).flat_map(|batch| {
+        batch
+            .par_iter()
+            .filter_map(|(vpath, abs_path)| {
+                let meta = std::fs::metadata(abs_path).ok()?;
+                let raw_bytes = std::fs::read(abs_path).ok()?;
+                let content = String::from_utf8_lossy(&raw_bytes);
+                let mtime_ms = system_time_to_ms(meta.modified());
+                let ctime_ms = system_time_to_ms_opt(meta.created()).unwrap_or(mtime_ms);
+                let parsed = parse_markdown_full(vpath, &content, meta.len(), ctime_ms, mtime_ms);
+                PreparedIndexRow::from_parsed(vpath, &parsed).ok()
+            })
+            .collect::<Vec<_>>()
+    })
 }
 
 fn upsert_prepared_row_in_tx(
@@ -1263,7 +1472,10 @@ fn upsert_prepared_row_in_tx(
                 tags_packed = ?16,
                 tags_lower = ?17,
                 headings_lower = ?18,
-                record_json = ?19
+                signals_lower = ?19,
+                signal_kinds_packed = ?20,
+                check_meta_lower = ?21,
+                record_json = ?22
              WHERE rowid = ?1",
         )
         .map_err(db_err)?
@@ -1286,6 +1498,9 @@ fn upsert_prepared_row_in_tx(
             fields.tags_packed,
             fields.tags_lower,
             fields.headings_lower,
+            fields.signals_lower,
+            fields.signal_kinds_packed,
+            fields.check_meta_lower,
             fields.record_json,
         ])
         .map_err(db_err)?;
@@ -1296,6 +1511,23 @@ fn upsert_prepared_row_in_tx(
         .map_err(db_err)?
         .execute(params![rid, fields.search_blob])
         .map_err(db_err)?;
+        if fields.signals_json.is_empty() && fields.check_meta_json.is_empty() {
+            tx.prepare_cached("DELETE FROM note_enrichment WHERE note_id = ?1")
+                .map_err(db_err)?
+                .execute(params![rid])
+                .map_err(db_err)?;
+        } else {
+            tx.prepare_cached(
+                "INSERT INTO note_enrichment (note_id, signals_json, check_meta_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(note_id) DO UPDATE SET
+                    signals_json = excluded.signals_json,
+                    check_meta_json = excluded.check_meta_json",
+            )
+            .map_err(db_err)?
+            .execute(params![rid, fields.signals_json, fields.check_meta_json])
+            .map_err(db_err)?;
+        }
         tx.prepare_cached("DELETE FROM note_tags WHERE path = ?1")
             .map_err(db_err)?
             .execute(params![fields.path])
@@ -1315,12 +1547,14 @@ fn upsert_prepared_row_in_tx(
                 path, path_lower, path_no_ext_lower, title, title_lower,
                 folder, folder_lower, ext, size, ctime_ms, mtime_ms,
                 human_reviewed, is_draft, is_recent_excluded, backlinks_count,
-                snippet, tags_packed, tags_lower, headings_lower, record_json
+                snippet, tags_packed, tags_lower, headings_lower,
+                signals_lower, signal_kinds_packed, check_meta_lower, record_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, 0,
-                ?15, ?16, ?17, ?18, ?19
+                ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22
             )",
         )
         .map_err(db_err)?
@@ -1343,6 +1577,9 @@ fn upsert_prepared_row_in_tx(
             fields.tags_packed,
             fields.tags_lower,
             fields.headings_lower,
+            fields.signals_lower,
+            fields.signal_kinds_packed,
+            fields.check_meta_lower,
             fields.record_json,
         ])
         .map_err(db_err)?;
@@ -1351,12 +1588,22 @@ fn upsert_prepared_row_in_tx(
             .map_err(db_err)?
             .execute(params![rid, fields.search_blob])
             .map_err(db_err)?;
+        if !fields.signals_json.is_empty() || !fields.check_meta_json.is_empty() {
+            tx.prepare_cached(
+                "INSERT INTO note_enrichment (note_id, signals_json, check_meta_json)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .map_err(db_err)?
+            .execute(params![rid, fields.signals_json, fields.check_meta_json])
+            .map_err(db_err)?;
+        }
         rid
     };
 
     tx.prepare_cached(
-        "INSERT INTO notes_fts (rowid, path, title, path_text, tags, headings, body)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO notes_fts (
+            rowid, path, title, path_text, tags, headings, signals, check_meta, body
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .map_err(db_err)?
     .execute(params![
@@ -1366,7 +1613,9 @@ fn upsert_prepared_row_in_tx(
         fields.path_lower,
         fields.tags_lower,
         fields.headings_lower,
-        fields.body_lower,
+        fields.signals_lower,
+        fields.check_meta_lower,
+        fields.body_lower(),
     ])
     .map_err(db_err)?;
 
@@ -1459,6 +1708,10 @@ fn delete_note_in_tx(
         .map_err(db_err)?
         .execute(params![rid])
         .map_err(db_err)?;
+    tx.prepare_cached("DELETE FROM note_enrichment WHERE note_id = ?1")
+        .map_err(db_err)?
+        .execute(params![rid])
+        .map_err(db_err)?;
     tx.prepare_cached("DELETE FROM notes WHERE rowid = ?1")
         .map_err(db_err)?
         .execute(params![rid])
@@ -1486,13 +1739,22 @@ struct IndexedNoteFields {
     tags_packed: String,
     tags_lower: String,
     headings_lower: String,
-    body_lower: String,
+    signals_lower: String,
+    signal_kinds_packed: String,
+    check_meta_lower: String,
+    signals_json: String,
+    check_meta_json: String,
+    body_offset: usize,
     search_blob: String,
     cjk_fts_text: String,
     record_json: String,
 }
 
 impl IndexedNoteFields {
+    fn body_lower(&self) -> &str {
+        &self.search_blob[self.body_offset..]
+    }
+
     fn from_parsed(vpath: &VaultPath, parsed: &ParsedNote) -> MwResult<Self> {
         let rec = &parsed.record;
         let tags_packed = pack_tags(&rec.tags);
@@ -1511,10 +1773,68 @@ impl IndexedNoteFields {
             .map(|h| h.text.to_lowercase())
             .collect::<Vec<_>>()
             .join(" ");
+
+        let (signals_lower, signal_kinds_packed, signals_json) =
+            if parsed.semantic_sections.is_empty() {
+                (String::new(), String::new(), String::new())
+            } else {
+                let mut combined = String::new();
+                let mut seen_kinds: HashSet<&str> = HashSet::new();
+                for sec in &parsed.semantic_sections {
+                    seen_kinds.insert(sec.kind.as_str());
+                    if !combined.is_empty() {
+                        combined.push(' ');
+                    }
+                    combined.push_str(&sec.heading.to_lowercase());
+                    if !sec.text.is_empty() {
+                        combined.push(' ');
+                        combined.push_str(&sec.text.to_lowercase());
+                    }
+                }
+                let capped: String = combined.chars().take(SIGNALS_LOWER_MAX_CHARS).collect();
+                let ordered_kinds: Vec<String> = SIGNAL_KIND_ORDER
+                    .iter()
+                    .filter(|&&k| seen_kinds.contains(k))
+                    .map(|&k| k.to_string())
+                    .collect();
+                (
+                    capped,
+                    pack_tags(&ordered_kinds),
+                    serde_json::to_string(&parsed.semantic_sections)?,
+                )
+            };
+
+        let (check_meta_lower, check_meta_json) = match &parsed.check_meta {
+            Some(meta) => {
+                let mut parts: Vec<String> = Vec::new();
+                for deck in &meta.decks {
+                    parts.push(deck.to_lowercase());
+                }
+                for link in &meta.knowledge_links {
+                    parts.push(link.to_lowercase());
+                }
+                for reason in &meta.mistake_reasons {
+                    parts.push(reason.to_lowercase());
+                }
+                for kind in &meta.question_kinds {
+                    parts.push(kind.to_lowercase());
+                }
+                (parts.join(" "), serde_json::to_string(meta)?)
+            }
+            None => (String::new(), String::new()),
+        };
+
         let body_lower = parsed.body_text.to_lowercase();
 
         let mut search_blob = String::with_capacity(
-            title_lower.len() + path_lower.len() + tags_lower.len() + headings_lower.len() + body_lower.len() + 4,
+            title_lower.len()
+                + path_lower.len()
+                + tags_lower.len()
+                + headings_lower.len()
+                + signals_lower.len()
+                + check_meta_lower.len()
+                + body_lower.len()
+                + 6,
         );
         search_blob.push_str(&title_lower);
         search_blob.push('\n');
@@ -1524,6 +1844,11 @@ impl IndexedNoteFields {
         search_blob.push('\n');
         search_blob.push_str(&headings_lower);
         search_blob.push('\n');
+        search_blob.push_str(&signals_lower);
+        search_blob.push('\n');
+        search_blob.push_str(&check_meta_lower);
+        search_blob.push('\n');
+        let body_offset = search_blob.len();
         search_blob.push_str(&body_lower);
 
         let cjk_fts_text = segment_cjk_for_fts(&search_blob);
@@ -1547,7 +1872,12 @@ impl IndexedNoteFields {
             tags_packed,
             tags_lower,
             headings_lower,
-            body_lower,
+            signals_lower,
+            signal_kinds_packed,
+            check_meta_lower,
+            signals_json,
+            check_meta_json,
+            body_offset,
             search_blob,
             cjk_fts_text,
             record_json,
@@ -1755,6 +2085,86 @@ fn decode_note_record(json: &str, backlinks_count: i64) -> MwResult<NoteRecord> 
     let mut rec: NoteRecord = serde_json::from_str(json)?;
     rec.backlinks_count = backlinks_count.max(0) as usize;
     Ok(rec)
+}
+
+fn normalize_signal_kind(raw: Option<&str>) -> Option<String> {
+    let cleaned = raw?.trim().to_ascii_lowercase();
+    match cleaned.as_str() {
+        "signal" | "precondition" | "counterexample" | "mistake" | "summary" | "any" => {
+            Some(cleaned)
+        }
+        "解题信号" | "信号" => Some("signal".to_string()),
+        "成立前提" | "前提" => Some("precondition".to_string()),
+        "反例" => Some("counterexample".to_string()),
+        "错因" => Some("mistake".to_string()),
+        "总结" | "小结" => Some("summary".to_string()),
+        _ => None,
+    }
+}
+
+fn select_matched_signals(
+    sections: &[SemanticSection],
+    tokens: &[String],
+    signal_kind_filter: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let mut matched: Vec<&SemanticSection> = Vec::new();
+    for sec in sections {
+        if let Some(filter) = signal_kind_filter {
+            if filter != "any" && sec.kind != filter {
+                continue;
+            }
+        }
+        if tokens.is_empty() {
+            matched.push(sec);
+        } else {
+            let h_lower = sec.heading.to_lowercase();
+            let t_lower = sec.text.to_lowercase();
+            if tokens
+                .iter()
+                .any(|tok| h_lower.contains(tok.as_str()) || t_lower.contains(tok.as_str()))
+            {
+                matched.push(sec);
+            }
+        }
+    }
+
+    if matched.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    let kind_priority = |k: &str| -> usize {
+        SIGNAL_KIND_ORDER
+            .iter()
+            .position(|&item| item == k)
+            .unwrap_or(SIGNAL_KIND_ORDER.len())
+    };
+    matched.sort_by_key(|sec| (kind_priority(&sec.kind), sec.line));
+
+    let mut kinds = Vec::new();
+    for sec in &matched {
+        if !kinds.iter().any(|k| k == &sec.kind) {
+            kinds.push(sec.kind.clone());
+        }
+    }
+
+    let best = matched[0];
+    let raw_excerpt = if best.text.is_empty() {
+        best.heading.clone()
+    } else {
+        format!("{}：{}", best.heading, best.text)
+    };
+    let excerpt = if raw_excerpt.chars().count() > SIGNAL_EXCERPT_MAX_CHARS {
+        let mut s: String = raw_excerpt
+            .chars()
+            .take(SIGNAL_EXCERPT_MAX_CHARS.saturating_sub(1))
+            .collect();
+        s.push('…');
+        s
+    } else {
+        raw_excerpt
+    };
+
+    (kinds, Some(excerpt))
 }
 
 fn normalize_folder_scope(scope: Option<&str>) -> Option<String> {
@@ -2066,6 +2476,7 @@ mod tests {
                 folder_scope: Some("knowledge".into()),
                 sort_by: Some("name".into()),
                 limit: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(hits_prop.len(), 3);
@@ -2400,6 +2811,7 @@ created: 2026-01-{:02}\n\
                 folder_scope: Some("knowledge".into()),
                 limit: Some(30),
                 sort_by: Some("relevance".into()),
+                ..Default::default()
             },
             SearchQuery {
                 text: "".into(),
@@ -2407,6 +2819,7 @@ created: 2026-01-{:02}\n\
                 folder_scope: Some("check".into()),
                 limit: Some(30),
                 sort_by: Some("recent".into()),
+                ..Default::default()
             },
         ];
 
@@ -2457,6 +2870,41 @@ created: 2026-01-{:02}\n\
     }
 
     #[test]
+    fn prepares_one_batch_at_a_time_and_counts_links_across_batches() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let entries: Vec<_> = (0..=INDEX_BATCH_SIZE)
+            .map(|i| {
+                let path = format!("book/note-{i}.md");
+                write_note(root, &path, "[[目标]]");
+                (VaultPath::parse(&path).unwrap(), root.join(path))
+            })
+            .collect();
+        let mut rows = prepare_index_rows(&entries);
+        assert_eq!(rows.next().unwrap().fields.body_lower(), "[[目标]]");
+        // A note in the next batch has not been read into memory yet.
+        fs::write(&entries[INDEX_BATCH_SIZE].1, "新内容 [[目标]]").unwrap();
+        assert_eq!(rows.last().unwrap().fields.body_lower(), "新内容 [[目标]]");
+
+        write_note(root, "目标.md", "正文");
+        write_note(root, "book/cover.png", "asset");
+        let mut index = VaultIndex::open_in_memory().unwrap();
+        let stats = index.index_vault(root).unwrap();
+        assert_eq!(stats.markdown_files, INDEX_BATCH_SIZE + 2);
+        assert_eq!(stats.book_files, INDEX_BATCH_SIZE + 2);
+        let target = VaultPath::parse("目标.md").unwrap();
+        assert_eq!(
+            index.get_note(&target).unwrap().unwrap().backlinks_count,
+            INDEX_BATCH_SIZE + 1
+        );
+        for (_, path) in entries {
+            fs::write(path, "更新正文，移除引用").unwrap();
+        }
+        index.index_vault(root).unwrap();
+        assert_eq!(index.get_note(&target).unwrap().unwrap().backlinks_count, 0);
+    }
+
+    #[test]
     fn batched_warm_start_index_vault_handles_adds_edits_and_deletes_atomically() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
@@ -2502,5 +2950,123 @@ created: 2026-01-{:02}\n\
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].path, "knowledge/保留引用.md");
+    }
+
+    #[test]
+    fn ranks_adr0007_signal_and_precondition_hits_and_returns_check_metadata() {
+        let mut idx = VaultIndex::open_in_memory().unwrap();
+
+        // Plain body mention of "列空间投影"
+        idx.upsert_note(
+            &VaultPath::parse("knowledge/线性代数杂记.md").unwrap(),
+            "---\ntags: [线性代数]\n---\n随笔里提到一次列空间投影的概念。",
+            80,
+            1000,
+            2000,
+        )
+        .unwrap();
+
+        // Structured ADR-0007 signal & precondition note mentioning "列空间投影"
+        idx.upsert_note(
+            &VaultPath::parse("knowledge/最小二乘法.md").unwrap(),
+            "---\ntags: [线性代数]\nhuman_reviewed: true\n---\n## 解题信号\nAx=b 无解时立刻转向列空间投影与正规方程。\n## 成立前提与反例\n要求列满秩才能保证 $A^T A$ 可逆；反例：共线列向量导致解不唯一。\n## 总结\n最小二乘等价于误差正交于列空间。\n",
+            220,
+            1000,
+            1500,
+        )
+        .unwrap();
+
+        // check/ question card linked to 最小二乘法 with mistake reasons
+        idx.upsert_note(
+            &VaultPath::parse("check/线代投影题.md").unwrap(),
+            "---\nknowledge:\n  - \"[[最小二乘法]]\"\nmistake_reasons:\n  - 条件遗漏\n---\n#flashcards/线性代数\n\n当矩阵列不满秩时能否直接求逆？::不能，需检查列满秩前提。\n> 错因：条件遗漏、切入点没想到\n",
+            200,
+            1000,
+            1800,
+        )
+        .unwrap();
+
+        // Signal hit must outrank plain body mention even with older mtime.
+        let hits = idx
+            .search(&SearchQuery {
+                text: "列空间投影".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].path, "knowledge/最小二乘法.md");
+        assert!(hits[0].score > hits[1].score);
+        assert!(hits[0].matched_signals.contains(&"signal".to_string()));
+        assert!(hits[0]
+            .signal_excerpt
+            .as_deref()
+            .unwrap_or("")
+            .contains("列空间投影"));
+        assert!(hits[1].matched_signals.is_empty());
+
+        // Filter strictly by `signal_kind: Some("precondition")`
+        let precond = idx
+            .search(&SearchQuery {
+                text: "列满秩".into(),
+                signal_kind: Some("precondition".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(precond.len(), 1);
+        assert_eq!(precond[0].path, "knowledge/最小二乘法.md");
+        assert!(precond[0]
+            .matched_signals
+            .contains(&"precondition".to_string()));
+
+        // Searching by mistake reason finds the `check/` note and returns structured `check_meta`.
+        let chk_hits = idx
+            .search(&SearchQuery {
+                text: "条件遗漏".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(chk_hits.len(), 1);
+        assert_eq!(chk_hits[0].path, "check/线代投影题.md");
+        let meta = chk_hits[0].check_meta.as_ref().expect("check_meta present");
+        assert!(meta.is_check_note);
+        assert_eq!(meta.question_count, 1);
+        assert_eq!(meta.knowledge_links, vec!["最小二乘法"]);
+        assert!(meta.mistake_reasons.contains(&"条件遗漏".to_string()));
+        assert_eq!(meta.decks, vec!["flashcards/线性代数"]);
+    }
+
+    #[test]
+    fn migrates_legacy_v1_cache_db_cleanly_to_v2_schema() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("legacy.sqlite");
+        // Simulate an older v1 cache DB lacking `signals_lower` and `schema_version`.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE notes (path TEXT PRIMARY KEY, title TEXT NOT NULL);
+                 INSERT INTO notes (path, title) VALUES ('knowledge/old.md', 'old');",
+            )
+            .unwrap();
+        }
+        let mut idx = VaultIndex::open(&db_path).unwrap();
+        assert!(idx.list_notes().unwrap().is_empty());
+        idx.upsert_note(
+            &VaultPath::parse("knowledge/new.md").unwrap(),
+            "## 解题信号\n看到对称矩阵立刻想正交对角化。\n",
+            80,
+            100,
+            100,
+        )
+        .unwrap();
+        let hits = idx
+            .search(&SearchQuery {
+                text: "正交对角化".into(),
+                signal_kind: Some("signal".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "knowledge/new.md");
     }
 }

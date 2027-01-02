@@ -27,7 +27,8 @@ let preferredCpuDevice: MLComputeDevice? = MLComputeDevice.allComputeDevices.fir
 func recognizeHandwriting(
   image: CGImage,
   languages: [String] = ["en-US"],
-  usesLanguageCorrection: Bool = false
+  usesLanguageCorrection: Bool = false,
+  preferCpuOnly: Bool = true
 ) throws -> (
   rawText: String,
   candidates: [String],
@@ -41,10 +42,12 @@ func recognizeHandwriting(
   if #available(macOS 13.0, *) {
     request.automaticallyDetectsLanguage = languages.count > 1
   }
-  if #available(macOS 14.0, *), let cpu = preferredCpuDevice {
-    request.setComputeDevice(cpu, for: .main)
-  } else {
-    request.usesCPUOnly = true
+  if preferCpuOnly {
+    if #available(macOS 14.0, *), let cpu = preferredCpuDevice {
+      request.setComputeDevice(cpu, for: .main)
+    } else {
+      request.usesCPUOnly = true
+    }
   }
 
   let handler = VNImageRequestHandler(cgImage: image, options: [:])

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Code2, Terminal } from "lucide-react";
 import { RichText } from "../components/RichText";
 import { gradeFill } from "../grading";
@@ -53,7 +53,7 @@ const InlineFillView: React.FC<
     const grade = gradeFill(payload, values);
     onAutoGradeSubmit({
       gradeResult: grade,
-      userAnswer: values.map((v) => v.trim() || "(空)").join("、"),
+      userAnswer: values.map((v) => v.trim() || "（空）").join("、"),
     });
   };
 
@@ -70,7 +70,13 @@ const InlineFillView: React.FC<
   const detailAt = (idx: number) => gradeResult?.details?.[idx];
 
   return (
-    <div className="pw-fill-inline-wrap">
+    <form
+      className="pw-fill-inline-wrap"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+    >
       {stemOnPaper ? (
         <div className="pw-fill-area is-compact-pad">
           <div className="pw-fill-inputs">
@@ -92,7 +98,6 @@ const InlineFillView: React.FC<
                     type="text"
                     value={values[idx] || ""}
                     disabled={Boolean(gradedOutcome)}
-                    placeholder={`第 ${idx + 1} 空`}
                     aria-label={`填空 ${idx + 1}`}
                     onChange={(e) => {
                       const next = [...values];
@@ -180,7 +185,7 @@ const InlineFillView: React.FC<
                     type="text"
                     value={values[idx] || ""}
                     disabled={Boolean(gradedOutcome)}
-                    placeholder={`第 ${idx + 1} 空`}
+                    aria-label={`填空 ${idx + 1}`}
                     onChange={(e) => {
                       const next = [...values];
                       next[idx] = e.target.value;
@@ -200,13 +205,13 @@ const InlineFillView: React.FC<
 
       {!gradedOutcome ? (
         <div className="pw-btn-row">
-          <button type="button" className="pw-btn pw-btn-primary" onClick={handleSubmit}>
-            <Check size={15} />
-            <span>提交核对 (Enter)</span>
+          <button type="submit" className="pw-btn pw-btn-primary">
+            <Check size={15} aria-hidden="true" />
+            <span>核对答案（Enter）</span>
           </button>
         </div>
       ) : null}
-    </div>
+    </form>
   );
 };
 
@@ -249,7 +254,7 @@ const CodeFillView: React.FC<
     if (gradedOutcome) return;
     const grade = gradeFill(payload, slotMap);
     const formatted = payload.slots
-      .map((s) => `[${s.index}] ${(slotMap[String(s.index)] || "").trim() || "(空)"}`)
+      .map((s) => `[${s.index}] ${(slotMap[String(s.index)] || "").trim() || "（空）"}`)
       .join("  ");
     onAutoGradeSubmit({
       gradeResult: grade,
@@ -264,7 +269,13 @@ const CodeFillView: React.FC<
   }, [gradeResult]);
 
   return (
-    <div className="pw-code-cloze-wrap">
+    <form
+      className="pw-code-cloze-wrap"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+    >
       <div className="pw-stem">
         <RichText text={payload.intro} onWikiClick={onOpenKnowledge} />
       </div>
@@ -275,9 +286,7 @@ const CodeFillView: React.FC<
             <Code2 size={14} />
             <span>{payload.language || "code"}</span>
           </span>
-          <span className="pw-muted">
-            共 {payload.slots.length} 处代码填空 · Tab 切换空位 · Enter 提交
-          </span>
+          <span className="pw-muted">共 {payload.slots.length} 空</span>
         </div>
 
         <pre className={`pw-code-cloze-pre ${payload.inlineMode ? "is-wrap" : ""}`}>
@@ -306,6 +315,9 @@ const CodeFillView: React.FC<
                       inputRefs.current[key] = el;
                     }}
                     type="text"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                     className={cls}
                     style={{ width: `${widthCh}ch` }}
                     value={slotMap[key] || ""}
@@ -337,13 +349,13 @@ const CodeFillView: React.FC<
 
       {!gradedOutcome ? (
         <div className="pw-btn-row">
-          <button type="button" className="pw-btn pw-btn-primary" onClick={handleSubmit}>
-            <Check size={15} />
-            <span>提交核对 (Enter)</span>
+          <button type="submit" className="pw-btn pw-btn-primary">
+            <Check size={15} aria-hidden="true" />
+            <span>核对答案（Enter）</span>
           </button>
         </div>
       ) : null}
-    </div>
+    </form>
   );
 };
 
@@ -364,6 +376,7 @@ const OutputFillView: React.FC<
 }) => {
   const [output, setOutput] = useState("");
   const [showScratch, setShowScratch] = useState(false);
+  const outputId = useId();
 
   useEffect(() => {
     setOutput("");
@@ -379,7 +392,7 @@ const OutputFillView: React.FC<
     const grade = gradeFill(payload, output);
     onAutoGradeSubmit({
       gradeResult: grade,
-      userAnswer: output.trim() || "(空)",
+      userAnswer: output.trim() || "（空）",
     });
   };
 
@@ -396,52 +409,63 @@ const OutputFillView: React.FC<
         </pre>
       </div>
 
-      <div className="pw-trace-output-box">
-        <span className="pw-trace-prompt">
-          <Terminal size={14} />
+      <form
+        className="pw-trace-output-box"
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSubmit();
+        }}
+      >
+        <label htmlFor={outputId} className="pw-trace-prompt">
+          <Terminal size={14} aria-hidden="true" />
           <span>输出结果</span>
-        </span>
+        </label>
         <input
+          id={outputId}
           type="text"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
           className={`pw-trace-input ${
             gradedOutcome ? (gradedOutcome === "correct" ? "is-correct" : "is-wrong") : ""
           }`}
           value={output}
           disabled={Boolean(gradedOutcome)}
-          placeholder="程序输出"
           onChange={(e) => setOutput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              handleSubmit();
-            }
-          }}
         />
         {!gradedOutcome ? (
-          <button type="button" className="pw-btn pw-btn-primary pw-btn-sm" onClick={handleSubmit}>
-            <Check size={14} />
-            <span>提交核对</span>
+          <button type="submit" className="pw-btn pw-btn-primary pw-btn-sm">
+            <Check size={14} aria-hidden="true" />
+            <span>核对答案</span>
           </button>
         ) : null}
-      </div>
+      </form>
 
       <div>
         <button
           type="button"
           className="pw-btn pw-btn-ghost pw-btn-xs"
+          aria-expanded={showScratch}
           onClick={() => setShowScratch((v) => !v)}
         >
           <span>{showScratch ? "收起变量追踪草稿" : "展开变量追踪草稿"}</span>
-          {showScratch ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          {showScratch ? (
+            <ChevronUp size={13} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={13} aria-hidden="true" />
+          )}
         </button>
         {showScratch ? (
           <textarea
             rows={4}
             className="pw-trace-scratch"
+            aria-label="变量追踪草稿"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
             style={{ marginTop: 8 }}
             value={draftText}
             onChange={(e) => onDraftTextChange(e.target.value)}
-            placeholder="变量追踪"
           />
         ) : null}
       </div>
@@ -503,7 +527,7 @@ const TableFillView: React.FC<
     if (gradedOutcome) return;
     const grade = gradeFill(payload, cellMap);
     const summaryAns = orderedBlankIds
-      .map((id) => `${id}=${(cellMap[id] || "").trim() || "(空)"}`)
+      .map((id) => `${id}=${(cellMap[id] || "").trim() || "（空）"}`)
       .join(" | ");
     onAutoGradeSubmit({
       gradeResult: grade,
@@ -512,7 +536,13 @@ const TableFillView: React.FC<
   };
 
   return (
-    <div className="pw-table-fill-wrap">
+    <form
+      className="pw-table-fill-wrap"
+      onSubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+    >
       {payload.caption ? (
         <div className="pw-adapter-tip">
           <span>{payload.caption}</span>
@@ -560,8 +590,8 @@ const TableFillView: React.FC<
                         className={cls}
                         value={cellMap[bid] || ""}
                         disabled={Boolean(gradedOutcome)}
-                        placeholder={cell.placeholder || "?"}
-                        aria-label={`表格空格 ${bid}`}
+                        placeholder={cell.placeholder || ""}
+                        aria-label={`${payload.headers[cIdx] || "表格"} 第 ${rIdx + 1} 行`}
                         onChange={(e) => setCellMap((prev) => ({ ...prev, [bid]: e.target.value }))}
                         onKeyDown={(e) => {
                           if (e.key !== "Enter") return;
@@ -589,12 +619,12 @@ const TableFillView: React.FC<
 
       {!gradedOutcome ? (
         <div className="pw-btn-row">
-          <button type="button" className="pw-btn pw-btn-primary" onClick={handleSubmit}>
-            <Check size={15} />
-            <span>提交核对 (Enter)</span>
+          <button type="submit" className="pw-btn pw-btn-primary">
+            <Check size={15} aria-hidden="true" />
+            <span>核对答案（Enter）</span>
           </button>
         </div>
       ) : null}
-    </div>
+    </form>
   );
 };

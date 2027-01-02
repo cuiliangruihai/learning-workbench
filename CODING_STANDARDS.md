@@ -35,8 +35,10 @@
 
 ### 动效与手势
 
-- 复用 [tokens.css](web/src/design-system/tokens.css) 的弹簧曲线（`--wb-spring-*`）与时长变量（`--wb-dur-*`）、[motion.css](web/src/design-system/motion.css) 的共享关键帧与滑块样式，以及 [design-system](web/src/design-system/index.ts) 导出的 `useSlidingIndicator`、`useFlipGroup`、`createDragTiltController` 和 `prefersReducedMotion`。
-- 动画仅驱动 GPU 合成属性（`transform`、`opacity`），并遵守系统 `prefers-reduced-motion: reduce` 降级。
+- 遵循统一的克制编辑型动效语言（Calm-Sharp Editorial），复用 [tokens.css](web/src/design-system/tokens.css) 的定向缓动（`--wb-ease-out-expo`、`--wb-ease-in`、`--wb-ease-in-expo`、`--wb-ease-in-out`）、重量分级弹簧（`--wb-spring-*`）与时长变量（`--wb-dur-*`），[motion.css](web/src/design-system/motion.css) 的共享关键帧，以及 [design-system](web/src/design-system/index.ts) 导出的 `SPRING_CURVES`、`EASING_CURVES`、`MOTION_DURATIONS`、`useSlidingIndicator`、`useFlipGroup`、`createDragTiltController` 和 `prefersReducedMotion`。
+- **定向与时长对称性**：进场用减速曲线（`--wb-ease-out-expo` 或弹簧），离场用加速曲线（`--wb-ease-in` / `--wb-ease-in-expo`）且离场短于进场（`--wb-dur-close` < `--wb-dur-open`）；屏内位移与错误抖动用 `--wb-ease-in-out`；`linear` 仅用于连续旋转与倒计时进度条，禁止对空间位移使用 `linear` 或零散 `ease`。
+- **按重量选弹簧与三层结构**：重型表面（弹窗、抽屉、侧栏、整页切换）用 0% 过冲的 `--wb-spring-settle`，中型面板/卡片/图表用 `--wb-spring-gentle` 或 `--wb-spring-fluid`，轻型控件（标签、悬浮条、滑块）用 `--wb-spring-snappy`，`--wb-spring-bouncy` 仅用于轻型反馈徽章、勾选确认与径向槽位；重要状态切换必须配合位移或缩放（禁止仅改透明度），弹窗/抽屉与图表数值通过 `wb-child-settle` / `wb-bar-label-in` 做次级跟随，动态 stagger 必须用 `min(...)` 封顶以控制在 500ms 内。
+- 动画仅驱动 GPU 合成属性（`transform`、`opacity`），避免用 `box-shadow` 关键帧或过冲 `width` 触发重绘/重排，并遵守系统 `prefers-reduced-motion: reduce` 降级。
 
 ### 按需加载边界
 

@@ -130,6 +130,12 @@ const TimelineNodeCard = React.memo(function TimelineNodeCard({
       }}
       onMouseEnter={() => onHoverEnter(node.id)}
       onMouseLeave={() => onHoverLeave(node.id)}
+      onFocus={() => onHoverEnter(node.id)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          onHoverLeave(node.id);
+        }
+      }}
       onPointerDown={(e) => onStartNodeDrag(e, item)}
       onDoubleClick={() => item.onOpen?.()}
     >
@@ -145,7 +151,11 @@ const TimelineNodeCard = React.memo(function TimelineNodeCard({
                 data-no-drag="true"
                 className="mw-atlas-node-btn"
                 aria-label={`进入「${item.title}」`}
-                title="进入练习"
+                title={
+                  item.ref.kind === "english" || item.ref.kind === "english-skill"
+                    ? "进入英语练习"
+                    : "进入练习"
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   item.onOpen?.();
@@ -159,7 +169,7 @@ const TimelineNodeCard = React.memo(function TimelineNodeCard({
               data-no-drag="true"
               className="mw-atlas-node-btn is-remove"
               aria-label={`从时间轴移出「${item.title}」`}
-              title="移回待办"
+              title="从时间轴移出"
               onClick={(e) => {
                 e.stopPropagation();
                 onRemoveNode(node.id);
@@ -840,8 +850,10 @@ export const TimelineAtlas = React.memo(
             type="button"
             className="mw-atlas-zoom-btn"
             aria-label="缩小时间轴"
-            disabled={zoom <= MIN_ZOOM}
-            onClick={() => applyAnchoredZoom(zoom - 0.15)}
+            aria-disabled={zoom <= MIN_ZOOM || undefined}
+            onClick={() => {
+              if (zoom > MIN_ZOOM) applyAnchoredZoom(zoom - 0.15);
+            }}
           >
             <Minus size={12} aria-hidden="true" />
           </button>
@@ -849,6 +861,7 @@ export const TimelineAtlas = React.memo(
             type="range"
             className="mw-atlas-zoom-range"
             aria-label="缩放比例"
+            aria-valuetext={`${Math.round(zoom * 100)}%`}
             min={MIN_ZOOM}
             max={MAX_ZOOM}
             step={0.05}
@@ -859,8 +872,10 @@ export const TimelineAtlas = React.memo(
             type="button"
             className="mw-atlas-zoom-btn"
             aria-label="放大时间轴"
-            disabled={zoom >= MAX_ZOOM}
-            onClick={() => applyAnchoredZoom(zoom + 0.15)}
+            aria-disabled={zoom >= MAX_ZOOM || undefined}
+            onClick={() => {
+              if (zoom < MAX_ZOOM) applyAnchoredZoom(zoom + 0.15);
+            }}
           >
             <Plus size={12} aria-hidden="true" />
           </button>

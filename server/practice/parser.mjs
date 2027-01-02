@@ -1,17 +1,25 @@
 import { hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeQuestionFingerprint } from './adapters/types.mjs';
 import { readPracticeDocument } from './markdown/document.mjs';
 import { parseCardQuestions } from './markdown/cards.mjs';
 import { parseProblemArchive } from './markdown/archive.mjs';
 
 export { extractSyllabusReference } from './markdown/cards.mjs';
+export { computeQuestionFingerprint } from './adapters/types.mjs';
 
 export function parseMarkdownPracticeFile(content, relativePath) {
   const document = readPracticeDocument(content, relativePath);
   const cards = parseCardQuestions(document);
   // 单个文件只采用一种格式，显式卡片优先于按标题组织的原题和变式。
-  return cards.length ? cards : parseProblemArchive(document);
+  const items = cards.length ? cards : parseProblemArchive(document);
+  for (const item of items) {
+    if (!item.contentFingerprint) {
+      item.contentFingerprint = computeQuestionFingerprint(item);
+    }
+  }
+  return items;
 }
 
 function walkMarkdownFiles(dir, root, out = []) {

@@ -3,6 +3,7 @@ import { isAnalyticsEnabled, trackException } from "./index";
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
+  onReload?: () => void;
 }
 
 interface ErrorBoundaryState {
@@ -37,16 +38,16 @@ export class AnalyticsErrorBoundary extends React.Component<
           }}
         >
           <div>
-            <h1>页面发生错误</h1>
+            <h1>页面无法显示</h1>
             <p>
               {isAnalyticsEnabled()
-                ? "已记录异常信息（不包含笔记正文）。请刷新页面重试。"
-                : "请刷新页面重试。"}
+                ? "已记录异常信息（不包含笔记正文），刷新页面重试。"
+                : "刷新页面重试。"}
             </p>
             <button
               type="button"
               className="mw-primary-btn"
-              onClick={() => window.location.reload()}
+              onClick={() => (this.props.onReload ?? (() => window.location.reload()))()}
             >
               刷新页面
             </button>

@@ -55,26 +55,6 @@ export const test = base.extend({
     { auto: true },
   ],
   connectEnglish: async ({ page, tablet, browserErrors }, use, info) => {
-    const configFile = info.outputPath('connections.json');
-    await writeFile(
-      configFile,
-      JSON.stringify({
-        version: 1,
-        projects: {
-          english: { url: '', apiUrl: '' },
-          math: { url: '' },
-          computer: { url: '' },
-        },
-      }),
-    );
-    const app = await createWorkbench({
-      configFile,
-      otd: tablet?.controller,
-      assetDir: 'work/e2e-dist',
-      vaultDir: info.outputPath('vault'),
-      mockStatePath: info.outputPath('mock-state.json'),
-      watchVault: false,
-    });
     let completed = 3;
     const english = createServer((req, res) => {
       if (req.url === '/') {
@@ -97,12 +77,46 @@ export const test = base.extend({
         res.writeHead(404).end();
       }
     });
+    const configFile = info.outputPath('connections.json');
+    let app;
     try {
-      const url = await listen(english);
-      const baseURL = await listen(app);
-      await use(async () => {
-        await connect(page, baseURL, url);
+      const englishURL = await listen(english);
+      await use(async ({ viaUi = false, path = '/' } = {}) => {
+        await writeFile(
+          configFile,
+          JSON.stringify({
+            version: 1,
+            projects: {
+              english: viaUi
+                ? { url: '', apiUrl: '' }
+                : { url: englishURL, apiUrl: englishURL },
+              math: { url: '' },
+              computer: { url: '' },
+            },
+          }),
+        );
+        app = await createWorkbench({
+          configFile,
+          otd: tablet?.controller,
+          assetDir: 'work/e2e-dist',
+          vaultDir: info.outputPath('vault'),
+          mockStatePath: info.outputPath('mock-state.json'),
+          watchVault: false,
+        });
+        const baseURL = await listen(app);
+        if (viaUi) {
+          await connect(page, baseURL, englishURL);
+        } else if (path === '/') {
+          await page.goto(baseURL);
+          await expect(
+            page.getByText('7 项待练', { exact: true }),
+          ).toBeVisible();
+        } else {
+          await page.goto(new globalThis.URL(path, baseURL).href);
+        }
         return {
+          baseURL,
+          englishURL,
           finishPlan() {
             completed = 10;
           },
@@ -113,7 +127,7 @@ export const test = base.extend({
       browserErrors.freeze();
       // Chromium can keep speculative sockets open after the last assertion.
       await Promise.all(
-        [app, english].map((server) => {
+        [app, english].filter(Boolean).map((server) => {
           const closed = server[Symbol.asyncDispose]();
           server.closeAllConnections();
           return closed;

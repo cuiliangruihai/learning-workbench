@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  cleanPlainMathText,
   createEmptyInkDocument,
+  exportInkDocumentToPng,
+  extractReadableTextFromClipboard,
   getInkPalette,
   InkEngine,
   InkRenderer,
+  latexToReadableText,
+  normalizeInkDocument,
   renderInkDocumentToCanvas,
   resolveInkColor,
+  wrapTextLines,
   type InkDocumentV1,
   type InkEngineState,
 } from "../index";
@@ -1242,5 +1248,496 @@ describe("InkEngine", () => {
     expect(renderBg).toHaveBeenCalledTimes(1);
 
     engine.destroy();
+  });
+
+  it("box-selects, moves selected strokes with undo/redo, handles tap/cancel, and keeps barrel eraser working", () => {
+    const engine = new InkEngine(container, { stabilizer: "off", canvasLocked: true });
+
+    // Draw stroke 1 (diagonal from 40,40 to 140,140) and stroke 2 (horizontal near 240,60..320,60)
+    drawPenStroke(container, [
+      [40, 40],
+      [90, 90],
+      [140, 140],
+    ]);
+    drawPenStroke(container, [
+      [240, 60],
+      [320, 60],
+    ]);
+    const initialDoc = engine.getDocument();
+    const s1 = initialDoc.pages[0].strokes[0];
+    const s2 = initialDoc.pages[0].strokes[1];
+    expect(initialDoc.pages[0].strokes).toHaveLength(2);
+
+    engine.setTool("select");
+
+    // Marquee in empty bottom-left corner of s1's bbox must NOT select s1
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 40, clientY: 115, pointerId: 2 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 65, clientY: 140, pointerId: 2 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 65, clientY: 140, pointerId: 2 }));
+    expect(engine.getState().selectionCount).toBe(0);
+
+    // Marquee across middle of s1 selects only s1
+    container.dispatchEvent(makePointer("pointerdown", { clientX: 70, clientY: 70, pointerId: 3 }));
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 110, clientY: 110, pointerId: 3 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 110, clientY: 110, pointerId: 3 }));
+    expect(engine.getSelectedIds()).toEqual([s1.id]);
+    expect(engine.getState().selectionCount).toBe(1);
+
+    // Drag inside s1's selection box moves s1 by (+50, +30) while leaving s2 untouched
+    container.dispatchEvent(makePointer("pointerdown", { clientX: 90, clientY: 90, pointerId: 4 }));
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 140, clientY: 120, pointerId: 4 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 140, clientY: 120, pointerId: 4 }));
+
+    const movedDoc = engine.getDocument();
+    expect(movedDoc.pages[0].strokes[0].points[0]).toBeCloseTo(s1.points[0] + 50, 1);
+    expect(movedDoc.pages[0].strokes[0].points[1]).toBeCloseTo(s1.points[1] + 30, 1);
+    expect(movedDoc.pages[0].strokes[1]).toEqual(s2);
+
+    // Undo restores exact original coordinates and keeps s1 selected; redo re-applies move
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].strokes[0].points).toEqual(s1.points);
+    expect(engine.getSelectedIds()).toEqual([s1.id]);
+    expect(engine.redo()).toBe(true);
+    expect(engine.getDocument().pages[0].strokes[0].points[0]).toBeCloseTo(s1.points[0] + 50, 1);
+
+    // Cancelled move does not alter strokes
+    const beforeCancel = engine.getDocument().pages[0].strokes[0].points;
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 140, clientY: 120, pointerId: 5 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 180, clientY: 170, pointerId: 5 }),
+    );
+    window.dispatchEvent(
+      makePointer("pointercancel", { clientX: 180, clientY: 170, pointerId: 5 }),
+    );
+    expect(engine.getDocument().pages[0].strokes[0].points).toEqual(beforeCancel);
+
+    // Dragging outside clears selection and a single tap on s2 selects s2
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 280, clientY: 60, pointerId: 6 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 280, clientY: 60, pointerId: 6 }));
+    expect(engine.getSelectedIds()).toEqual([s2.id]);
+
+    // deleteSelected removes s2 undoably
+    expect(engine.deleteSelected()).toBe(1);
+    expect(engine.getState().selectionCount).toBe(0);
+    expect(engine.getDocument().pages[0].strokes.map((s) => s.id)).toEqual([s1.id]);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].strokes).toHaveLength(2);
+
+    // Lower barrel eraser still erases s2 while in select tool
+    container.dispatchEvent(
+      makePointer("pointerdown", {
+        clientX: 280,
+        clientY: 60,
+        button: 2,
+        buttons: 2,
+        pressure: 0.5,
+        pointerId: 7,
+      }),
+    );
+    window.dispatchEvent(
+      makePointer("pointerup", {
+        clientX: 280,
+        clientY: 60,
+        button: 2,
+        buttons: 0,
+        pressure: 0,
+        pointerId: 7,
+      }),
+    );
+    expect(engine.getDocument().pages[0].strokes.map((s) => s.id)).toEqual([s1.id]);
+
+    // Switching tool away from select clears selection
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 140, clientY: 120, pointerId: 8 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 140, clientY: 120, pointerId: 8 }));
+    expect(engine.getState().selectionCount).toBe(1);
+    engine.setTool("pen");
+    expect(engine.getState().selectionCount).toBe(0);
+
+    engine.destroy();
+  });
+
+  it("snaps a held circle stroke into a crisp circle, allows resizing after snap, and respects quickShape=false", () => {
+    vi.useFakeTimers();
+    try {
+      const engine = new InkEngine(container, { stabilizer: "off" });
+
+      const steps = 40;
+      const cx = 180;
+      const cy = 150;
+      const r = 55;
+      const pt = (i: number) => {
+        const a = (i / steps) * Math.PI * 2;
+        return { clientX: cx + Math.cos(a) * r, clientY: cy + Math.sin(a) * r };
+      };
+      const first = pt(0);
+      container.dispatchEvent(makePointer("pointerdown", { ...first, pointerId: 21 }));
+      for (let i = 1; i <= steps; i++) {
+        container.dispatchEvent(makePointer("pointermove", { ...pt(i), pointerId: 21 }));
+      }
+      // Small Bluetooth micro-jitter within 8px tolerance must NOT cancel hold snap
+      const last = pt(steps);
+      vi.advanceTimersByTime(200);
+      container.dispatchEvent(
+        makePointer("pointermove", {
+          clientX: last.clientX + 2,
+          clientY: last.clientY - 1,
+          pointerId: 21,
+        }),
+      );
+      vi.advanceTimersByTime(220);
+
+      // Drag outward after snap to scale up the circle before lifting
+      container.dispatchEvent(
+        makePointer("pointermove", { clientX: cx + r * 1.4, clientY: cy, pointerId: 21 }),
+      );
+      window.dispatchEvent(
+        makePointer("pointerup", { clientX: cx + r * 1.4, clientY: cy, pointerId: 21 }),
+      );
+
+      const snapped = engine.getDocument().pages[0].strokes[0];
+      expect(snapped.points.length).toBeGreaterThanOrEqual(48 * 3);
+      // Closed circle endpoints coincide and scaled radius is ~77px (> initial 55px)
+      expect(snapped.points[0]).toBeCloseTo(snapped.points[snapped.points.length - 3], 1);
+      expect(snapped.points[1]).toBeCloseTo(snapped.points[snapped.points.length - 2], 1);
+      expect(snapped.bbox[2] - snapped.bbox[0]).toBeGreaterThan(135);
+      engine.destroy();
+
+      // Releasing before hold threshold keeps the raw freehand stroke
+      const quickReleaseEngine = new InkEngine(container, { stabilizer: "off" });
+      quickReleaseEngine.clearActivePage();
+      container.dispatchEvent(makePointer("pointerdown", { ...first, pointerId: 22 }));
+      for (let i = 1; i <= steps; i++) {
+        container.dispatchEvent(makePointer("pointermove", { ...pt(i), pointerId: 22 }));
+      }
+      vi.advanceTimersByTime(150);
+      window.dispatchEvent(makePointer("pointerup", { ...last, pointerId: 22 }));
+      const rawStroke = quickReleaseEngine.getDocument().pages[0].strokes[0];
+      expect(rawStroke.points.length).toBe((steps + 1) * 3);
+      quickReleaseEngine.destroy();
+
+      // quickShape: false prevents snapping even when held past 380ms
+      const disabledEngine = new InkEngine(container, { stabilizer: "off", quickShape: false });
+      container.dispatchEvent(makePointer("pointerdown", { ...first, pointerId: 23 }));
+      for (let i = 1; i <= steps; i++) {
+        container.dispatchEvent(makePointer("pointermove", { ...pt(i), pointerId: 23 }));
+      }
+      vi.advanceTimersByTime(600);
+      window.dispatchEvent(makePointer("pointerup", { ...last, pointerId: 23 }));
+      const disabledStroke = disabledEngine.getDocument().pages[0].strokes[0];
+      expect(disabledStroke.points.length).toBe((steps + 1) * 3);
+      disabledEngine.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pastes wrapped semantic text, exports text-only PNG, moves with box-select, and undoes/redoes cleanly", () => {
+    const engine = new InkEngine(container, { stabilizer: "off", canvasLocked: true });
+    expect(engine.addText("   \n  ")).toBeNull();
+
+    // Wraps mixed CJK and English lines cleanly without breaking words unexpectedly.
+    const wrapped = wrapTextLines("你好世界 Hello world test line", 18, 120);
+    expect(wrapped.length).toBeGreaterThan(1);
+
+    // Highlighter color falls back to readable ink role.
+    engine.setTool("highlighter");
+    engine.setColor("highlight");
+    const added = engine.addText("拉格朗日中值定理\n第二行", { cssX: 80, cssY: 60 });
+    expect(added).not.toBeNull();
+    expect(added!.color).toBe("ink");
+    expect(engine.getState().totalTexts).toBe(1);
+    expect(engine.getState().totalStrokes).toBe(0);
+
+    // Exporting a text-only document succeeds (not treated as empty).
+    const doc = engine.getDocument();
+    expect(exportInkDocumentToPng(doc, { theme: "light" })).not.toBeNull();
+    const normalized = normalizeInkDocument(doc);
+    expect(normalized?.pages[0].texts).toHaveLength(1);
+
+    // Select & drag-move the text box together with a stroke.
+    engine.setTool("pen");
+    engine.setColor("blue");
+    drawPenStroke(container, [
+      [80, 60],
+      [150, 60],
+    ]);
+    engine.setTool("select");
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 40, clientY: 30, pointerId: 31 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 300, clientY: 160, pointerId: 31 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 300, clientY: 160, pointerId: 31 }));
+    expect(engine.getState().selectionCount).toBe(2);
+
+    const beforeText = engine.getDocument().pages[0].texts![0];
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 120, clientY: 70, pointerId: 32 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 180, clientY: 120, pointerId: 32 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 180, clientY: 120, pointerId: 32 }));
+
+    const movedText = engine.getDocument().pages[0].texts![0];
+    expect(movedText.x).toBeCloseTo(beforeText.x + 60, 1);
+    expect(movedText.y).toBeCloseTo(beforeText.y + 50, 1);
+
+    // Undo restores move; deleteSelected removes both; undo restores both; clear clears both.
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].texts![0].x).toBeCloseTo(beforeText.x, 1);
+    expect(engine.deleteSelected()).toBe(2);
+    expect(engine.getState().totalTexts).toBe(0);
+    expect(engine.getState().totalStrokes).toBe(0);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getState().totalTexts).toBe(1);
+    expect(engine.getState().totalStrokes).toBe(1);
+    engine.clearActivePage();
+    expect(engine.getState().totalTexts).toBe(0);
+    expect(engine.getState().totalStrokes).toBe(0);
+
+    // safeTop keeps pasted text below floating chrome bars.
+    const safeItem = engine.addText("顶部保护测试", { cssX: 80, cssY: 4, safeTop: 72 });
+    expect(safeItem!.y).toBeGreaterThanOrEqual(72);
+
+    engine.destroy();
+  });
+
+  it("resizes selected strokes and text via corner drag and scale/recolor/duplicate actions", () => {
+    const engine = new InkEngine(container, { stabilizer: "off", canvasLocked: true });
+    drawPenStroke(container, [
+      [100, 100],
+      [180, 100],
+    ]);
+    const text = engine.addText("公式", { cssX: 100, cssY: 120 })!;
+    expect(text).toBeTruthy();
+    const initialStrokeWidth = engine.getDocument().pages[0].strokes[0].width;
+    const initialFontSize = text.fontSize;
+
+    engine.setTool("select");
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: 60, clientY: 60, pointerId: 41 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: 240, clientY: 200, pointerId: 41 }),
+    );
+    window.dispatchEvent(makePointer("pointerup", { clientX: 240, clientY: 200, pointerId: 41 }));
+    expect(engine.getState().selectionCount).toBe(2);
+    expect(engine.getState().selectionScreenRect).not.toBeNull();
+
+    // Drag bottom-right corner knob outward to enlarge both stroke and text proportionally
+    const sel = engine.getState().selectionScreenRect!;
+    const seX = sel.x + sel.width + 6;
+    const seY = sel.y + sel.height + 6;
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: seX, clientY: seY, pointerId: 42 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: seX + 80, clientY: seY + 60, pointerId: 42 }),
+    );
+    window.dispatchEvent(
+      makePointer("pointerup", { clientX: seX + 80, clientY: seY + 60, pointerId: 42 }),
+    );
+
+    const enlarged = engine.getDocument().pages[0];
+    expect(enlarged.strokes[0].width).toBeGreaterThan(initialStrokeWidth);
+    expect(enlarged.texts![0].fontSize).toBeGreaterThan(initialFontSize);
+
+    // Undo restores exact original sizes
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].strokes[0].width).toBe(initialStrokeWidth);
+    expect(engine.getDocument().pages[0].texts![0].fontSize).toBe(initialFontSize);
+
+    // scaleSelected, recolorSelected, and duplicateSelected all work as undoable commands
+    expect(engine.scaleSelected(1.25)).toBe(true);
+    expect(engine.getDocument().pages[0].texts![0].fontSize).toBeGreaterThan(initialFontSize);
+    expect(engine.recolorSelected("accent")).toBe(2);
+    expect(engine.getDocument().pages[0].strokes[0].color).toBe("accent");
+    expect(engine.getDocument().pages[0].texts![0].color).toBe("accent");
+    expect(engine.duplicateSelected()).toBe(2);
+    expect(engine.getDocument().pages[0].strokes).toHaveLength(2);
+    expect(engine.getDocument().pages[0].texts).toHaveLength(2);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].strokes).toHaveLength(1);
+    expect(engine.getDocument().pages[0].texts).toHaveLength(1);
+
+    engine.destroy();
+  });
+
+  it("cleans duplicated KaTeX HTML and plain-text copy artifacts into crisp readable lines", () => {
+    expect(latexToReadableText("|2A^{\\mathsf{T}}B| = 2^3|A^{\\mathsf{T}}||B| = 8 \\times 2")).toBe(
+      "|2AᵀB| = 2³|Aᵀ||B| = 8 × 2",
+    );
+
+    const katexHtml = `
+      <p>设 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>A</mi></mrow><annotation encoding="application/x-tex">A</annotation></semantics></math></span><span class="katex-html">A</span></span> 是 3 阶方阵且 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mo>|</mo><mi>A</mi><mo>|</mo><mo>=</mo><mn>5</mn></mrow><annotation encoding="application/x-tex">|A|=5</annotation></semantics></math></span><span class="katex-html">|A|=5</span></span>，对 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>A</mi></mrow><annotation encoding="application/x-tex">A</annotation></semantics></math></span><span class="katex-html">A</span></span> 依次做三步操作：</p>
+      <ol>
+        <li>交换第 1、2 行；</li>
+        <li>把第 1 行的 3 倍加到第 3 行；</li>
+        <li>把第 2 行乘以 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mo>−</mo><mn>2</mn></mrow><annotation encoding="application/x-tex">-2</annotation></semantics></math></span><span class="katex-html">−2</span></span>。</li>
+      </ol>
+      <p>得到矩阵 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span><span class="katex-html">B</span></span>，求 <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mo>|</mo><mi>B</mi><mo>|</mo></mrow><annotation encoding="application/x-tex">|B|</annotation></semantics></math></span><span class="katex-html">|B|</span></span>。</p>
+    `;
+    const fromHtml = extractReadableTextFromClipboard("noisy", katexHtml);
+    expect(fromHtml).toBe(
+      [
+        "设 A 是 3 阶方阵且 |A|=5，对 A 依次做三步操作：",
+        "1. 交换第 1、2 行；",
+        "2. 把第 1 行的 3 倍加到第 3 行；",
+        "3. 把第 2 行乘以 -2。",
+        "得到矩阵 B，求 |B|。",
+      ].join("\n"),
+    );
+
+    const katexPlain = [
+      "设",
+      "𝐴",
+      "A是 3 阶方阵且",
+      "|",
+      "𝐴",
+      "|",
+      "=",
+      "5",
+      "|A|=5。对",
+      "𝐴",
+      "A依次做三步操作：",
+      "交换第 1、2 行；",
+      "把第 1 行的 3 倍加到第 3 行；",
+      "把第 2 行乘以",
+      "−",
+      "2",
+      "−2。",
+      "得到矩阵",
+      "𝐵",
+      "B，求",
+      "|",
+      "𝐵",
+      "|",
+      "|B|。",
+    ].join("\n");
+    expect(cleanPlainMathText(katexPlain)).toBe(
+      [
+        "设 A是 3 阶方阵且 |A|=5。对 A依次做三步操作：",
+        "交换第 1、2 行；",
+        "把第 1 行的 3 倍加到第 3 行；",
+        "把第 2 行乘以 −2。",
+        "得到矩阵 B，求 |B|。",
+      ].join("\n"),
+    );
+
+    // Ordinary multi-line text stays intact.
+    expect(cleanPlainMathText("line 1\nline 2\nline 3")).toBe("line 1\nline 2\nline 3");
+  });
+
+  it("pastes raster images, rejects unsafe data URLs, normalizes, scales, moves, duplicates, deletes, and undoes", () => {
+    const engine = new InkEngine(container, { stabilizer: "off", canvasLocked: true });
+    const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+
+    expect(
+      engine.addImage({
+        src: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+        width: 100,
+        height: 100,
+      }),
+    ).toBeNull();
+    expect(engine.getState().totalImages).toBe(0);
+
+    const added = engine.addImage(
+      { src: pngDataUrl, width: 1200, height: 600 },
+      { cssX: 80, cssY: 60, selectAfter: true },
+    );
+    expect(added).not.toBeNull();
+    expect(added!.width).toBeLessThanOrEqual(560);
+    expect(added!.width / added!.height).toBeCloseTo(2, 1);
+    expect(engine.getState().totalImages).toBe(1);
+    expect(engine.getState().selectionCount).toBe(1);
+
+    const normalized = normalizeInkDocument(engine.getDocument());
+    expect(normalized?.pages[0].images).toHaveLength(1);
+    expect(normalized?.pages[0].images![0].src).toBe(pngDataUrl);
+
+    const initialWidth = added!.width;
+    expect(engine.scaleSelected(1.2)).toBe(true);
+    expect(engine.getDocument().pages[0].images![0].width).toBeGreaterThan(initialWidth);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getDocument().pages[0].images![0].width).toBe(initialWidth);
+
+    // Move selected image in select mode using screen coordinates
+    engine.setTool("select");
+    const box = engine.getDocument().pages[0].images![0];
+    const sel = engine.getState().selectionScreenRect!;
+    const startX = sel.x + sel.width * 0.5;
+    const startY = sel.y + sel.height * 0.5;
+    container.dispatchEvent(
+      makePointer("pointerdown", { clientX: startX, clientY: startY, pointerId: 51 }),
+    );
+    container.dispatchEvent(
+      makePointer("pointermove", { clientX: startX + 30, clientY: startY + 20, pointerId: 51 }),
+    );
+    window.dispatchEvent(
+      makePointer("pointerup", { clientX: startX + 30, clientY: startY + 20, pointerId: 51 }),
+    );
+    expect(engine.getDocument().pages[0].images![0].x).toBeGreaterThan(box.x);
+
+    // Duplicate & delete & undo
+    expect(engine.duplicateSelected()).toBe(1);
+    expect(engine.getState().totalImages).toBe(2);
+    expect(engine.deleteSelected()).toBe(1);
+    expect(engine.getState().totalImages).toBe(1);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getState().totalImages).toBe(2);
+
+    // Clear removes images and undo restores
+    engine.clearActivePage();
+    expect(engine.getState().totalImages).toBe(0);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getState().totalImages).toBe(2);
+
+    engine.destroy();
+  });
+
+  it("requests desynchronized 2D context for active stroke layer and falls back gracefully", () => {
+    const calls: Array<{ layer: string | undefined; opts: unknown }> = [];
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+    const prev = getContextSpy.getMockImplementation();
+    getContextSpy.mockImplementation(function (
+      this: HTMLCanvasElement,
+      type: string,
+      opts?: CanvasRenderingContext2DSettings,
+    ) {
+      calls.push({ layer: this.dataset.inkLayer, opts });
+      if (opts && (opts as { desynchronized?: boolean }).desynchronized) {
+        // Simulate older WebKit / jsdom rejecting desynchronized options
+        return null;
+      }
+      return prev ? prev.call(this, type as "2d") : null;
+    } as typeof HTMLCanvasElement.prototype.getContext);
+
+    const renderer = new InkRenderer(container, () => {});
+    expect(
+      calls.some(
+        (c) =>
+          c.layer === "active" && (c.opts as { desynchronized?: boolean })?.desynchronized === true,
+      ),
+    ).toBe(true);
+    // Fell back to standard 2D context cleanly
+    expect(calls.filter((c) => c.layer === "active").length).toBe(2);
+    expect(renderer.isDesynchronized).toBe(false);
+    renderer.destroy();
   });
 });

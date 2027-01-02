@@ -60,7 +60,7 @@ test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并�
   });
   await page
     .getByRole('navigation', { name: '主导航' })
-    .getByRole('button', { name: '英语' })
+    .getByRole('button', { name: '英语练习' })
     .click();
   await page.getByTestId('eng-skill-spelling').click();
   const pad = page.getByTestId('eng-tablet-spelling-pad');
@@ -179,10 +179,10 @@ test('英语拼写默认锁板单线书写，二键圆环撤销与提交，并�
     'data-radial-mode',
     'pinned',
   );
-  await pad.getByRole('menuitem', { name: '提交' }).click();
+  await pad.getByRole('menuitem', { name: '提交拼写' }).click();
   await expect(page.getByTestId('eng-inline-word-card')).toBeVisible();
   expect(submissions).toEqual([{ user_answer: 'aproach' }]);
 
-  await page.getByTitle('切换键盘输入').click();
+  await page.getByTitle('切换到键盘输入').click();
   await expect.poll(() => tablet.state).toEqual(tablet.trace.before);
 });

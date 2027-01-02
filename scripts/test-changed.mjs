@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { docScope } from './agent-docs.mjs';
@@ -95,11 +97,30 @@ async function plan(files) {
     } else if (
       [
         'scripts/check.mjs',
-        'scripts/build-quick-ink.mjs',
+        'scripts/test-markdown.mjs',
         'scripts/test-tablet.mjs',
       ].includes(path)
     ) {
       tasks.add('check:syntax');
+    } else if (path === 'scripts/typecheck.mjs') {
+      tasks.add('typecheck');
+      tasks.add('test:infra');
+    } else if (path === 'scripts/format-check.mjs') {
+      tasks.add('format:check');
+      tasks.add('test:infra');
+    } else if (path === 'scripts/run-e2e.mjs') {
+      tasks.add('test:infra');
+      tasks.add('test:e2e');
+    } else if (path === 'scripts/run-mutation.mjs') {
+      tasks.add('test:infra');
+      tasks.add('test:mutation');
+    } else if (path === 'scripts/test-ipc.mjs') {
+      tasks.add('test:ipc');
+    } else if (path === 'scripts/vite-lucide-direct.mjs') {
+      tasks.add('test:infra');
+      tasks.add('test:web');
+      tasks.add('test:quick-ink');
+      tasks.add('test:e2e');
     } else if (path === 'scripts/check-all.mjs') {
       tasks.add('check');
     } else if (/^(scripts|server)\/[\w.-]+\.test\.mjs$/.test(path)) {
@@ -108,6 +129,12 @@ async function plan(files) {
       /^scripts\/[^/]+\.test\.mjs$/.test(path) ||
       [
         'scripts/agent-docs.mjs',
+        'scripts/build-app-icons.mjs',
+        'scripts/build-desktop.mjs',
+        'scripts/build-frontend.mjs',
+        'scripts/build-markdown.mjs',
+        'scripts/build-quick-ink.mjs',
+        'scripts/build-webview-app.mjs',
         'scripts/changes.mjs',
         'scripts/ci-scope.mjs',
         'scripts/coverage-changed.mjs',
@@ -124,7 +151,10 @@ async function plan(files) {
       ].includes(path)
     ) {
       tasks.add('test:infra');
-    } else if (path.startsWith('packages/ink-kit/native/')) {
+    } else if (
+      path.startsWith('packages/ink-kit/native/') ||
+      path.startsWith('apps/quick-ink/tests/')
+    ) {
       tasks.add('test:server');
     } else if (path.startsWith('packages/ink-kit/src/')) {
       web.push(path);
@@ -184,14 +214,18 @@ async function plan(files) {
     for (const task of [
       'check:syntax',
       'audit:analytics',
+      'format:check',
+      'typecheck',
       'test:infra',
       'test:quick-ink',
       'test:server',
+      'test:web',
     ])
       tasks.delete(task);
   } else if (webCoverage) {
     npm('coverage:web');
-  } else if (web.length) {
+    tasks.delete('test:web');
+  } else if (web.length && !tasks.has('test:web')) {
     const tests = await relatedTests(web);
     if (!tests.length) {
       npm('test:web');
@@ -263,8 +297,22 @@ async function main(values) {
   }
 
   const selection = { base, since, changes, files, commands, fallback };
+  const hasExclusive = commands.some(
+    (cmd) =>
+      cmd[0] === 'npm' &&
+      cmd[1] === 'run' &&
+      (cmd[2] === 'check' || cmd[2] === 'check:all'),
+  );
+  const concurrency = hasExclusive
+    ? 1
+    : Math.min(3, Math.max(1, Math.floor(availableParallelism() / 3)));
   if (values.report) {
-    const report = await createReport(selection, { dryRun, current, inspect });
+    const report = await createReport(selection, {
+      dryRun,
+      current,
+      inspect,
+      concurrency,
+    });
     console.log(JSON.stringify(report));
     if (report.status === 'failed' || report.status === 'stale')
       process.exitCode = 1;
@@ -278,22 +326,40 @@ async function main(values) {
         `相对 ${base} 共 ${files.length} 个变更文件（含未跟踪文件）。`,
       );
     if (fallback) console.warn(`${fallback}，改为完整检查。`);
-    run(commands, dryRun);
+    await run(commands, dryRun, concurrency);
   }
 }
 
-function run(commands, dryRun) {
-  if (!commands.length) console.log('无代码变更，跳过测试。');
-  for (const [program, ...args] of commands) {
-    console.log(program, ...args);
-    if (dryRun) continue;
-    const result = spawnSync(program, args, { stdio: 'inherit' });
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      process.exitCode = result.status ?? 1;
-      break;
+async function run(commands, dryRun, concurrency = 1) {
+  if (!commands.length) {
+    console.log('无代码变更，跳过测试。');
+    return;
+  }
+  for (const [program, ...args] of commands) console.log(program, ...args);
+  if (dryRun) return;
+  if (concurrency <= 1 || commands.length === 1) {
+    for (const [program, ...args] of commands) {
+      const child = spawn(program, args, { stdio: 'inherit' });
+      const [status] = await once(child, 'close');
+      if (status !== 0) {
+        process.exitCode = status ?? 1;
+        break;
+      }
+    }
+    return;
+  }
+  const queue = commands.slice();
+  async function worker() {
+    while (queue.length) {
+      const [program, ...args] = queue.shift();
+      const child = spawn(program, args, { stdio: 'inherit' });
+      const [status] = await once(child, 'close');
+      if (status !== 0) process.exitCode = status ?? 1;
     }
   }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, commands.length) }, worker),
+  );
 }
 
 try {

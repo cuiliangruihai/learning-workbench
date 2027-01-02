@@ -222,9 +222,9 @@ describe("RoadmapPanel", () => {
     );
 
     // Start matched milestone questions & copy prompt
-    fireEvent.click(screen.getByRole("button", { name: "开始练习 (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始练习（1）" }));
     expect(onStartMilestone).toHaveBeenCalledWith(updatedRoadmap.milestones[0], [SAMPLE_QUESTION]);
-    fireEvent.click(screen.getByRole("button", { name: "出题提示" }));
+    fireEvent.click(screen.getByRole("button", { name: "复制出题提示" }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled());
 
     // Status change & note edit
@@ -250,9 +250,9 @@ describe("RoadmapPanel", () => {
     );
 
     // Pager to next node & back to map
-    fireEvent.click(screen.getByRole("button", { name: "组合与退化" }));
+    fireEvent.click(screen.getByRole("button", { name: "下一关：组合与退化" }));
     expect(screen.getByText("暂无学习资料")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "线性代数" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回线性代数" }));
     expect(await screen.findByTestId("roadmap-graph")).toBeInTheDocument();
   });
 
@@ -274,7 +274,7 @@ describe("RoadmapPanel", () => {
     expect(await screen.findByTestId("roadmap-gallery")).toBeInTheDocument();
 
     // Import modal with template -> lands on map view
-    fireEvent.click(screen.getByRole("button", { name: "导入" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入路线图…" }));
     fireEvent.click(screen.getByRole("button", { name: "填入示例" }));
     fireEvent.click(
       screen.getByRole("dialog", { name: "导入路线图" }).querySelector('button[type="submit"]')!,
@@ -283,9 +283,9 @@ describe("RoadmapPanel", () => {
     expect(await screen.findByTestId("roadmap-graph")).toBeInTheDocument();
 
     // Edit modal -> delete (two-step confirm) -> back to gallery
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑路线图" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除路线图…" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除路线图" }));
     await waitFor(() =>
       expect(practiceApi.vault.deleteRoadmap).toHaveBeenCalledWith("linear-algebra"),
     );
@@ -361,7 +361,7 @@ describe("RoadmapPanel", () => {
     );
   });
 
-  it("renders Day 0 chapter guide, swaps to formal label when passed, and navigates on click", async () => {
+  it("renders simple guide titles on outside, swaps to formal label when passed, and opens material", async () => {
     const guided: LearningRoadmap = {
       ...SAMPLE_ROADMAP,
       clusters: [
@@ -403,14 +403,48 @@ describe("RoadmapPanel", () => {
     render(<RoadmapPanel source="mock" questions={[]} onStartMilestone={vi.fn()} />);
     fireEvent.click(await screen.findByTestId("roadmap-card-linear-algebra"));
 
-    const guide = await screen.findByTestId("chapter-guide-ch1");
-    expect(guide).toHaveTextContent("解二元方程组");
-    expect(guide).toHaveTextContent("会判能不能倒推");
-    expect(guide).toHaveTextContent("1.1 矩阵乘法");
-    expect(guide).toHaveTextContent("有没有唯一解");
-    expect(guide).not.toHaveTextContent("1.2 行列式");
+    const list = await screen.findByTestId("roadmap-graph");
+    expect(list).toHaveTextContent("1.1 矩阵乘法");
+    expect(list).toHaveTextContent("有没有唯一解");
+    expect(list).not.toHaveTextContent("1.2 行列式");
+    expect(list).not.toHaveTextContent("解二元方程组");
+    expect(screen.queryByTestId("chapter-guide-ch1")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("chapter-guide-step-det"));
+    fireEvent.click(screen.getByTestId("roadmap-node-det"));
     expect(await screen.findByTestId("roadmap-material")).toBeInTheDocument();
+  });
+
+  it("renders interactive color-coded matrix demo on m-1-1-mul and switches cells and AB/BA order", async () => {
+    const laRoadmap: LearningRoadmap = {
+      ...SAMPLE_ROADMAP,
+      id: "linear-algebra",
+      milestones: [
+        {
+          ...SAMPLE_ROADMAP.milestones[0],
+          id: "m-1-1-mul",
+          title: "1.1.1 矩阵乘法与可交换性",
+          material: "### 总结\n\n- 左列 = 右行。",
+        },
+      ],
+      edges: [],
+    };
+    vi.spyOn(practiceApi.vault, "listRoadmaps").mockResolvedValue({
+      source: "vault",
+      roadmaps: [laRoadmap],
+    });
+
+    render(<RoadmapPanel source="vault" questions={[]} onStartMilestone={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("roadmap-card-linear-algebra"));
+    fireEvent.click(await screen.findByTestId("roadmap-node-m-1-1-mul"));
+
+    const demo = await screen.findByTestId("matrix-step-demo");
+    expect(demo).toHaveTextContent("即 y₁ 里 x₁ 的系数");
+
+    fireEvent.click(screen.getByRole("button", { name: "结果矩阵 第 1 行第 2 列，值 3" }));
+    expect(demo).toHaveTextContent("即 y₁ 里 x₂ 的系数");
+
+    fireEvent.click(screen.getByRole("button", { name: "BA" }));
+    expect(demo).toHaveTextContent("换序结果不同（交换律失效）");
+    expect(screen.getByRole("button", { name: "例题结果 BA 第 2 行第 1 列，值 -2" })).toBeTruthy();
   });
 });

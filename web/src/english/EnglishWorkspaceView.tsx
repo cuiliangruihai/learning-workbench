@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,11 +13,13 @@ import {
 } from "lucide-react";
 import { serviceOrigin } from "@/contracts/serviceOrigin";
 import { smallCountBucket, trackEvent } from "@/analytics";
+import { isInteractiveTarget, submitOnModEnter } from "@/design-system";
 import type { Project } from "@/home/projects";
 import {
   fetchEnglishItem,
   fetchEnglishPracticeTasks,
   fetchEnglishTodaySummary,
+  formatEnglishError,
   getCachedEnglishPronunciation,
   lookupEnglishPronunciation,
   playEnglishAudioUrl,
@@ -113,9 +115,12 @@ function ChoiceOptions({
             <button
               key={option}
               type="button"
-              disabled={Boolean(outcome) || submitting}
+              disabled={Boolean(outcome)}
+              aria-disabled={(!outcome && submitting) || undefined}
               className={`eng-option ${correct ? "is-correct" : ""} ${wrong ? "is-wrong" : ""} ${muted ? "is-muted" : ""}`}
-              onClick={() => onSelect(option)}
+              onClick={() => {
+                if (!outcome && !submitting) onSelect(option);
+              }}
             >
               <span className="eng-opt-num">{index + 1}</span>
               <span className="eng-option-text">{option}</span>
@@ -130,10 +135,12 @@ function ChoiceOptions({
           <button
             type="button"
             className="eng-link-muted"
-            disabled={submitting}
-            onClick={() => onSelect(UNKNOWN_ANSWER)}
+            aria-disabled={submitting || undefined}
+            onClick={() => {
+              if (!submitting) onSelect(UNKNOWN_ANSWER);
+            }}
           >
-            不知道
+            不会
           </button>
         </div>
       )}
@@ -359,7 +366,11 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
   const [speakingRevealed, setSpeakingRevealed] = useState(false);
   const [spellingInputMode, setSpellingInputMode] = useState<SpellingInputMode>("tablet");
   const [usageDraft, setUsageDraft] = useState("");
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [usageRevealed, setUsageRevealed] = useState(false);
+  const usageTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const baseId = useId();
+  const usageFeedbackId = `${baseId}-usage-feedback`;
   const [practiceDone, setPracticeDone] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -394,7 +405,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
       setToday(data);
     } catch (error) {
       if (signal?.aborted) return;
-      setHubError(error instanceof Error ? error.message : "无法读取英语今日任务，请重试。");
+      setHubError(formatEnglishError(error, "无法加载今日英语任务，检查英语服务后重试。"));
     } finally {
       if (!signal?.aborted) setLoadingHub(false);
     }
@@ -458,11 +469,12 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
       setTaskIndex(0);
       setSpeakingRevealed(false);
       setUsageDraft("");
+      setUsageError(null);
       setUsageRevealed(false);
       setTaskItem(null);
       setStage({ kind: "practice", mode, tasks });
     } catch (error) {
-      setHubError(error instanceof Error ? error.message : "无法加载练习任务，请重试。");
+      setHubError(formatEnglishError(error, "无法加载练习任务，重试一次。"));
     } finally {
       setStartingMode(null);
     }
@@ -499,7 +511,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
         },
       });
     } catch {
-      if (!controller.signal.aborted) setAudioError("发音暂不可用");
+      if (!controller.signal.aborted) setAudioError("无法播放发音，按 R 重试。");
     }
   }, []);
 
@@ -529,7 +541,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
         }
         if (autoPlay) void playRecording(rec);
       } catch {
-        if (seq === audioSeqRef.current) setAudioError("发音加载失败");
+        if (seq === audioSeqRef.current) setAudioError("无法加载发音，按 R 重试。");
       } finally {
         if (seq === audioSeqRef.current) setAudioLoading(false);
       }
@@ -549,7 +561,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
         if (audio.duration && Number.isFinite(audio.duration)) {
           audio.currentTime = audio.duration * startRatio;
         }
-        void audio.play().catch(() => setAudioError("原声播放失败"));
+        void audio.play().catch(() => setAudioError("无法播放原声，重新播放试试。"));
       }
       return;
     }
@@ -648,7 +660,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
           if (term) void playWordAudio(term, { autoPlay: true });
         }
       } catch (error) {
-        setSubmitError(error instanceof Error ? error.message : "提交失败，请重试。");
+        setSubmitError(formatEnglishError(error, "无法提交答案，重试一次。"));
       } finally {
         submittingRef.current = false;
         setSubmitting(false);
@@ -679,6 +691,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
     stopEnglishAudio();
     setSpeakingRevealed(false);
     setUsageDraft("");
+    setUsageError(null);
     setUsageRevealed(false);
     setSubmitError(null);
     if (taskIndex + 1 >= stage.tasks.length) {
@@ -743,6 +756,8 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
         return;
       }
 
+      if (confirm && isInteractiveTarget(target)) return;
+
       if (currentOutcome) {
         if (confirm && currentOutcome.canAdvance) {
           e.preventDefault();
@@ -806,6 +821,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
   const displayCardItem = currentTask ? buildDisplayWordCard(currentTask, taskItem) : null;
   const result = currentOutcome?.result;
   const needsRewrite = currentOutcome && !currentOutcome.canAdvance;
+  const isLastTask = stage.kind === "practice" && taskIndex + 1 >= stage.tasks.length;
   const resultCard = currentTask && displayCardItem && result && (
     <InlineWordCard
       item={displayCardItem}
@@ -820,94 +836,68 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
       onPlayAudio={replayCurrentAudio}
       onContinue={advancePractice}
       continueDisabled={Boolean(needsRewrite)}
-      continueLabel={needsRewrite ? "先重写一遍" : "下一题"}
+      continueLabel={needsRewrite ? "重写后继续" : isLastTask ? "完成本轮" : "下一题"}
     />
   );
 
+  const completedCount = Object.keys(outcomes).length;
+  const correctCount = Object.values(outcomes).filter((o) => o.result.is_correct).length;
+
   return (
     <div className="eng-shell" data-testid="english-view">
-      <header className="eng-topbar">
-        <div className="eng-topbar-left">
-          <button
-            type="button"
-            className="eng-nav-btn"
-            onClick={stage.kind === "hub" ? onBackHome : returnToHub}
-          >
-            <ArrowLeft size={14} aria-hidden="true" />
-            <span>{stage.kind === "hub" ? "待办" : "返回"}</span>
-          </button>
-        </div>
+      {stage.kind === "practice" && (
+        <header className="eng-topbar">
+          <div className="eng-topbar-left">
+            <button type="button" className="eng-nav-btn" onClick={returnToHub}>
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>返回</span>
+            </button>
+          </div>
 
-        <div className="eng-topbar-center">
-          <strong>
-            {stage.kind === "hub"
-              ? "词汇内化"
-              : `${SKILL_LABELS[stage.mode]} · ${Math.min(taskIndex + 1, stage.tasks.length)} / ${stage.tasks.length}`}
-          </strong>
-        </div>
+          <div className="eng-topbar-center">
+            <strong>
+              {`${SKILL_LABELS[stage.mode]} · ${Math.min(taskIndex + 1, stage.tasks.length)} / ${stage.tasks.length}`}
+            </strong>
+          </div>
 
-        <div className="eng-topbar-right">
-          {stage.kind === "practice" &&
-            !practiceDone &&
-            currentTask?.task_type === "spelling_input" && (
+          <div className="eng-topbar-right">
+            {!practiceDone && currentTask?.task_type === "spelling_input" && (
               <button
                 type="button"
                 className="eng-nav-btn"
+                aria-pressed={spellingInputMode === "keyboard"}
                 onClick={() =>
                   setSpellingInputMode((m) => (m === "tablet" ? "keyboard" : "tablet"))
                 }
-                title={spellingInputMode === "tablet" ? "切换键盘输入" : "切换手写"}
+                title={spellingInputMode === "tablet" ? "切换到键盘输入" : "切换到手写输入"}
               >
                 {spellingInputMode === "tablet" ? (
                   <>
                     <Keyboard size={13.5} aria-hidden="true" />
-                    <span>键盘</span>
+                    <span>切到键盘</span>
                   </>
                 ) : (
                   <>
                     <PenTool size={13.5} aria-hidden="true" />
-                    <span>手写</span>
+                    <span>切到手写</span>
                   </>
                 )}
               </button>
             )}
-          {stage.kind === "hub" && (
-            <button
-              type="button"
-              className="eng-icon-ghost"
-              onClick={handleManualRefresh}
-              title="刷新英语任务"
-              aria-label="刷新英语任务"
-            >
-              <RefreshCw size={13.5} className={loadingHub ? "mw-spin-once" : undefined} />
-            </button>
-          )}
-          {externalUrl && (
-            <a
-              className="eng-ext-link"
-              href={externalUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="在浏览器打开完整版词汇内化"
-              onClick={handleExternalOpen}
-            >
-              <span>完整版</span>
-              <ExternalLink size={12} aria-hidden="true" />
-            </a>
-          )}
-        </div>
-      </header>
+          </div>
+        </header>
+      )}
 
       <main className="eng-stage">
         {stage.kind === "hub" && (
           <>
             {!today && loadingHub ? (
               <div className="eng-complete">
-                <p>正在连接词汇内化…</p>
+                <p>正在加载英语任务…</p>
               </div>
             ) : !today && hubError ? (
               <div className="eng-complete" role="alert">
-                <h1>英语服务未连接</h1>
+                <h1>无法加载英语任务</h1>
                 <p>{hubError}</p>
                 <div className="eng-complete-actions">
                   <button
@@ -919,27 +909,53 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                     <span>重试</span>
                   </button>
                   <button type="button" className="eng-btn eng-btn-ghost" onClick={onBackHome}>
-                    返回待办
+                    返回首页
                   </button>
+                  {externalUrl && (
+                    <a
+                      className="eng-ext-link"
+                      href={externalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="在新窗口打开完整版词汇内化"
+                      onClick={handleExternalOpen}
+                    >
+                      <span>打开词汇内化</span>
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  )}
                 </div>
               </div>
             ) : (
               <div className="eng-hub" data-testid="eng-skill-hub">
                 <header className="eng-hub-header">
-                  <h1 className="eng-hub-title">按技能练一练</h1>
-                  {weakSkill && (
+                  <h1 className="eng-hub-title">英语练习</h1>
+                  <div className="eng-hub-actions">
+                    {weakSkill && (
+                      <button
+                        type="button"
+                        className="eng-weak-link"
+                        aria-disabled={startingMode !== null || undefined}
+                        onClick={() => {
+                          if (startingMode === null) void openSkill(weakSkill.key);
+                        }}
+                      >
+                        <span>
+                          先练{weakSkill.label}（{weakSkill.count} 题）
+                        </span>
+                        <ArrowRight size={14} aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="eng-weak-link"
-                      disabled={startingMode !== null}
-                      onClick={() => void openSkill(weakSkill.key)}
+                      className="eng-icon-ghost"
+                      onClick={handleManualRefresh}
+                      title="刷新英语任务"
+                      aria-label="刷新英语任务"
                     >
-                      <span>
-                        优先补弱：{weakSkill.label}（{weakSkill.count} 道）
-                      </span>
-                      <ArrowRight size={14} aria-hidden="true" />
+                      <RefreshCw size={14} className={loadingHub ? "mw-spin-once" : undefined} />
                     </button>
-                  )}
+                  </div>
                 </header>
 
                 {hubError && (
@@ -961,14 +977,19 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                         key={skill}
                         type="button"
                         className={`eng-matrix-cell ${isWeak ? "is-weak" : ""}`}
-                        disabled={startingMode !== null || count === 0}
-                        onClick={() => void openSkill(skill)}
+                        disabled={count === 0}
+                        aria-disabled={(count > 0 && startingMode !== null) || undefined}
+                        onClick={() => {
+                          if (startingMode === null && count > 0) void openSkill(skill);
+                        }}
                         data-testid={`eng-skill-${skill}`}
                       >
                         <SkillIcon mode={skill} />
                         <span className="eng-cell-label">
                           {SKILL_LABELS[skill]}
-                          {isWeak && <span className="eng-weak-dot" aria-label="优先补弱" />}
+                          {isWeak && (
+                            <span className="eng-weak-dot" role="img" aria-label="优先补弱" />
+                          )}
                         </span>
                         <strong className="eng-cell-count">{busy ? "…" : count}</strong>
                       </button>
@@ -979,12 +1000,15 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                 <button
                   type="button"
                   className="eng-mixed-row"
-                  disabled={startingMode !== null || mixedTotal === 0}
-                  onClick={() => void openSkill("mixed")}
+                  disabled={mixedTotal === 0}
+                  aria-disabled={(mixedTotal > 0 && startingMode !== null) || undefined}
+                  onClick={() => {
+                    if (startingMode === null && mixedTotal > 0) void openSkill("mixed");
+                  }}
                   data-testid="eng-skill-mixed"
                 >
                   <SkillIcon mode="mixed" />
-                  <span className="eng-mixed-name">混合</span>
+                  <span className="eng-mixed-name">混合练习</span>
                   <strong className="eng-mixed-count">
                     {startingMode === "mixed" ? "…" : mixedTotal}
                   </strong>
@@ -997,12 +1021,14 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
 
         {stage.kind === "practice" && practiceDone && (
           <div className="eng-complete" data-testid="eng-round-complete">
-            <h1>本轮已完成</h1>
-            <p>已完成 {Object.values(outcomes).filter((o) => o.result.is_correct).length} 项</p>
+            <h1>本轮练习完成</h1>
+            <p>
+              答对 {correctCount} / {completedCount} 题
+            </p>
             <div className="eng-complete-actions">
               <button type="button" className="eng-btn eng-btn-primary" onClick={returnToHub}>
-                <span>返回</span>
-                <ArrowRight size={14} aria-hidden="true" />
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>返回英语练习</span>
               </button>
               <button
                 type="button"
@@ -1038,8 +1064,9 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                 <button
                   type="button"
                   className="eng-link-muted"
-                  disabled={submitting}
+                  aria-disabled={submitting || undefined}
                   onClick={() => {
+                    if (submitting) return;
                     const last = lastSubmissionRef.current;
                     if (last && last.taskId === currentTask.id) {
                       void submitAnswer(last.answer);
@@ -1059,9 +1086,11 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                       <button
                         type="button"
                         className="eng-word-speak-btn"
-                        onClick={replayCurrentAudio}
-                        disabled={audioLoading}
-                        title="播放发音 (R)"
+                        onClick={() => {
+                          if (!audioLoading) replayCurrentAudio();
+                        }}
+                        aria-disabled={audioLoading || undefined}
+                        title="播放发音（R）"
                       >
                         <span className="eng-word-display">{currentTask.prompt}</span>
                         <Volume2
@@ -1093,15 +1122,25 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                     <button
                       type="button"
                       className={`eng-listen-orb ${audioPlaying ? "is-playing" : ""}`}
-                      onClick={replayCurrentAudio}
-                      disabled={audioLoading}
-                      aria-label="播放单词发音"
+                      onClick={() => {
+                        if (!audioLoading) replayCurrentAudio();
+                      }}
+                      aria-disabled={audioLoading || undefined}
+                      aria-label={audioLoading ? "加载发音中" : "播放发音"}
+                      title="播放发音（R）"
                     >
                       <Volume2 size={20} aria-hidden="true" />
-                      <span>{audioLoading ? "加载中…" : "播放发音"}</span>
+                      <span>{audioLoading ? "加载发音…" : "播放发音"}</span>
                     </button>
                   )}
-                  {audioError && <span className="eng-ocr-hint">{audioError}</span>}
+                  {audioError && (
+                    <span
+                      className="eng-ocr-hint"
+                      role={audioError === "暂无发音" ? undefined : "alert"}
+                    >
+                      {audioError}
+                    </span>
+                  )}
                 </div>
 
                 <ChoiceOptions
@@ -1158,6 +1197,7 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                   submitted={currentOutcome?.spellingSubmission ?? null}
                   submitting={submitting}
                   rewriteCompleted={Boolean(currentOutcome?.canAdvance)}
+                  isLastTask={isLastTask}
                   onSubmit={submitAnswer}
                   onRewriteComplete={markRewriteComplete}
                   onContinue={currentOutcome?.canAdvance ? advancePractice : undefined}
@@ -1170,27 +1210,62 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
 
             {/* USAGE FALLBACK (in case mixed queue contains a usage task) */}
             {currentTask.task_type === "usage_self_check" && (
-              <div key={currentTask.id} className="eng-spelling-wrapper">
+              <form
+                key={currentTask.id}
+                noValidate
+                className="eng-spelling-wrapper"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (submitting || usageRevealed) return;
+                  if (!usageDraft.trim()) {
+                    setUsageError("输入一句英文例句后再自评。");
+                    usageTextareaRef.current?.focus();
+                    return;
+                  }
+                  setUsageError(null);
+                  setUsageRevealed(true);
+                }}
+              >
                 <div className="eng-spelling-prompt">
                   <h1>{currentTask.prompt}</h1>
                 </div>
                 <textarea
+                  ref={usageTextareaRef}
                   className="eng-usage-textarea"
                   value={usageDraft}
-                  disabled={Boolean(currentOutcome) || submitting}
-                  onChange={(e) => setUsageDraft(e.target.value)}
+                  disabled={Boolean(currentOutcome)}
+                  readOnly={submitting}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setUsageDraft(next);
+                    if (usageError && next.trim()) setUsageError(null);
+                  }}
+                  onBlur={() => {
+                    if (!usageRevealed && !currentOutcome && !usageDraft.trim()) {
+                      setUsageError("输入一句英文例句后再自评。");
+                    }
+                  }}
+                  onKeyDown={submitOnModEnter}
                   rows={4}
                   aria-label="造句"
+                  aria-invalid={Boolean(usageError) || undefined}
+                  aria-describedby={usageFeedbackId}
                 />
+                <p
+                  id={usageFeedbackId}
+                  className={`wb-field-feedback ${usageError ? "is-error" : ""}`}
+                  role={usageError ? "alert" : undefined}
+                >
+                  {usageError ?? ""}
+                </p>
                 {!usageRevealed ? (
                   <div className="eng-pad-foot-right">
                     <button
-                      type="button"
+                      type="submit"
                       className="eng-btn eng-btn-primary"
-                      disabled={!usageDraft.trim() || submitting}
-                      onClick={() => setUsageRevealed(true)}
+                      aria-disabled={submitting || undefined}
                     >
-                      核对
+                      开始自评
                     </button>
                   </div>
                 ) : !currentOutcome ? (
@@ -1200,19 +1275,29 @@ export const EnglishWorkspaceView: React.FC<EnglishWorkspaceViewProps> = ({
                         key={value}
                         type="button"
                         className={`eng-btn ${value === "success" ? "eng-btn-primary" : "eng-btn-ghost"}`}
-                        disabled={submitting}
-                        onClick={() =>
-                          void submitAnswer({ userAnswer: usageDraft, selfRating: value })
-                        }
+                        aria-disabled={submitting || undefined}
+                        onClick={() => {
+                          if (!submitting) {
+                            void submitAnswer({ userAnswer: usageDraft, selfRating: value });
+                          }
+                        }}
                       >
-                        {label}
+                        <span className="wb-btn-label-stack">
+                          <span className={submitting ? "is-hidden" : undefined}>{label}</span>
+                          {submitting ? (
+                            <span className="wb-btn-pending">
+                              <span className="wb-btn-spinner" aria-hidden="true" />
+                              提交中…
+                            </span>
+                          ) : null}
+                        </span>
                       </button>
                     ))}
                   </div>
                 ) : (
                   resultCard
                 )}
-              </div>
+              </form>
             )}
           </div>
         )}

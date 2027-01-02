@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
-import { applyTheme } from "@/design-system";
+import { applyTheme, restoreFocus } from "@/design-system";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -29,13 +29,21 @@ export function TerminalWorkspace() {
   const previousLayout = useRef<Placement>("right");
   const counter = useRef(0);
   const activeTab = useRef<HTMLButtonElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const cwdInputRef = useRef<HTMLInputElement>(null);
+  const cwdId = useId();
+  const cwdErrorId = useId();
+  const limitStatusId = useId();
 
   useEffect(() => {
     const themeListener = listen("terminal-theme", ({ payload }) => {
       if (payload === "light" || payload === "dark") applyTheme(payload);
     });
     void themeListener.then(() => emitTo("main", "terminal-ready"));
-    void terminal.directory().then(setDirectory, (e) => setError(String(e)));
+    void terminal.directory().then(setDirectory, (e) => {
+      console.warn("[TerminalWorkspace] directory lookup failed:", e);
+      setError("无法获取默认工作目录，手动输入路径后启动。");
+    });
     function shortcut(e: KeyboardEvent) {
       if (e.ctrlKey && e.code === "Backquote" && !e.isComposing) {
         e.preventDefault();
@@ -64,10 +72,20 @@ export function TerminalWorkspace() {
   }
 
   function start(tool: Tool, replacing?: Session) {
+    const cleanedDir = (replacing?.directory ?? directory).trim();
+    if (!cleanedDir) {
+      setError("输入工作目录后再启动。");
+      cwdInputRef.current?.focus();
+      return;
+    }
+    if (!replacing && sessions.length >= 8) {
+      return;
+    }
+    setError("");
     const id = ++counter.current;
     const duplicate = sessions.some((s) => s.tool === tool);
     const title = replacing?.title ?? (duplicate ? names[tool] + " " + id : names[tool]);
-    const session = { id, tool, title, directory: replacing?.directory ?? directory.trim() };
+    const session = { id, tool, title, directory: cleanedDir };
     setSessions(
       replacing ? sessions.map((s) => (s === replacing ? session : s)) : [...sessions, session],
     );
@@ -75,12 +93,21 @@ export function TerminalWorkspace() {
   }
 
   function close(id: number) {
+    const index = sessions.findIndex((s) => s.id === id);
     const rest = sessions.filter((s) => s.id !== id);
     if (id === active) {
-      const index = sessions.findIndex((s) => s.id === id);
       setActive(rest[Math.min(index, rest.length - 1)]?.id ?? null);
     }
     setSessions(rest);
+    window.requestAnimationFrame(() => {
+      const tabButtons = [
+        ...(tabsRef.current?.querySelectorAll<HTMLButtonElement>(
+          ".terminal-tab button:first-child",
+        ) ?? []),
+      ];
+      const nextBtn = tabButtons[Math.min(Math.max(0, index), tabButtons.length - 1)];
+      restoreFocus(nextBtn, cwdInputRef.current);
+    });
   }
 
   const bottom = layout === "bottom";
@@ -88,7 +115,7 @@ export function TerminalWorkspace() {
   return (
     <main className="terminal-workspace" data-layout={layout}>
       <header>
-        <div className="terminal-tabs">
+        <div className="terminal-tabs" ref={tabsRef}>
           {!sessions.length && (
             <span className="terminal-label">
               <SquareTerminal size={16} />
@@ -153,31 +180,63 @@ export function TerminalWorkspace() {
       </header>
       {active === null && (
         <section className="terminal-launcher">
-          <label htmlFor="cwd">
-            <FolderOpen size={15} />
-            工作目录
-          </label>
-          <input
-            id="cwd"
-            spellCheck={false}
-            autoComplete="off"
-            value={directory}
-            onChange={(event) => setDirectory(event.target.value)}
-          />
-          {error && <span role="alert">{error}</span>}
-          <div className="terminal-tools">
-            {(["codex", "agy", "shell"] as const).map((tool) => (
-              <button
-                type="button"
-                key={tool}
-                onClick={() => start(tool)}
-                disabled={!directory.trim() || sessions.length >= 8}
-              >
-                {names[tool]} <ArrowUpRight size={14} />
-              </button>
-            ))}
-          </div>
-          {sessions.length >= 8 && <span role="status">请先关闭一个终端会话。</span>}
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              start("shell");
+            }}
+          >
+            <label htmlFor={cwdId}>
+              <FolderOpen size={15} aria-hidden="true" />
+              工作目录
+            </label>
+            <input
+              ref={cwdInputRef}
+              id={cwdId}
+              spellCheck={false}
+              autoComplete="off"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={
+                sessions.length >= 8 ? `${cwdErrorId} ${limitStatusId}` : cwdErrorId
+              }
+              value={directory}
+              onBlur={() => {
+                if (!directory.trim()) setError("输入工作目录后再启动。");
+              }}
+              onChange={(event) => {
+                const next = event.target.value;
+                setDirectory(next);
+                if (error && next.trim()) setError("");
+              }}
+            />
+            <span
+              id={cwdErrorId}
+              className={`wb-field-feedback${error ? " is-error" : ""}`}
+              role={error ? "alert" : undefined}
+            >
+              {error}
+            </span>
+            <div className="terminal-tools">
+              {(["codex", "agy", "shell"] as const).map((tool) => (
+                <button
+                  type="button"
+                  key={tool}
+                  onClick={() => start(tool)}
+                  aria-disabled={sessions.length >= 8 || undefined}
+                >
+                  {names[tool]} <ArrowUpRight size={14} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+            <span
+              id={limitStatusId}
+              className="wb-field-feedback"
+              role={sessions.length >= 8 ? "status" : undefined}
+            >
+              {sessions.length >= 8 ? "已达 8 个会话上限，先结束一个会话再新建。" : ""}
+            </span>
+          </form>
         </section>
       )}
       {sessions.map((s) => (

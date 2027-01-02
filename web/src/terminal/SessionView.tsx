@@ -121,7 +121,7 @@ export function SessionView({
       while (live) {
         const bytes = new Uint8Array(await terminal.read(id));
         if (!live) return;
-        if (!bytes.length) return finish("会话已结束");
+        if (!bytes.length) return finish("会话已结束。");
         await new Promise<void>((resolve) => term.write(bytes, resolve));
       }
     }
@@ -147,7 +147,7 @@ export function SessionView({
   }, [active]);
 
   return (
-    <div className="terminal-session" hidden={!active} aria-label={session.title}>
+    <div className="terminal-session" role="region" hidden={!active} aria-label={session.title}>
       <div ref={host} className="terminal-screen" />
       {status && (
         <div className="terminal-status" role="status">

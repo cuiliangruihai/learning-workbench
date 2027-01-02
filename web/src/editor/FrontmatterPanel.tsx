@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
+import { isCoarsePointer, restoreFocus } from "@/design-system";
 import { getPropertySuggestions, type FrontmatterValue } from "./frontmatter";
 
 export interface FrontmatterPanelProps {
@@ -33,13 +34,30 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
   }) {
     const [addingKey, setAddingKey] = useState(false);
     const [keyQuery, setKeyQuery] = useState("");
+    const [keyError, setKeyError] = useState("");
+    const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
     const [draftListInputs, setDraftListInputs] = useState<Record<string, string>>({});
+    const baseId = useId();
+    const addBtnRef = useRef<HTMLButtonElement | null>(null);
+    const keyInputRef = useRef<HTMLInputElement | null>(null);
 
     const existingKeys = useMemo(
       () => [...Object.keys(properties), ...(reservedKeys ?? [])],
       [properties, reservedKeys],
     );
-    const invalidKey = /[:#]/.test(keyQuery) || Boolean(reservedKeys?.includes(keyQuery.trim()));
+    const validateKey = (raw: string): string => {
+      if (/[:#]/.test(raw)) {
+        return "属性名不能包含 : 或 #，删去后重试。";
+      }
+      if (reservedKeys?.includes(raw.trim())) {
+        return `「${raw.trim()}」已在源码中定义，换其他名称或直接编辑源码。`;
+      }
+      return "";
+    };
+    const liveKeyError = validateKey(keyQuery);
+    const displayedKeyError = keyError || liveKeyError;
+    const keyErrorId = `${baseId}-key-error`;
+    const listId = `${baseId}-suggestions`;
 
     const suggestions = useMemo(
       () =>
@@ -52,20 +70,36 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
       [notePath, existingKeys, keyQuery, allProperties],
     );
 
+    const closeAddKey = () => {
+      setAddingKey(false);
+      setKeyQuery("");
+      setKeyError("");
+      setActiveSuggestionIdx(-1);
+      window.requestAnimationFrame(() => restoreFocus(addBtnRef.current));
+    };
+
     const handleAddProperty = (rawKey: string) => {
       const key = rawKey.trim();
-      if (!key || /[:#]/.test(key) || reservedKeys?.includes(key)) return;
+      const validationMsg = validateKey(rawKey);
+      if (validationMsg) {
+        setKeyError(validationMsg);
+        keyInputRef.current?.focus();
+        return;
+      }
+      if (!key) {
+        setKeyError("输入属性名后再添加。");
+        keyInputRef.current?.focus();
+        return;
+      }
       if (Object.prototype.hasOwnProperty.call(properties, key)) {
-        setAddingKey(false);
-        setKeyQuery("");
+        closeAddKey();
         return;
       }
       onChangeProperties({
         ...properties,
         [key]: defaultValueForKey(key),
       });
-      setAddingKey(false);
-      setKeyQuery("");
+      closeAddKey();
     };
 
     const handleBooleanChange = (key: string, checked: boolean) => {
@@ -105,34 +139,35 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
           <button
             type="button"
             className="mw-properties-header"
-            title="编辑 YAML"
+            title="编辑属性源码"
             onClick={onEditSource}
           >
             笔记属性
           </button>
         ) : (
-          <div className="mw-properties-header">属性</div>
+          <div className="mw-properties-header">笔记属性</div>
         )}
         <div className="mw-prop-list">
           {Object.entries(properties).map(([key, value]) => {
             const isList = Array.isArray(value) || LIST_KEYS.has(key);
             const isBool = typeof value === "boolean" || key === "human_reviewed";
+            const inputId = `${baseId}-prop-${key}`;
 
             return (
               <div key={key} className="mw-prop-row" data-prop-key={key}>
-                <span className="mw-prop-key" title={key}>
+                <label className="mw-prop-key" htmlFor={inputId} title={key}>
                   {key}
-                </span>
+                </label>
                 <div className="mw-prop-value">
                   {isBool ? (
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <label className="mw-prop-bool-label">
                       <input
+                        id={inputId}
                         type="checkbox"
                         checked={value === true}
                         aria-label={key}
                         onChange={(ev) => handleBooleanChange(key, ev.target.checked)}
                       />
-                      {!onEditSource && <span>{value === true ? "true" : "false"}</span>}
                     </label>
                   ) : isList ? (
                     <>
@@ -150,10 +185,11 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                         </span>
                       ))}
                       <input
+                        id={inputId}
                         type="text"
                         className="mw-prop-input"
-                        placeholder={onEditSource ? undefined : "添加…"}
-                        aria-label={`向 ${key} 添加项`}
+                        placeholder={onEditSource ? undefined : "输入新项"}
+                        aria-label={`添加 ${key} 项`}
                         value={draftListInputs[key] ?? ""}
                         onChange={(ev) =>
                           setDraftListInputs((prev) => ({ ...prev, [key]: ev.target.value }))
@@ -168,6 +204,7 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
                     </>
                   ) : (
                     <input
+                      id={inputId}
                       type="text"
                       className="mw-prop-input"
                       aria-label={key}
@@ -194,11 +231,17 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
           <div className="mw-prop-add-wrap">
             {!addingKey ? (
               <button
+                ref={addBtnRef}
                 type="button"
                 className="mw-prop-add-btn"
                 onClick={() => {
                   setAddingKey(true);
                   setKeyQuery("");
+                  setKeyError("");
+                  setActiveSuggestionIdx(-1);
+                  if (!isCoarsePointer()) {
+                    window.requestAnimationFrame(() => keyInputRef.current?.focus());
+                  }
                 }}
               >
                 + 添加属性
@@ -206,44 +249,77 @@ export const FrontmatterPanel: React.FC<FrontmatterPanelProps> = React.memo(
             ) : (
               <div>
                 <input
+                  ref={keyInputRef}
                   type="text"
-                  autoFocus
+                  aria-expanded={suggestions.length > 0}
+                  aria-controls={suggestions.length > 0 ? listId : undefined}
+                  aria-autocomplete="list"
+                  aria-activedescendant={
+                    activeSuggestionIdx >= 0 ? `${listId}-${activeSuggestionIdx}` : undefined
+                  }
                   className="mw-prop-input"
-                  placeholder="属性名…"
+                  placeholder="例如 tags"
                   aria-label="新属性名"
-                  aria-invalid={invalidKey}
+                  aria-invalid={displayedKeyError ? true : undefined}
+                  aria-describedby={keyErrorId}
                   value={keyQuery}
-                  onChange={(ev) => setKeyQuery(ev.target.value)}
+                  onChange={(ev) => {
+                    const next = ev.target.value;
+                    setKeyQuery(next);
+                    setActiveSuggestionIdx(-1);
+                    if (keyError) setKeyError(validateKey(next));
+                  }}
                   onKeyDown={(ev) => {
                     if (ev.nativeEvent.isComposing) return;
-                    if (ev.key === "Enter") {
+                    if (ev.key === "ArrowDown" && suggestions.length > 0) {
                       ev.preventDefault();
-                      handleAddProperty(keyQuery || suggestions[0] || "");
+                      setActiveSuggestionIdx((idx) => (idx + 1) % suggestions.length);
+                    } else if (ev.key === "ArrowUp" && suggestions.length > 0) {
+                      ev.preventDefault();
+                      setActiveSuggestionIdx((idx) =>
+                        idx <= 0 ? suggestions.length - 1 : idx - 1,
+                      );
+                    } else if (ev.key === "Enter") {
+                      ev.preventDefault();
+                      const picked =
+                        activeSuggestionIdx >= 0 ? suggestions[activeSuggestionIdx] : undefined;
+                      handleAddProperty(picked ?? (keyQuery || suggestions[0] || ""));
                     } else if (ev.key === "Escape") {
                       ev.stopPropagation();
-                      setAddingKey(false);
-                      setKeyQuery("");
+                      closeAddKey();
                     }
                   }}
                 />
-                {invalidKey && <span role="alert">请换一个属性名</span>}
+                <span
+                  id={keyErrorId}
+                  className={`wb-field-feedback${displayedKeyError ? " is-error" : ""}`}
+                  role={displayedKeyError ? "alert" : undefined}
+                >
+                  {displayedKeyError}
+                </span>
                 {suggestions.length > 0 && (
-                  <ul className="mw-prop-suggestions" role="listbox" aria-label="属性建议">
-                    {suggestions.map((suggestion) => (
-                      <li key={suggestion} role="option" aria-selected={false}>
-                        <button
-                          type="button"
-                          className="mw-prop-suggestion-item"
-                          onMouseDown={(ev) => {
-                            ev.preventDefault();
-                            handleAddProperty(suggestion);
-                          }}
-                        >
-                          {suggestion}
-                        </button>
-                      </li>
+                  <div
+                    id={listId}
+                    className="mw-prop-suggestions"
+                    role="listbox"
+                    aria-label="属性建议"
+                  >
+                    {suggestions.map((suggestion, idx) => (
+                      <button
+                        key={suggestion}
+                        id={`${listId}-${idx}`}
+                        type="button"
+                        className={`mw-prop-suggestion-item${idx === activeSuggestionIdx ? " is-selected" : ""}`}
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          handleAddProperty(suggestion);
+                        }}
+                        onClick={() => handleAddProperty(suggestion)}
+                      >
+                        {suggestion}
+                      </button>
                     ))}
-                  </ul>
+                  </div>
                 )}
               </div>
             )}

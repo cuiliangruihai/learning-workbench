@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WorkbenchEventStore, resolveWorkbenchDbPath } from './event-store.mjs';
 import { createIllustrations } from './illustrations.mjs';
+import { buildInsightsSnapshot, buildSignalDiagnostics } from './insights.mjs';
 import { createNavigation } from './navigation.mjs';
 import { PracticeInkStore } from './ink-store.mjs';
 import { MOCK_QUESTIONS, createInitialMockState } from './mock-data.mjs';
 import { loadVaultQuestions } from './parser.mjs';
 import { PracticeStore, buildSubjectSummaries } from './store.mjs';
-import { appendCustomQuestion } from './vault-files.mjs';
+import { appendCustomQuestion, trashDeckFile } from './vault-files.mjs';
+import { WorkspaceStore } from './workspace-store.mjs';
 
 const defaultMockStatePath = fileURLToPath(
   new URL('../../work/practice-mock-state.json', import.meta.url),
@@ -64,10 +67,29 @@ function openVault(vaultDir, watchVault) {
   };
 }
 
-function createBank(source, store, ink, readCatalog) {
+function createBank(source, store, ink, readCatalog, eventStore) {
+  let syncedCatalogVersion = null;
+
+  function syncCatalog(list, state, { rebind = false } = {}) {
+    if (!eventStore) return state;
+    if (syncedCatalogVersion === list.questionsVersion) return state;
+    const { rebindings } = eventStore.syncQuestionCatalog(
+      source,
+      list.questions,
+      rebind ? state.progress : null,
+    );
+    syncedCatalogVersion = list.questionsVersion;
+    if (rebind && rebindings.length > 0) {
+      store.rebindQuestionIds(rebindings);
+      return store.getState();
+    }
+    return state;
+  }
+
   function snapshot(refresh) {
     const list = readCatalog(refresh);
-    const state = store.getState();
+    let state = store.getState();
+    state = syncCatalog(list, state, { rebind: source === 'vault' });
     return {
       questions: list.questions,
       questionsVersion: list.questionsVersion,
@@ -90,10 +112,13 @@ function createBank(source, store, ink, readCatalog) {
     ink,
     readForIllustrations() {
       const list = readCatalog();
+      const state = syncCatalog(list, store.getState(), {
+        rebind: source === 'vault',
+      });
       return {
         questions: list.questions,
         questionsById: list.questionsById,
-        progress: store.getState().progress,
+        progress: state.progress,
       };
     },
     summary(refresh) {
@@ -112,6 +137,53 @@ function createBank(source, store, ink, readCatalog) {
         delete result.questions;
       }
       return result;
+    },
+    searchQuestions({ query, subject, scope, limit, offset } = {}) {
+      const list = readCatalog();
+      const state = syncCatalog(list, store.getState(), {
+        rebind: source === 'vault',
+      });
+      return eventStore.searchQuestions({
+        source,
+        query,
+        subject,
+        scope,
+        limit,
+        offset,
+        progressMap: state.progress,
+      });
+    },
+    insights({ englishToday = null, now = new Date() } = {}) {
+      const list = readCatalog();
+      const state = syncCatalog(list, store.getState(), {
+        rebind: source === 'vault',
+      });
+      const attempts = store.getAllAttempts();
+      return buildInsightsSnapshot({
+        source,
+        questions: list.questions,
+        state,
+        attempts,
+        englishToday,
+        now,
+      });
+    },
+    signals({ now = new Date() } = {}) {
+      const list = readCatalog();
+      const state = syncCatalog(list, store.getState(), {
+        rebind: source === 'vault',
+      });
+      const attempts = store.getAllAttempts();
+      return buildSignalDiagnostics({
+        source,
+        questions: list.questions,
+        state,
+        attempts,
+        now,
+      });
+    },
+    resetSyncCache() {
+      syncedCatalogVersion = null;
     },
     recordAttempt(input) {
       let inkSnapshotId;
@@ -171,13 +243,23 @@ function createBank(source, store, ink, readCatalog) {
   };
 }
 
-export function createPracticeLibrary(vaultDir, options) {
+export function createPracticeLibrary(vaultDir, options = {}) {
   const vaultStatePath =
     options.statePath || path.join(vaultDir, '.myworld', 'practice-state.json');
+  const dbPath = resolveWorkbenchDbPath({
+    dbPath: options.dbPath,
+    statePath: options.statePath,
+    mockStatePath: options.mockStatePath,
+    vaultDir,
+  });
+  const eventStore = new WorkbenchEventStore(dbPath);
+  const workspaceStore = new WorkspaceStore({ db: eventStore.db });
+
   const mockStore = new PracticeStore(
     vaultDir,
     options.mockStatePath || defaultMockStatePath,
     createInitialMockState,
+    { eventStore, source: 'mock' },
   );
   const mockDir = path.dirname(mockStore.statePath);
   const separateInk =
@@ -210,21 +292,46 @@ export function createPracticeLibrary(vaultDir, options) {
   let vaultBank = null;
   function getVault() {
     if (!vaultBank) {
-      vaultStore = new PracticeStore(vaultDir, options.statePath);
+      vaultStore = new PracticeStore(vaultDir, options.statePath, undefined, {
+        eventStore,
+        source: 'vault',
+      });
       const vaultInk = new PracticeInkStore(vaultStore.statePath, {
         inkDir: options.vaultInkDir,
       });
       files = openVault(vaultDir, options.watchVault ?? true);
-      vaultBank = createBank('vault', vaultStore, vaultInk, files.read);
+      vaultBank = createBank(
+        'vault',
+        vaultStore,
+        vaultInk,
+        files.read,
+        eventStore,
+      );
     }
     return vaultBank;
   }
 
   const mockCatalog = catalog(MOCK_QUESTIONS);
-  const mock = createBank('mock', mockStore, mockInk, () => mockCatalog);
+  const mock = createBank(
+    'mock',
+    mockStore,
+    mockInk,
+    () => mockCatalog,
+    eventStore,
+  );
   const forSource = (source) => (source === 'mock' ? mock : getVault());
-  const illustrations = createIllustrations((source) =>
-    forSource(source).readForIllustrations(),
+  const illustrationsPersistPath =
+    options.illustrationsPersistPath ??
+    path.join(mockDir, 'illustrations.json');
+  const proposalsPersistPath =
+    options.proposalsPersistPath ?? path.join(mockDir, 'proposals.json');
+  const illustrations = createIllustrations(
+    (source) => forSource(source).readForIllustrations(),
+    {
+      persistPath: illustrationsPersistPath,
+      proposalsPersistPath,
+      getSignals: (source) => forSource(source).signals(),
+    },
   );
   const navigation = createNavigation();
 
@@ -233,11 +340,16 @@ export function createPracticeLibrary(vaultDir, options) {
     getRoadmaps,
     illustrations,
     navigation,
+    eventStore,
+    workspaceStore,
     close() {
       files?.close();
+      workspaceStore.close();
+      eventStore.close();
     },
     resetMock() {
       mockStore.resetState();
+      mock.resetSyncCache();
       illustrations.clear('mock');
       mockInk.resetAll();
       if (roadmapsStore) {
@@ -261,6 +373,11 @@ export function createPracticeLibrary(vaultDir, options) {
         if (created) vaultStore.toggleFsrs(created.id, true, true);
       }
       return { sourcePath, ...vault.bootstrap() };
+    },
+    deleteDeck(sourcePath) {
+      const vault = getVault();
+      const result = trashDeckFile(vaultDir, sourcePath);
+      return { ...result, ...vault.bootstrap({ refresh: true }) };
     },
   };
 }

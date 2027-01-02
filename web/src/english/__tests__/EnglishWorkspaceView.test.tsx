@@ -74,11 +74,11 @@ describe("EnglishWorkspaceView", () => {
 
     render(<EnglishWorkspaceView onBackHome={vi.fn()} onRefreshSummary={vi.fn()} />);
 
-    expect(await screen.findByRole("heading", { name: "按技能练一练" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "英语练习" })).toBeInTheDocument();
     expect(screen.getByTestId("eng-skill-reading")).toHaveTextContent("179");
     expect(screen.getByTestId("eng-skill-spelling")).toHaveTextContent("9");
     expect(screen.getByTestId("eng-skill-mixed")).toHaveTextContent("230");
-    expect(screen.getByRole("button", { name: /优先补弱：口语（14 道）/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /先练口语（14 题）/ })).toBeInTheDocument();
     expect(screen.queryByText("课程")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("eng-skill-reading"));
@@ -164,7 +164,7 @@ describe("EnglishWorkspaceView", () => {
     expect(answers[2]).toEqual({ self_rating: "failed" });
 
     fireEvent.change(screen.getByLabelText("造句"), { target: { value: "I can focus." } });
-    fireEvent.click(screen.getByRole("button", { name: "核对" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始自评" }));
     fireEvent.click(screen.getByRole("button", { name: "基本可用" }));
     const usage = await screen.findByTestId("eng-inline-word-card");
     expect(usage).toHaveTextContent("20 → 17");
@@ -269,21 +269,21 @@ describe("EnglishWorkspaceView", () => {
     });
     const radial = screen.getByTestId("eng-radial-menu");
     expect(radial).toHaveAttribute("data-radial-mode", "pinned");
-    expect(screen.getByRole("menuitem", { name: "提交" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "提交拼写" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "不会" })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("eng-radial-menu")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "键盘" }));
+    fireEvent.click(screen.getByRole("button", { name: "切到键盘" }));
     const input = screen.getByLabelText("拼写英文");
     fireEvent.change(input, { target: { value: "aproach" } });
     vi.useFakeTimers();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "提交" }));
+      fireEvent.click(screen.getByRole("button", { name: "提交拼写" }));
     });
     expect(screen.getByTestId("eng-inline-word-card")).toBeInTheDocument();
     expect(screen.getByLabelText("正确拼写 approach")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "先重写一遍" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重写后继续" })).toBeDisabled();
 
     // Waiting alone cannot skip a required rewrite.
     await advanceTime(2000);

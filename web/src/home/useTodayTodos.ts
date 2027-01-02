@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ageBucket, trackEvent } from "@/analytics";
 import type { Practice } from "@/practice/usePractice";
 import type { Project } from "./projects";
+import { fetchRemoteWorkspaceState, pushRemoteWorkspaceState } from "./workspaceStateSync";
 
 export interface ManualTodoItem {
   id: string;
@@ -31,6 +32,22 @@ function loadStoredManualTodos(): ManualTodoItem[] {
   }
 }
 
+function saveStoredManualTodos(items: ManualTodoItem[]): void {
+  try {
+    localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Keep in-memory edits when browser storage is unavailable.
+  }
+}
+
+function todayKeyLocal(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function useTodayTodos(
   { source, scopeId, subjects }: Pick<Practice, "source" | "scopeId" | "subjects">,
   english: Project | undefined,
@@ -43,15 +60,6 @@ export function useTodayTodos(
   const [checks, setChecks] = useState({ scopeId, subjects: EMPTY_CHECKS });
   const checked = checks.scopeId === scopeId ? checks.subjects : EMPTY_CHECKS;
 
-  useEffect(() => {
-    if (!persist) return;
-    try {
-      localStorage.setItem(TODOS_STORAGE_KEY, JSON.stringify(manualTodos));
-    } catch {
-      // Keep in-memory edits when browser storage is unavailable.
-    }
-  }, [persist, manualTodos]);
-
   const manualDone = useMemo(() => manualTodos.filter((t) => t.done).length, [manualTodos]);
   const remainingManualCount = manualTodos.length - manualDone;
   const manualTodosRef = useRef(manualTodos);
@@ -62,42 +70,127 @@ export function useTodayTodos(
   englishCheckedRef.current = englishChecked;
   const checkedRef = useRef(checked);
   checkedRef.current = checked;
+  const localMutatedRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<{
+    manualTodos?: ManualTodoItem[];
+    englishCheckedDate?: string | null;
+  } | null>(null);
 
-  const addManual = useCallback((text: string) => {
-    const createdAt = Date.now();
-    const id = `todo-${createdAt}-${Math.random().toString(36).slice(2, 6)}`;
-    setManualTodos((prev) => [{ id, text, done: false, createdAt }, ...prev]);
-    trackEvent("todo_action", {
-      action: "add",
-      source: "manual",
-      open_count_after: remainingManualCountRef.current + 1,
-    });
-  }, []);
+  useEffect(() => {
+    if (!persist) return;
+    saveStoredManualTodos(manualTodos);
+  }, [persist, manualTodos]);
 
-  const changeManual = useCallback((id: string, action: "toggle" | "delete") => {
-    const current = manualTodosRef.current;
-    const item = current.find((todo) => todo.id === id);
-    if (!item) return;
-    const done = !item.done;
-    const next =
-      action === "delete"
-        ? current.filter((t) => t.id !== id)
-        : current.map((t) => (t.id === id ? { ...t, done } : t));
-    setManualTodos(next);
-    trackEvent("todo_action", {
-      action,
-      source: "manual",
-      ...(action === "toggle" ? { done } : {}),
-      ...(typeof item.createdAt === "number" ? { age_bucket: ageBucket(item.createdAt) } : {}),
-      open_count_after: next.filter((t) => !t.done).length,
+  const scheduleRemoteSync = useCallback(
+    (patch: { manualTodos?: ManualTodoItem[]; englishCheckedDate?: string | null }) => {
+      if (!persist) return;
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        const payload = pendingPatchRef.current;
+        pendingPatchRef.current = null;
+        if (payload) void pushRemoteWorkspaceState(payload);
+      }, 250);
+    },
+    [persist],
+  );
+
+  // Pull server-synced todos & migrate existing localStorage todos once when server is empty.
+  useEffect(() => {
+    if (!persist) return;
+    let cancelled = false;
+    const today = todayKeyLocal();
+    void fetchRemoteWorkspaceState().then((remote) => {
+      if (cancelled || !remote) return;
+      const isFreshServer = remote.revision === 0 && remote.updatedAt === null;
+      if (isFreshServer) {
+        if (manualTodosRef.current.length > 0) {
+          void pushRemoteWorkspaceState({ manualTodos: manualTodosRef.current });
+        }
+        return;
+      }
+      if (!localMutatedRef.current) {
+        manualTodosRef.current = remote.manualTodos;
+        setManualTodos(remote.manualTodos);
+        saveStoredManualTodos(remote.manualTodos);
+        if (remote.englishCheckedDate === today) {
+          setEnglishChecked(true);
+        }
+      }
     });
-  }, []);
+
+    const flushOnLeave = () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      const payload = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      if (payload) void pushRemoteWorkspaceState(payload, { keepalive: true });
+    };
+    window.addEventListener("pagehide", flushOnLeave);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", flushOnLeave);
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, [persist]);
+
+  const addManual = useCallback(
+    (text: string) => {
+      const createdAt = Date.now();
+      const id = `todo-${createdAt}-${Math.random().toString(36).slice(2, 6)}`;
+      localMutatedRef.current = true;
+      const next = [{ id, text, done: false, createdAt }, ...manualTodosRef.current];
+      manualTodosRef.current = next;
+      setManualTodos(next);
+      scheduleRemoteSync({ manualTodos: next });
+      trackEvent("todo_action", {
+        action: "add",
+        source: "manual",
+        open_count_after: remainingManualCountRef.current + 1,
+      });
+    },
+    [scheduleRemoteSync],
+  );
+
+  const changeManual = useCallback(
+    (id: string, action: "toggle" | "delete") => {
+      const current = manualTodosRef.current;
+      const item = current.find((todo) => todo.id === id);
+      if (!item) return;
+      const done = !item.done;
+      const next =
+        action === "delete"
+          ? current.filter((t) => t.id !== id)
+          : current.map((t) => (t.id === id ? { ...t, done } : t));
+      localMutatedRef.current = true;
+      manualTodosRef.current = next;
+      setManualTodos(next);
+      scheduleRemoteSync({ manualTodos: next });
+      trackEvent("todo_action", {
+        action,
+        source: "manual",
+        ...(action === "toggle" ? { done } : {}),
+        ...(typeof item.createdAt === "number" ? { age_bucket: ageBucket(item.createdAt) } : {}),
+        open_count_after: next.filter((t) => !t.done).length,
+      });
+    },
+    [scheduleRemoteSync],
+  );
 
   const toggleEnglish = useCallback(() => {
     const nextDone = !englishCheckedRef.current;
+    localMutatedRef.current = true;
     setEnglishChecked(nextDone);
+    scheduleRemoteSync({ englishCheckedDate: nextDone ? todayKeyLocal() : null });
     trackEvent("todo_action", { action: "toggle", source: "english", done: nextDone });
-  }, []);
+  }, [scheduleRemoteSync]);
 
   const toggleSubject = useCallback(
     (subject: string) => {

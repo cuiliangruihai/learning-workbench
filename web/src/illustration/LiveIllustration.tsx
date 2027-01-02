@@ -1,8 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { serviceOrigin } from "@/contracts/serviceOrigin";
+import { loadPanel } from "@/loadPanel";
 import type { DataSourceMode } from "@/practice/types";
+import type { GraphDiagram, InteractiveDiagram, ParametricDiagram } from "./ParametricCanvas";
 import "./illustration.css";
+
+const LazyParametricCanvas = loadPanel(() =>
+  import("./ParametricCanvas").then((module) => module.ParametricCanvas),
+);
 
 type Point = { x: number; y: number };
 type Mark = { color?: "ink" | "muted" | "blue" | "orange" | "green" } & (
@@ -11,12 +17,14 @@ type Mark = { color?: "ink" | "muted" | "blue" | "orange" | "green" } & (
   | (Point & { kind: "ellipse"; rx: number; ry: number; fill?: boolean })
   | (Point & { kind: "rect"; width: number; height: number; fill?: boolean })
 );
-interface Diagram {
+interface FrameDiagram {
+  mode?: "frames";
   title: string;
   base?: Mark[];
   slider?: string;
   frames: { label: string; caption: string; marks: Mark[] }[];
 }
+type Diagram = FrameDiagram | ParametricDiagram | GraphDiagram;
 interface Snapshot {
   revision: string | null;
   diagram: Diagram | null;
@@ -71,8 +79,10 @@ function Shape({ mark }: { mark: Mark }) {
   );
 }
 
-function Figure({ diagram }: { diagram: Diagram }) {
+function Figure({ diagram }: { diagram: FrameDiagram }) {
   const [index, setIndex] = useState(0);
+  const prevBtnRef = useRef<HTMLButtonElement | null>(null);
+  const nextBtnRef = useRef<HTMLButtonElement | null>(null);
   const { title, frames, slider } = diagram;
   if (!Array.isArray(frames) || frames.length === 0) return null;
   const safeIndex = Math.max(
@@ -117,20 +127,34 @@ function Figure({ diagram }: { diagram: Diagram }) {
             </label>
             <output>{frame.label}</output>
             <button
+              ref={prevBtnRef}
               type="button"
               aria-label="上一步"
-              onClick={() => setIndex((prev) => Math.max(0, prev - 1))}
+              onClick={() => {
+                const next = Math.max(0, safeIndex - 1);
+                setIndex(next);
+                if (next <= 0) {
+                  window.requestAnimationFrame(() => nextBtnRef.current?.focus());
+                }
+              }}
               disabled={safeIndex <= 0}
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={16} aria-hidden="true" />
             </button>
             <button
+              ref={nextBtnRef}
               type="button"
               aria-label="下一步"
-              onClick={() => setIndex((prev) => Math.min(frames.length - 1, prev + 1))}
+              onClick={() => {
+                const next = Math.min(frames.length - 1, safeIndex + 1);
+                setIndex(next);
+                if (next >= frames.length - 1) {
+                  window.requestAnimationFrame(() => prevBtnRef.current?.focus());
+                }
+              }}
               disabled={safeIndex >= frames.length - 1}
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={16} aria-hidden="true" />
             </button>
           </div>
         ) : (
@@ -153,20 +177,37 @@ function Figure({ diagram }: { diagram: Diagram }) {
   );
 }
 
+function isInteractiveDiagram(diagram: Diagram): diagram is InteractiveDiagram {
+  return diagram.mode === "parametric" || diagram.mode === "graph";
+}
+
+function isValidDiagram(raw: unknown): raw is Diagram {
+  if (!raw || typeof raw !== "object") return false;
+  const candidate = raw as Partial<Diagram> & {
+    mode?: string;
+    frames?: unknown;
+    graph?: { nodes?: unknown };
+  };
+  if (typeof candidate.title !== "string" || !candidate.title.trim()) return false;
+  if (candidate.mode === "parametric") return true;
+  if (candidate.mode === "graph") {
+    return Boolean(
+      candidate.graph &&
+      typeof candidate.graph === "object" &&
+      Array.isArray(candidate.graph.nodes) &&
+      candidate.graph.nodes.length > 0,
+    );
+  }
+  return Array.isArray(candidate.frames) && candidate.frames.length > 0;
+}
+
 function parseSnapshot(raw: string): Snapshot | null {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") return null;
     const record = parsed as Partial<Snapshot>;
     const diagram = record.diagram;
-    if (
-      diagram !== null &&
-      diagram !== undefined &&
-      (typeof diagram !== "object" ||
-        typeof diagram.title !== "string" ||
-        !Array.isArray(diagram.frames) ||
-        diagram.frames.length === 0)
-    ) {
+    if (diagram !== null && diagram !== undefined && !isValidDiagram(diagram)) {
       return null;
     }
     return {
@@ -178,8 +219,15 @@ function parseSnapshot(raw: string): Snapshot | null {
   }
 }
 
-function Stream({ url }: { url: string }) {
+function Stream({
+  url,
+  empty,
+}: {
+  url: string;
+  empty?: (state: { withdrawn: boolean }) => ReactNode;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [hadDiagram, setHadDiagram] = useState(false);
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     let events: EventSource | undefined;
@@ -189,7 +237,9 @@ function Stream({ url }: { url: string }) {
       events = new EventSource(url);
       events.onmessage = (event) => {
         const next = parseSnapshot(event.data);
-        if (next) setSnapshot(next);
+        if (!next) return;
+        if (next.diagram) setHadDiagram(true);
+        setSnapshot(next);
       };
     }
     sync();
@@ -199,14 +249,31 @@ function Stream({ url }: { url: string }) {
       events?.close();
     };
   }, [url]);
-  return snapshot?.diagram ? <Figure key={snapshot.revision} diagram={snapshot.diagram} /> : null;
+  if (snapshot?.diagram) {
+    if (isInteractiveDiagram(snapshot.diagram)) {
+      return <LazyParametricCanvas key={snapshot.revision} diagram={snapshot.diagram} />;
+    }
+    return <Figure key={snapshot.revision} diagram={snapshot.diagram} />;
+  }
+  if (snapshot && empty) return empty({ withdrawn: hadDiagram });
+  return null;
 }
 
 export function LiveIllustration({
   question,
+  pageId,
+  empty,
 }: {
   question?: { source: DataSourceMode; questionId: string };
+  pageId?: string;
+  empty?: (state: { withdrawn: boolean }) => ReactNode;
 }) {
-  const query = question ? "?" + new URLSearchParams(question) : "";
-  return <Stream key={query} url={serviceOrigin + "/api/practice/illustration" + query} />;
+  const query = pageId
+    ? "?" + new URLSearchParams({ pageId })
+    : question
+      ? "?" + new URLSearchParams(question)
+      : "";
+  return (
+    <Stream key={query} url={serviceOrigin + "/api/practice/illustration" + query} empty={empty} />
+  );
 }

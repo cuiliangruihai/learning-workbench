@@ -42,13 +42,19 @@
 .mw-project-link[href] > svg:last-child {
   transition: transform var(--wb-dur-snap) var(--wb-spring-snappy);
 }
-.mw-project-link[href]:hover > svg:last-child {
-  transform: translate3d(2px, -2px, 0);
+@media (hover: hover) {
+  .mw-project-link[href]:hover > svg:last-child {
+    transform: translate3d(2px, -2px, 0);
+  }
+  .mw-project-link[href]:hover,
+  .mw-project-settings:hover,
+  .mw-ghost-icon-btn:hover:not([aria-disabled="true"]):enabled {
+    color: var(--text-accent);
+  }
 }
-.mw-project-link[href]:hover,
-.mw-project-settings:hover,
-.mw-ghost-icon-btn:hover:enabled {
-  color: var(--text-accent);
+.mw-ghost-icon-btn[aria-disabled="true"] {
+  color: var(--text-faint);
+  cursor: progress;
 }
 .mw-project-settings {
   text-decoration: none;
@@ -77,33 +83,40 @@
 .mw-connections {
   width: min(460px, 90vw);
   box-sizing: border-box;
-  padding: 24px;
+  padding: 0;
   background: var(--background-primary);
   color: var(--text-normal);
   border: var(--border-width) solid var(--background-modifier-border);
   border-radius: 16px;
   box-shadow: var(--mw-shadow-modal);
   opacity: 0;
-  transform: translate3d(0, 12px, 0) scale(0.955);
+  transform: translate3d(0, 8px, 0) scale(0.96);
   transition:
-    opacity var(--wb-dur-close) var(--wb-ease-out-expo),
-    transform var(--wb-dur-close) var(--wb-ease-out-expo),
+    opacity var(--wb-dur-close) var(--wb-ease-in),
+    transform var(--wb-dur-close) var(--wb-ease-in),
     display var(--wb-dur-close) allow-discrete,
     overlay var(--wb-dur-close) allow-discrete;
+}
+.mw-connections-form {
+  padding: 24px;
 }
 .mw-connections[open] {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     opacity var(--wb-dur-fast) var(--wb-ease-out-expo),
-    transform var(--wb-dur-open) var(--wb-spring-bouncy),
+    transform var(--wb-dur-open) var(--wb-spring-settle),
     display var(--wb-dur-open) allow-discrete,
     overlay var(--wb-dur-open) allow-discrete;
+}
+.mw-connections[open] .mw-connections-form {
+  animation: wb-child-settle var(--wb-dur-move) var(--wb-ease-out-expo) var(--wb-follow-delay)
+    backwards;
 }
 @starting-style {
   .mw-connections[open] {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.955);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
 }
 .mw-connections::backdrop {
@@ -112,12 +125,16 @@
   -webkit-backdrop-filter: blur(4px);
   opacity: 0;
   transition:
-    opacity var(--wb-dur-close) var(--wb-ease-out-expo),
+    opacity var(--wb-dur-close) var(--wb-ease-in),
     display var(--wb-dur-close) allow-discrete,
     overlay var(--wb-dur-close) allow-discrete;
 }
 .mw-connections[open]::backdrop {
   opacity: 1;
+  transition:
+    opacity var(--wb-dur-fast) var(--wb-ease-out-expo),
+    display var(--wb-dur-fast) allow-discrete,
+    overlay var(--wb-dur-fast) allow-discrete;
 }
 @starting-style {
   .mw-connections[open]::backdrop {
@@ -127,20 +144,26 @@
 .mw-connections h2 {
   margin: 0;
   font-size: 16px;
+  line-height: 1.35;
+  text-wrap: balance;
 }
 .mw-connections p {
   color: var(--text-muted);
   font-size: 13px;
   line-height: 1.6;
+  text-wrap: pretty;
 }
 .mw-connections [role="alert"] {
   color: var(--text-error);
 }
+.mw-connections-status {
+  margin-top: 8px;
+}
 .mw-connections label {
   display: grid;
-  gap: 6px;
+  gap: 4px;
   font-size: 13px;
-  margin: 14px 0 0;
+  margin: 8px 0 0;
 }
 .mw-connections input {
   width: 100%;
@@ -152,9 +175,29 @@
   color: inherit;
   font: inherit;
 }
+.mw-connections input[aria-invalid="true"] {
+  border-color: var(--text-error);
+}
+.mw-connections :is(button, input):focus-visible {
+  outline: var(--wb-focus-ring);
+  outline-offset: 2px;
+}
 .mw-connections footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 22px;
+  margin-top: 14px;
+}
+
+@media (pointer: coarse) {
+  .mw-project-link,
+  .mw-project-settings,
+  .mw-ghost-icon-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .mw-connections input {
+    min-height: 44px;
+    font-size: 16px;
+  }
 }

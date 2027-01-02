@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, Eye, X } from "lucide-react";
-import { practiceApi } from "../api";
+import { isInteractiveTarget } from "@/design-system";
+import { formatPracticeError, practiceApi } from "../api";
 import { KIND_LABELS } from "../labels";
 import { getQuestionApproach } from "../strategies";
 import type { DataSourceMode, QuestionItem, SessionSummary } from "../types";
@@ -51,7 +52,7 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
         });
         onProgressChange(current.id, res);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "记录失败，请重试。");
+        setError(formatPracticeError(err, "无法记录作答结果，重试一次。"));
         setSubmitting(false);
         return;
       }
@@ -96,7 +97,7 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
   useEffect(() => {
     if (finished || !current) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+      if (isInteractiveTarget(event.target)) {
         return;
       }
       if (!revealed && (event.code === "Space" || event.key === "Enter")) {
@@ -136,7 +137,7 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
           </div>
           <div className="pw-btn-row">
             <button type="button" className="pw-btn pw-btn-primary" onClick={onExit}>
-              返回练习面板
+              返回题库
             </button>
           </div>
         </div>
@@ -177,11 +178,12 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
             <RichText text={current.stem} />
           </div>
 
-          {error ? (
-            <p className="pw-error-inline" role="alert">
-              {error}
-            </p>
-          ) : null}
+          <p
+            className={`wb-field-feedback pw-error-slot${error ? " is-error" : ""}`}
+            role={error ? "alert" : undefined}
+          >
+            {error ?? ""}
+          </p>
 
           {!revealed ? (
             <div className="pw-approach-actions">
@@ -190,8 +192,8 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
                 className="pw-btn pw-btn-primary pw-btn-lg"
                 onClick={() => setRevealed(true)}
               >
-                <Eye size={16} />
-                <span>翻面核对 (Space)</span>
+                <Eye size={16} aria-hidden="true" />
+                <span>翻面核对（Space）</span>
               </button>
             </div>
           ) : (
@@ -209,22 +211,34 @@ export const ApproachDrillRunner: React.FC<ApproachDrillRunnerProps> = ({
                 <button
                   type="button"
                   className="pw-rate-btn is-again"
-                  disabled={submitting}
+                  aria-disabled={submitting || undefined}
+                  aria-busy={submitting || undefined}
                   onClick={() => void grade(false)}
                 >
-                  <X size={15} />
-                  <span className="pw-keycap">1</span>
-                  <span>没想到</span>
+                  <span className={`wb-btn-label-stack${submitting ? " is-pending" : ""}`}>
+                    <span className="wb-btn-label-idle pw-btn-inline-content">
+                      <X size={15} aria-hidden="true" />
+                      <span className="pw-keycap">1</span>
+                      <span>没想到</span>
+                    </span>
+                    {submitting && <span className="wb-btn-spinner" aria-hidden="true" />}
+                  </span>
                 </button>
                 <button
                   type="button"
                   className="pw-rate-btn is-good"
-                  disabled={submitting}
+                  aria-disabled={submitting || undefined}
+                  aria-busy={submitting || undefined}
                   onClick={() => void grade(true)}
                 >
-                  <Check size={15} />
-                  <span className="pw-keycap">2</span>
-                  <span>想到了</span>
+                  <span className={`wb-btn-label-stack${submitting ? " is-pending" : ""}`}>
+                    <span className="wb-btn-label-idle pw-btn-inline-content">
+                      <Check size={15} aria-hidden="true" />
+                      <span className="pw-keycap">2</span>
+                      <span>想到了</span>
+                    </span>
+                    {submitting && <span className="wb-btn-spinner" aria-hidden="true" />}
+                  </span>
                 </button>
               </div>
             </div>

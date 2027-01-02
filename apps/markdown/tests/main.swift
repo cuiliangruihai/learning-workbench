@@ -4,10 +4,13 @@ import WebKit
 // Run the production delegate and bundled frontend in a windowless test app.
 // All input lives in the runner's disposable directory.
 let app = NSApplication.shared
-let delegate = MarkdownApp(workbenchPort: Int(CommandLine.arguments[1])!)
+let port = CommandLine.arguments.count >= 3 ? (Int(CommandLine.arguments[1]) ?? 5188) : 5188
+let samplePath =
+  CommandLine.arguments.count >= 3 ? CommandLine.arguments[2] : CommandLine.arguments[1]
+let delegate = MarkdownApp(workbenchPort: port)
 app.delegate = delegate
 app.setActivationPolicy(.prohibited)
-let sample = URL(fileURLWithPath: CommandLine.arguments[2])
+let sample = URL(fileURLWithPath: samplePath)
 
 func fail(_ message: String) -> Never {
   FileHandle.standardError.write(Data((message + "\n").utf8))
@@ -15,9 +18,9 @@ func fail(_ message: String) -> Never {
 }
 
 @MainActor func wait(_ step: String, for condition: () async throws -> Bool) async throws {
-  for _ in 0..<150 {
+  for _ in 0..<500 {
     if try await condition() { return }
-    try await Task.sleep(nanoseconds: 50_000_000)
+    try await Task.sleep(nanoseconds: 15_000_000)
   }
   let state = try? await delegate.editor?.evaluateJavaScript(
     "document.body.innerText.slice(0, 200)")

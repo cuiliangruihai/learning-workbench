@@ -811,3 +811,296 @@ export function splitStrokeByEraser(
   flush();
   return pieces;
 }
+
+/* ------------------------------------------------------------------ */
+/* Box selection & stroke translation                                  */
+/* ------------------------------------------------------------------ */
+
+/** Axis-aligned rectangle in world coordinates: `[minX, minY, maxX, maxY]`. */
+export type InkRect = [number, number, number, number];
+
+export function normalizeRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): InkRect {
+  return [
+    Math.min(x0, x1),
+    Math.min(y0, y1),
+    Math.max(x0, x1),
+    Math.max(y0, y1),
+  ];
+}
+
+export function pointInRect(
+  x: number,
+  y: number,
+  rect: readonly [number, number, number, number],
+  pad = 0,
+): boolean {
+  return (
+    x >= rect[0] - pad &&
+    x <= rect[2] + pad &&
+    y >= rect[1] - pad &&
+    y <= rect[3] + pad
+  );
+}
+
+/** Liang-Barsky parametric segment-vs-AABB intersection check. */
+export function segmentIntersectsRect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  rect: readonly [number, number, number, number],
+): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  let t0 = 0;
+  let t1 = 1;
+  const edges: readonly [number, number][] = [
+    [-dx, ax - rect[0]],
+    [dx, rect[2] - ax],
+    [-dy, ay - rect[1]],
+    [dy, rect[3] - ay],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+  }
+  return t0 <= t1;
+}
+
+export function strokeIntersectsRect(
+  stroke: InkStroke,
+  rect: readonly [number, number, number, number],
+): boolean {
+  if (!bboxIntersects(stroke.bbox, rect)) return false;
+  const pts = stroke.points;
+  const n = Math.floor(pts.length / 3);
+  if (n === 0) return false;
+  if (n === 1) {
+    const r = radiusFor(pts[2], stroke.width, stroke.tool);
+    return pointInRect(pts[0], pts[1], rect, r);
+  }
+  for (let i = 1; i < n; i++) {
+    const r = Math.max(
+      radiusFor(pts[i * 3 - 1], stroke.width, stroke.tool),
+      radiusFor(pts[i * 3 + 2], stroke.width, stroke.tool),
+    );
+    const expanded: InkRect = [
+      rect[0] - r,
+      rect[1] - r,
+      rect[2] + r,
+      rect[3] + r,
+    ];
+    if (
+      segmentIntersectsRect(
+        pts[i * 3 - 3],
+        pts[i * 3 - 2],
+        pts[i * 3],
+        pts[i * 3 + 1],
+        expanded,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findStrokesInRect(
+  strokes: readonly InkStroke[],
+  rect: readonly [number, number, number, number],
+): InkStroke[] {
+  const hits: InkStroke[] = [];
+  for (const stroke of strokes) {
+    if (strokeIntersectsRect(stroke, rect)) hits.push(stroke);
+  }
+  return hits;
+}
+
+export function computeSelectionBounds(
+  strokes: readonly InkStroke[],
+  ids?: ReadonlySet<string>,
+): InkRect | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const stroke of strokes) {
+    if (ids && !ids.has(stroke.id)) continue;
+    if (stroke.bbox[0] < minX) minX = stroke.bbox[0];
+    if (stroke.bbox[1] < minY) minY = stroke.bbox[1];
+    if (stroke.bbox[2] > maxX) maxX = stroke.bbox[2];
+    if (stroke.bbox[3] > maxY) maxY = stroke.bbox[3];
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return [minX, minY, maxX, maxY];
+}
+
+/** Immutable translation of a stroke with 0.1px coordinate quantization and updated bbox. */
+export function translateStroke(
+  stroke: InkStroke,
+  dx: number,
+  dy: number,
+): InkStroke {
+  if (dx === 0 && dy === 0) return stroke;
+  const src = stroke.points;
+  const next = new Array<number>(src.length);
+  for (let i = 0; i + 2 < src.length; i += 3) {
+    next[i] = quantizeCoord(src[i] + dx);
+    next[i + 1] = quantizeCoord(src[i + 1] + dy);
+    next[i + 2] = src[i + 2];
+  }
+  return {
+    id: stroke.id,
+    tool: stroke.tool,
+    color: stroke.color,
+    width: stroke.width,
+    points: next,
+    bbox: computeStrokeBBox(next, stroke.width),
+    createdAt: stroke.createdAt,
+  };
+}
+
+export function clampTranslationToBounds(
+  bounds: readonly [number, number, number, number],
+  dx: number,
+  dy: number,
+  maxWidth: number,
+  maxHeight: number,
+  margin = 2,
+): { dx: number; dy: number } {
+  const minDx = margin - bounds[0];
+  const maxDx = maxWidth - margin - bounds[2];
+  const minDy = margin - bounds[1];
+  const maxDy = maxHeight - margin - bounds[3];
+  return {
+    dx: minDx > maxDx ? 0 : clamp(dx, minDx, maxDx),
+    dy: minDy > maxDy ? 0 : clamp(dy, minDy, maxDy),
+  };
+}
+
+export type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+
+const RESIZE_CORNERS: readonly ResizeCorner[] = ['nw', 'ne', 'sw', 'se'];
+
+export function cornerPoint(
+  rect: readonly [number, number, number, number],
+  corner: ResizeCorner,
+): { x: number; y: number } {
+  return {
+    x: corner === 'nw' || corner === 'sw' ? rect[0] : rect[2],
+    y: corner === 'nw' || corner === 'ne' ? rect[1] : rect[3],
+  };
+}
+
+export function oppositeCorner(corner: ResizeCorner): ResizeCorner {
+  switch (corner) {
+    case 'nw':
+      return 'se';
+    case 'ne':
+      return 'sw';
+    case 'sw':
+      return 'ne';
+    case 'se':
+      return 'nw';
+  }
+}
+
+/** Hit-tests the four outer corner knobs of a selection rect (with screen-to-world padding). */
+export function hitTestResizeCorner(
+  wx: number,
+  wy: number,
+  rect: readonly [number, number, number, number],
+  padWorld: number,
+  hitRadiusWorld: number,
+): ResizeCorner | null {
+  const padded: InkRect = [
+    rect[0] - padWorld,
+    rect[1] - padWorld,
+    rect[2] + padWorld,
+    rect[3] + padWorld,
+  ];
+  let best: ResizeCorner | null = null;
+  let bestDistSq = hitRadiusWorld * hitRadiusWorld;
+  for (const corner of RESIZE_CORNERS) {
+    const pt = cornerPoint(padded, corner);
+    const dx = wx - pt.x;
+    const dy = wy - pt.y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
+      best = corner;
+    }
+  }
+  return best;
+}
+
+/** Immutable uniform scaling of a stroke around `(anchorX, anchorY)`, scaling nib width proportionally. */
+export function scaleStroke(
+  stroke: InkStroke,
+  anchorX: number,
+  anchorY: number,
+  scale: number,
+): InkStroke {
+  if (!Number.isFinite(scale) || scale <= 0 || Math.abs(scale - 1) < 1e-4) {
+    return stroke;
+  }
+  const src = stroke.points;
+  const next = new Array<number>(src.length);
+  for (let i = 0; i + 2 < src.length; i += 3) {
+    next[i] = quantizeCoord(anchorX + (src[i] - anchorX) * scale);
+    next[i + 1] = quantizeCoord(anchorY + (src[i + 1] - anchorY) * scale);
+    next[i + 2] = src[i + 2];
+  }
+  const width = Math.round(clamp(stroke.width * scale, 0.6, 40) * 10) / 10;
+  return {
+    id: stroke.id,
+    tool: stroke.tool,
+    color: stroke.color,
+    width,
+    points: next,
+    bbox: computeStrokeBBox(next, width),
+    createdAt: stroke.createdAt,
+  };
+}
+
+/** Clamps a uniform scale around `(anchorX, anchorY)` so the scaled rect remains within bounds. */
+export function clampScaleToBounds(
+  rect: readonly [number, number, number, number],
+  anchorX: number,
+  anchorY: number,
+  desiredScale: number,
+  minScale: number,
+  maxScale: number,
+  maxWidth: number,
+  maxHeight: number,
+  margin = 2,
+): number {
+  let hi = maxScale;
+  for (const x of [rect[0], rect[2]]) {
+    const dx = x - anchorX;
+    if (dx > 1e-4) hi = Math.min(hi, (maxWidth - margin - anchorX) / dx);
+    else if (dx < -1e-4) hi = Math.min(hi, (margin - anchorX) / dx);
+  }
+  for (const y of [rect[1], rect[3]]) {
+    const dy = y - anchorY;
+    if (dy > 1e-4) hi = Math.min(hi, (maxHeight - margin - anchorY) / dy);
+    else if (dy < -1e-4) hi = Math.min(hi, (margin - anchorY) / dy);
+  }
+  if (!Number.isFinite(hi) || hi < minScale) return minScale;
+  return clamp(desiredScale, minScale, hi);
+}

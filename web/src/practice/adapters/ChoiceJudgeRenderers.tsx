@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, X } from "lucide-react";
 import { RichText } from "../components/RichText";
 import { gradeChoice, gradeJudge } from "../grading";
@@ -18,10 +18,14 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
   const { options, multiSelect, correctKeys } = question.payload;
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [eliminated, setEliminated] = useState<Record<string, boolean>>({});
+  const [submitError, setSubmitError] = useState("");
+  const firstChoiceRef = useRef<HTMLButtonElement | null>(null);
+  const errorId = useId();
 
   useEffect(() => {
     setSelectedKeys([]);
     setEliminated({});
+    setSubmitError("");
   }, [question.id]);
 
   useEffect(() => {
@@ -29,7 +33,13 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
   }, [selectedKeys, eliminated, onHasAttemptDraftChange]);
 
   function submitKeys(keys: string[]) {
-    if (gradedOutcome || keys.length === 0) return;
+    if (gradedOutcome) return;
+    if (keys.length === 0) {
+      setSubmitError("至少选择一个选项后再核对。");
+      firstChoiceRef.current?.focus();
+      return;
+    }
+    setSubmitError("");
     setSelectedKeys(keys);
     onAutoGradeSubmit({
       gradeResult: gradeChoice(question.payload, keys),
@@ -48,6 +58,7 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
     if (eliminated[key]) {
       setEliminated((prev) => ({ ...prev, [key]: false }));
     }
+    if (submitError) setSubmitError("");
     if (!multiSelect) {
       submitKeys([key]);
       return;
@@ -70,7 +81,7 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
     pickOption(picked);
   });
 
-  const choices = options.map(({ key, text }) => {
+  const choices = options.map(({ key, text }, idx) => {
     const selected = selectedKeys.includes(key);
     const correct = correctKeys.includes(key);
     const excluded = Boolean(eliminated[key]);
@@ -95,12 +106,14 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
         }}
       >
         <button
+          ref={idx === 0 ? firstChoiceRef : undefined}
           type="button"
           className={stemOnPaper ? "pw-choice-pad-btn" : "pw-choice-btn-inner"}
           disabled={Boolean(gradedOutcome)}
           onClick={() => pickOption(key)}
-          aria-label={stemOnPaper ? `选择选项 ${key}` : undefined}
-          aria-pressed={stemOnPaper ? selected : undefined}
+          aria-label={stemOnPaper ? `选项 ${key}` : undefined}
+          aria-pressed={selected}
+          aria-describedby={multiSelect && submitError ? errorId : undefined}
         >
           <span className="pw-keycap">{key}</span>
           {!stemOnPaper ? (
@@ -113,11 +126,12 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
           <button
             type="button"
             className={`${stemOnPaper ? "pw-choice-pad-elim" : "pw-elim-btn"} ${excluded ? "is-active" : ""}`}
+            aria-pressed={excluded}
             onClick={() => toggleEliminate(key)}
-            title={excluded ? "取消排除" : "划掉排除此项（也可右键）"}
-            aria-label={`排除选项 ${key}`}
+            title={excluded ? "恢复选项" : "排除选项"}
+            aria-label={excluded ? `恢复选项 ${key}` : `排除选项 ${key}`}
           >
-            <Ban size={stemOnPaper ? 12 : 14} />
+            <Ban size={stemOnPaper ? 12 : 14} aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -135,16 +149,26 @@ export const ChoiceRenderer: React.FC<AdapterRenderProps<"choice">> = ({
       )}
 
       {multiSelect && !gradedOutcome ? (
-        <div className="pw-btn-row">
-          <button
-            type="button"
-            className="pw-btn pw-btn-primary"
-            disabled={selectedKeys.length === 0}
-            onClick={() => submitKeys(selectedKeys)}
+        <div className="pw-submit-stack">
+          <p
+            id={errorId}
+            className={`wb-field-feedback${submitError ? " is-error" : ""}`}
+            role={submitError ? "alert" : undefined}
           >
-            <Check size={15} />
-            <span>确认提交（已选 {selectedKeys.join("") || "无"}）</span>
-          </button>
+            {submitError}
+          </p>
+          <div className="pw-btn-row">
+            <button
+              type="button"
+              className="pw-btn pw-btn-primary"
+              onClick={() => submitKeys(selectedKeys)}
+            >
+              <Check size={15} aria-hidden="true" />
+              <span>
+                {selectedKeys.length > 0 ? `核对答案（已选 ${selectedKeys.join("")}）` : "核对答案"}
+              </span>
+            </button>
+          </div>
         </div>
       ) : null}
     </div>
@@ -200,6 +224,7 @@ export const JudgeRenderer: React.FC<AdapterRenderProps<"judge">> = ({
         <input
           type="text"
           className="pw-judge-reason"
+          aria-label="判断依据（可选）"
           value={reasonNote}
           onChange={(e) => setReasonNote(e.target.value)}
           placeholder="判断依据（可选）"
@@ -210,7 +235,7 @@ export const JudgeRenderer: React.FC<AdapterRenderProps<"judge">> = ({
         {(
           [
             { val: "对" as const, keyLabel: "T", Icon: Check },
-            { val: "错" as const, keyLabel: inkActive ? "×" : "F", Icon: X },
+            { val: "错" as const, keyLabel: inkActive ? null : "F", Icon: X },
           ] as const
         ).map(({ val, keyLabel, Icon }) => {
           const isPicked = picked === val;
@@ -230,7 +255,7 @@ export const JudgeRenderer: React.FC<AdapterRenderProps<"judge">> = ({
               disabled={Boolean(gradedOutcome)}
               onClick={() => submitJudge(val)}
             >
-              <span className="pw-keycap">{keyLabel}</span>
+              {keyLabel ? <span className="pw-keycap">{keyLabel}</span> : null}
               <Icon size={17} />
               <span>{val}</span>
             </button>

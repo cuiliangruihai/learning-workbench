@@ -4,6 +4,7 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use mw_core::{Fsrs7ScheduleSnapshot, MwError, MwResult};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const MS_PER_DAY: f64 = 86_400_000.0;
@@ -1381,6 +1382,356 @@ fn format_one_decimal(value: f64) -> String {
     }
 }
 
+// ============================================================================
+// Personal Parameter Calibration & Log-Loss Evaluation
+// ============================================================================
+
+/// Single historical review event used for FSRS-7 log-loss evaluation and calibration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewLogEntry {
+    pub card_id: String,
+    pub review_at_ms: i64,
+    pub rating: Rating,
+}
+
+/// Goodness-of-fit metrics for FSRS-7 retrievability predictions over historical reviews.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationMetrics {
+    pub sample_count: usize,
+    pub log_loss: f64,
+    pub rmse: f64,
+    pub mean_predicted_retention: f64,
+    pub observed_retention: f64,
+    pub retention_gap: f64,
+}
+
+/// Recommended personal desired retention calibrated from review history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesiredRetentionCalibration {
+    pub current_desired_retention: f64,
+    pub recommended_desired_retention: f64,
+    pub observed_retention: f64,
+    pub predicted_retention: f64,
+    pub sample_count: usize,
+    pub log_loss: f64,
+    pub rmse: f64,
+    pub sufficient_data: bool,
+}
+
+/// Deterministic coordinate-descent options for personal FSRS-7 weight calibration.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeightCalibrationOptions {
+    pub min_samples: usize,
+    pub max_iterations: usize,
+    pub regularization: f64,
+}
+
+impl Default for WeightCalibrationOptions {
+    fn default() -> Self {
+        Self {
+            min_samples: 20,
+            max_iterations: 8,
+            regularization: 1e-3,
+        }
+    }
+}
+
+/// Result of deterministic personal FSRS-7 weight calibration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalWeightCalibration {
+    #[serde(with = "weights_serde")]
+    pub weights: [f64; 34],
+    pub before: CalibrationMetrics,
+    pub after: CalibrationMetrics,
+    pub iterations: usize,
+    pub improved: bool,
+    pub sufficient_data: bool,
+}
+
+const CALIBRATION_RETENTION_MIN: f64 = 0.75;
+const CALIBRATION_RETENTION_MAX: f64 = 0.96;
+const CALIBRATION_PRIOR_STRENGTH: f64 = 20.0;
+const TUNABLE_WEIGHT_INDICES: [usize; 12] = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 15, 24];
+
+/// Replay historical review logs deterministically under `weights` and compute
+/// binary cross-entropy (`log_loss`), RMSE, predicted retention, and observed retention.
+pub fn evaluate_log_loss(
+    weights: &[f64; 34],
+    logs: &[ReviewLogEntry],
+) -> MwResult<CalibrationMetrics> {
+    let algo = Fsrs7Algorithm::new(*weights, FSRS7_MODEL_BOUNDS)?;
+    let grouped = group_review_logs(logs);
+    evaluate_log_loss_grouped(&algo, &grouped)
+}
+
+fn group_review_logs(logs: &[ReviewLogEntry]) -> BTreeMap<&str, Vec<&ReviewLogEntry>> {
+    let mut grouped: BTreeMap<&str, Vec<&ReviewLogEntry>> = BTreeMap::new();
+    for entry in logs {
+        grouped.entry(entry.card_id.as_str()).or_default().push(entry);
+    }
+    for seq in grouped.values_mut() {
+        seq.sort_by_key(|entry| entry.review_at_ms);
+    }
+    grouped
+}
+
+fn evaluate_log_loss_grouped(
+    algo: &Fsrs7Algorithm,
+    grouped: &BTreeMap<&str, Vec<&ReviewLogEntry>>,
+) -> MwResult<CalibrationMetrics> {
+    let mut sample_count = 0usize;
+    let mut sum_log_loss = 0.0_f64;
+    let mut sum_sq_err = 0.0_f64;
+    let mut sum_pred = 0.0_f64;
+    let mut sum_obs = 0.0_f64;
+
+    for seq in grouped.values() {
+        let mut state: Option<MemoryState> = None;
+        let mut last_ms: Option<i64> = None;
+
+        for entry in seq {
+            if let (Some(prev_state), Some(prev_ms)) = (state, last_ms) {
+                let elapsed_days = ((entry.review_at_ms - prev_ms) as f64 / MS_PER_DAY).max(0.0);
+                let raw_r = algo.curve(elapsed_days, prev_state).retrievability;
+                let prob = clamp(raw_r, 1e-6, 1.0 - 1e-6);
+                let recalled = if entry.rating == Rating::Again {
+                    0.0
+                } else {
+                    1.0
+                };
+
+                sum_log_loss += -(recalled * prob.ln() + (1.0 - recalled) * (1.0 - prob).ln());
+                let diff = recalled - prob;
+                sum_sq_err += diff * diff;
+                sum_pred += raw_r;
+                sum_obs += recalled;
+                sample_count += 1;
+
+                state = Some(algo.next_state(
+                    Some(prev_state),
+                    elapsed_days,
+                    entry.rating,
+                    Some(raw_r),
+                )?);
+            } else {
+                state = Some(algo.next_state(None, 0.0, entry.rating, None)?);
+            }
+            last_ms = Some(entry.review_at_ms);
+        }
+    }
+
+    if sample_count == 0 {
+        return Ok(CalibrationMetrics {
+            sample_count: 0,
+            log_loss: 0.0,
+            rmse: 0.0,
+            mean_predicted_retention: 0.0,
+            observed_retention: 0.0,
+            retention_gap: 0.0,
+        });
+    }
+
+    let n = sample_count as f64;
+    let mean_predicted_retention = sum_pred / n;
+    let observed_retention = sum_obs / n;
+    Ok(CalibrationMetrics {
+        sample_count,
+        log_loss: round_to(sum_log_loss / n, 8),
+        rmse: round_to((sum_sq_err / n).sqrt(), 8),
+        mean_predicted_retention: round_to(mean_predicted_retention, 8),
+        observed_retention: round_to(observed_retention, 8),
+        retention_gap: round_to(observed_retention - mean_predicted_retention, 8),
+    })
+}
+
+/// Calibrate a learner's `desired_retention` from historical review logs using empirical-Bayes
+/// shrinkage around `current_desired_retention`.
+///
+/// - When empirical recall lags predicted recall (`observed < predicted`), recommends raising
+///   `desired_retention` (scheduling earlier) so actual retention recovers.
+/// - When empirical recall exceeds predicted recall (`observed > predicted`), recommends gently
+///   lowering `desired_retention` to save review workload without sacrificing target recall.
+pub fn calibrate_desired_retention(
+    weights: &[f64; 34],
+    logs: &[ReviewLogEntry],
+    current_desired_retention: f64,
+    min_samples: usize,
+) -> MwResult<DesiredRetentionCalibration> {
+    if !current_desired_retention.is_finite()
+        || current_desired_retention <= 0.0
+        || current_desired_retention >= 1.0
+    {
+        return Err(MwError::InvalidArgument(
+            "current_desired_retention must be finite and in (0, 1)".into(),
+        ));
+    }
+
+    let metrics = evaluate_log_loss(weights, logs)?;
+    let min_required = min_samples.max(1);
+    let current_clamped = clamp(
+        current_desired_retention,
+        CALIBRATION_RETENTION_MIN,
+        CALIBRATION_RETENTION_MAX,
+    );
+
+    if metrics.sample_count < min_required {
+        return Ok(DesiredRetentionCalibration {
+            current_desired_retention,
+            recommended_desired_retention: round_to(current_clamped, 4),
+            observed_retention: metrics.observed_retention,
+            predicted_retention: metrics.mean_predicted_retention,
+            sample_count: metrics.sample_count,
+            log_loss: metrics.log_loss,
+            rmse: metrics.rmse,
+            sufficient_data: false,
+        });
+    }
+
+    let n = metrics.sample_count as f64;
+    let confidence = n / (n + CALIBRATION_PRIOR_STRENGTH);
+    // Negative retention_gap means the learner forgot more than predicted -> raise desired_retention.
+    // Positive retention_gap means the learner recalled more than predicted -> gently lower desired_retention.
+    let adjustment = -0.5 * confidence * metrics.retention_gap;
+    let recommended = clamp(
+        current_desired_retention + adjustment,
+        CALIBRATION_RETENTION_MIN,
+        CALIBRATION_RETENTION_MAX,
+    );
+
+    Ok(DesiredRetentionCalibration {
+        current_desired_retention,
+        recommended_desired_retention: round_to(recommended, 4),
+        observed_retention: metrics.observed_retention,
+        predicted_retention: metrics.mean_predicted_retention,
+        sample_count: metrics.sample_count,
+        log_loss: metrics.log_loss,
+        rmse: metrics.rmse,
+        sufficient_data: true,
+    })
+}
+
+fn weight_regularization_penalty(weights: &[f64; 34], strength: f64) -> f64 {
+    if strength <= 0.0 {
+        return 0.0;
+    }
+    let mut penalty = 0.0_f64;
+    for &idx in &TUNABLE_WEIGHT_INDICES {
+        let (min, max) = FSRS7_PARAM_BOUNDS[idx];
+        let span = (max - min).clamp(1.0, 20.0);
+        let delta = (weights[idx] - FSRS7_DEFAULT_WEIGHTS[idx]) / span;
+        penalty += delta * delta;
+    }
+    strength * penalty
+}
+
+/// Deterministically tune high-leverage FSRS-7 parameters via bounded coordinate descent with L2
+/// shrinkage toward `FSRS7_DEFAULT_WEIGHTS`.
+///
+/// Guarantees:
+/// - Returned weights strictly satisfy `clip_fsrs7_parameters` and `Fsrs7Scheduler::new`.
+/// - Zero randomness: identical logs and options always yield bit-identical weights.
+/// - Monotonic safety: `after.log_loss <= before.log_loss`.
+pub fn calibrate_personal_weights(
+    initial_weights: &[f64; 34],
+    logs: &[ReviewLogEntry],
+    options: WeightCalibrationOptions,
+) -> MwResult<PersonalWeightCalibration> {
+    if !initial_weights.iter().all(|w| w.is_finite()) {
+        return Err(MwError::InvalidArgument(
+            "initial_weights must contain 34 finite values".into(),
+        ));
+    }
+    if !options.regularization.is_finite() || options.regularization < 0.0 {
+        return Err(MwError::InvalidArgument(
+            "regularization must be finite and >= 0".into(),
+        ));
+    }
+
+    let start_weights = clip_fsrs7_parameters(initial_weights);
+    let grouped = group_review_logs(logs);
+    let start_algo = Fsrs7Algorithm::new(start_weights, FSRS7_MODEL_BOUNDS)?;
+    let before = evaluate_log_loss_grouped(&start_algo, &grouped)?;
+
+    if before.sample_count < options.min_samples.max(1) || options.max_iterations == 0 {
+        return Ok(PersonalWeightCalibration {
+            weights: start_weights,
+            after: before.clone(),
+            before,
+            iterations: 0,
+            improved: false,
+            sufficient_data: false,
+        });
+    }
+
+    let mut best_weights = start_weights;
+    let mut best_metrics = before.clone();
+    let mut best_objective =
+        best_metrics.log_loss + weight_regularization_penalty(&best_weights, options.regularization);
+    let mut iterations_run = 0usize;
+
+    for iter in 0..options.max_iterations {
+        iterations_run = iter + 1;
+        let step_scale = 0.12 * 0.5_f64.powi(iter as i32);
+        let mut iter_improved = false;
+
+        for &idx in &TUNABLE_WEIGHT_INDICES {
+            let (min, max) = FSRS7_PARAM_BOUNDS[idx];
+            let effective_span = (max - min).min(12.0);
+            let delta = (effective_span * step_scale).max(1e-4);
+
+            for dir in [1.0_f64, -1.0_f64] {
+                let mut candidate = best_weights;
+                candidate[idx] = round_to(candidate[idx] + dir * delta, 6);
+                let candidate = clip_fsrs7_parameters(&candidate);
+                if candidate == best_weights {
+                    continue;
+                }
+                let algo = Fsrs7Algorithm::new(candidate, FSRS7_MODEL_BOUNDS)?;
+                let metrics = evaluate_log_loss_grouped(&algo, &grouped)?;
+                let objective =
+                    metrics.log_loss + weight_regularization_penalty(&candidate, options.regularization);
+
+                if objective + 1e-7 < best_objective && metrics.log_loss <= best_metrics.log_loss + 1e-9 {
+                    best_weights = candidate;
+                    best_metrics = metrics;
+                    best_objective = objective;
+                    iter_improved = true;
+                }
+            }
+        }
+
+        if !iter_improved {
+            break;
+        }
+    }
+
+    if best_metrics.log_loss > before.log_loss {
+        return Ok(PersonalWeightCalibration {
+            weights: start_weights,
+            after: before.clone(),
+            before,
+            iterations: iterations_run,
+            improved: false,
+            sufficient_data: true,
+        });
+    }
+
+    let improved = best_weights != start_weights && best_metrics.log_loss + 1e-7 < before.log_loss;
+    Ok(PersonalWeightCalibration {
+        weights: best_weights,
+        before,
+        after: best_metrics,
+        iterations: iterations_run,
+        improved,
+        sufficient_data: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1512,5 +1863,133 @@ mod tests {
         assert_eq!(parse_step_unit_to_minutes("10m").unwrap(), 10.0);
         assert_eq!(parse_step_unit_to_minutes("2h").unwrap(), 120.0);
         assert_eq!(parse_step_unit_to_minutes("1d").unwrap(), MINUTES_PER_DAY);
+    }
+
+    #[test]
+    fn evaluate_log_loss_and_desired_retention_calibration_respond_to_recall_gap() {
+        let base_ms = 1_767_254_400_000_i64;
+        let day = 86_400_000_i64;
+
+        // Build 30 cards with frequent lapses at 2-day intervals (observed recall << predicted).
+        let mut forgetting_logs = Vec::new();
+        for i in 0..30 {
+            let cid = format!("forget-{i}");
+            forgetting_logs.push(ReviewLogEntry {
+                card_id: cid.clone(),
+                review_at_ms: base_ms,
+                rating: Rating::Good,
+            });
+            forgetting_logs.push(ReviewLogEntry {
+                card_id: cid,
+                review_at_ms: base_ms + 2 * day,
+                rating: if i % 5 == 0 {
+                    Rating::Good
+                } else {
+                    Rating::Again
+                },
+            });
+        }
+
+        let metrics = evaluate_log_loss(&FSRS7_DEFAULT_WEIGHTS, &forgetting_logs).unwrap();
+        assert_eq!(metrics.sample_count, 30);
+        assert!((metrics.observed_retention - 0.2).abs() < 1e-6);
+        assert!(metrics.mean_predicted_retention > 0.85);
+        assert!(metrics.retention_gap < -0.6);
+        assert!(metrics.log_loss > 1.0);
+
+        let cal_low = calibrate_desired_retention(&FSRS7_DEFAULT_WEIGHTS, &forgetting_logs, 0.9, 20)
+            .unwrap();
+        assert!(cal_low.sufficient_data);
+        assert!(
+            cal_low.recommended_desired_retention > 0.9,
+            "frequent forgetting should recommend higher desired_retention, got {}",
+            cal_low.recommended_desired_retention
+        );
+        assert!(cal_low.recommended_desired_retention <= CALIBRATION_RETENTION_MAX);
+
+        // Insufficient data preserves current desired_retention.
+        let cal_small =
+            calibrate_desired_retention(&FSRS7_DEFAULT_WEIGHTS, &forgetting_logs[..10], 0.9, 20)
+                .unwrap();
+        assert!(!cal_small.sufficient_data);
+        assert_eq!(cal_small.recommended_desired_retention, 0.9);
+
+        // Build 40 cards recalled reliably even after 30 days (observed recall >> predicted).
+        let mut strong_logs = Vec::new();
+        for i in 0..40 {
+            let cid = format!("strong-{i}");
+            strong_logs.push(ReviewLogEntry {
+                card_id: cid.clone(),
+                review_at_ms: base_ms,
+                rating: Rating::Good,
+            });
+            strong_logs.push(ReviewLogEntry {
+                card_id: cid,
+                review_at_ms: base_ms + 30 * day,
+                rating: Rating::Good,
+            });
+        }
+        let cal_high =
+            calibrate_desired_retention(&FSRS7_DEFAULT_WEIGHTS, &strong_logs, 0.9, 20).unwrap();
+        assert!(cal_high.sufficient_data);
+        assert!(
+            cal_high.recommended_desired_retention < 0.9,
+            "strong long-interval recall should allow lower desired_retention, got {}",
+            cal_high.recommended_desired_retention
+        );
+        assert!(cal_high.recommended_desired_retention >= CALIBRATION_RETENTION_MIN);
+    }
+
+    #[test]
+    fn calibrate_personal_weights_is_deterministic_valid_and_reduces_log_loss() {
+        let base_ms = 1_767_254_400_000_i64;
+        let day = 86_400_000_i64;
+        let mut logs = Vec::new();
+        for i in 0..35 {
+            let cid = format!("card-{i}");
+            logs.push(ReviewLogEntry {
+                card_id: cid.clone(),
+                review_at_ms: base_ms,
+                rating: Rating::Good,
+            });
+            logs.push(ReviewLogEntry {
+                card_id: cid.clone(),
+                review_at_ms: base_ms + 3 * day,
+                rating: if i % 4 == 0 {
+                    Rating::Good
+                } else {
+                    Rating::Again
+                },
+            });
+            logs.push(ReviewLogEntry {
+                card_id: cid,
+                review_at_ms: base_ms + 6 * day,
+                rating: if i % 2 == 0 {
+                    Rating::Good
+                } else {
+                    Rating::Again
+                },
+            });
+        }
+
+        let opts = WeightCalibrationOptions::default();
+        let first = calibrate_personal_weights(&FSRS7_DEFAULT_WEIGHTS, &logs, opts).unwrap();
+        let second = calibrate_personal_weights(&FSRS7_DEFAULT_WEIGHTS, &logs, opts).unwrap();
+
+        assert_eq!(first, second, "calibration must be 100% deterministic");
+        assert!(first.sufficient_data);
+        assert!(first.improved);
+        assert!(first.after.log_loss < first.before.log_loss);
+        assert_eq!(first.weights, clip_fsrs7_parameters(&first.weights));
+
+        // Tuned weights must construct a valid scheduler cleanly.
+        let tuned_scheduler = Fsrs7Scheduler::new(Fsrs7Config {
+            weights: first.weights,
+            ..Fsrs7Config::default()
+        })
+        .unwrap();
+        let card = tuned_scheduler.new_card(base_ms, Some("check".into()));
+        let review = tuned_scheduler.review(&card, base_ms, Rating::Good).unwrap();
+        assert!(review.next_card.stability > 0.0);
     }
 }

@@ -276,6 +276,12 @@ describe('QuickInk config & customizable radial ring', () => {
     dispatchPen(surface, 'pointermove', 160, 110, 0.7);
     dispatchPen(surface, 'pointerup', 160, 110, 0);
 
+    // Assign OCR action to slot 1 via settings, then trigger it from the radial menu
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByTestId('radial-editor-slot-1'));
+    fireEvent.click(screen.getByTestId('action-chip-ocr-copy-hide'));
+    fireEvent.click(screen.getByRole('button', { name: '关闭设置' }));
+
     fireEvent.keyDown(window, { key: 'Tab' });
     fireEvent.keyUp(window, { key: 'Tab' });
     const radial = await screen.findByTestId('quick-ink-radial-menu');
@@ -309,9 +315,6 @@ describe('QuickInk config & customizable radial ring', () => {
     const saveSpy = vi
       .spyOn(nativeBridge, 'savePng')
       .mockResolvedValue({ path: 'QuickInk-test.png' });
-    const pinSpy = vi
-      .spyOn(nativeBridge, 'setPinned')
-      .mockResolvedValue(undefined);
 
     render(<App />);
     await act(async () => {});
@@ -324,17 +327,16 @@ describe('QuickInk config & customizable radial ring', () => {
     fireEvent.click(screen.getByRole('button', { name: '橡皮' }));
     fireEvent.click(screen.getByRole('button', { name: '墨黑' }));
 
-    // Lock pill button is removed since tablet auto-lock is always on
+    // Lock pill button and floating pin button are removed
     expect(screen.queryByText('已锁区')).toBeNull();
     expect(screen.queryByText(DEFAULT_CONFIG.hotkey.label)).toBeNull();
+    expect(screen.queryByRole('button', { name: '保持窗口显示' })).toBeNull();
 
     // Cycle paper template via top-bar button (default is grid)
-    fireEvent.click(screen.getByRole('button', { name: '纸面：网格' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: '切换纸面（当前：网格）' }),
+    );
     expect(await screen.findByText('纸面：横线')).toBeTruthy();
-
-    // Pin window button calls nativeBridge.setPinned
-    fireEvent.click(screen.getByRole('button', { name: '保持窗口显示' }));
-    expect(pinSpy).toHaveBeenCalledWith(true);
 
     // Draw, undo, redo, save via settings/custom slot or clear via toolbar
     const stage = screen.getByTestId('quick-ink-stage');
@@ -359,7 +361,7 @@ describe('QuickInk config & customizable radial ring', () => {
     const radial = await screen.findByTestId('quick-ink-radial-menu');
     fireEvent.click(radial.querySelector('[data-radial-action="save-png"]')!);
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText('已保存 PNG 到桌面')).toBeTruthy();
+    expect(await screen.findByText('已下载 PNG')).toBeTruthy();
 
     // Clear canvas via toolbar button
     fireEvent.click(screen.getByRole('button', { name: /清空画布/ }));
@@ -442,7 +444,7 @@ describe('QuickInk screen annotation & underlay fading', () => {
     expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.8);
   });
 
-  it('captures screen, fades/toggles underlay, exports by visibility, and restores floating doc on Escape', async () => {
+  it('captures screen, switches between semi-transparent and opaque underlay, exports by visibility, and exits on Escape or close', async () => {
     const captureData = {
       dataUrl: 'data:image/png;base64,SCREEN_DATA',
       width: 1440,
@@ -456,31 +458,33 @@ describe('QuickInk screen annotation & underlay fading', () => {
     const exitSpy = vi
       .spyOn(nativeBridge, 'exitScreenMode')
       .mockResolvedValue(undefined);
+    const hideSpy = vi
+      .spyOn(nativeBridge, 'hideWindow')
+      .mockResolvedValue(undefined);
     const copySpy = vi
       .spyOn(nativeBridge, 'copyPng')
       .mockResolvedValue(undefined);
 
     render(<App />);
 
-    // Draw a scratch stroke on the normal floating canvas
-    const stage = screen.getByTestId('quick-ink-stage');
-    const surface = stage.querySelector(
-      '[data-testid="ink-surface"]',
-    ) as HTMLElement;
-    dispatchPen(surface, 'pointerdown', 40, 40, 0.6);
-    dispatchPen(surface, 'pointermove', 160, 110, 0.7);
-    dispatchPen(surface, 'pointerup', 160, 110, 0);
-
     // Enter screen annotation mode
     fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
     await waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1));
 
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
     const underlay = (await screen.findByTestId(
       'quick-ink-screen-underlay',
     )) as HTMLImageElement;
     expect(underlay.dataset.visible).toBe('true');
     expect(underlay.style.opacity).toBe('0.4');
-    expect(screen.getByText('40%')).toBeTruthy();
+    expect(screen.queryByLabelText('截图透明度')).toBeNull();
+    const semiBtn = screen.getByRole('button', { name: '半透明' });
+    const opaqueBtn = screen.getByRole('button', { name: '不透明' });
+    expect(semiBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(opaqueBtn.getAttribute('aria-pressed')).toBe('false');
     expect(
       screen
         .getByTestId('quick-ink-screen-underlay')
@@ -501,13 +505,14 @@ describe('QuickInk screen annotation & underlay fading', () => {
         .disabled,
     ).toBe(true);
 
-    // Fade the screenshot down to 35%
-    const slider = screen.getByLabelText('截图透明度') as HTMLInputElement;
-    fireEvent.change(slider, { target: { value: '0.35' } });
-    expect(underlay.style.opacity).toBe('0.35');
-    expect(screen.getByText('35%')).toBeTruthy();
+    // Switch quickly to opaque canvas (hides screenshot behind solid paper) via button
+    fireEvent.click(opaqueBtn);
+    expect(underlay.dataset.visible).toBe('false');
+    expect(underlay.style.opacity).toBe('0');
+    expect(opaqueBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(semiBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // Draw an annotation stroke and copy while screenshot is visible -> composites at 0.35 alpha
+    // Draw an annotation stroke and copy while opaque -> strokes-only export (no drawImage)
     dispatchPen(surface, 'pointerdown', 80, 90, 0.6);
     dispatchPen(surface, 'pointermove', 220, 150, 0.7);
     dispatchPen(surface, 'pointerup', 220, 150, 0);
@@ -516,49 +521,51 @@ describe('QuickInk screen annotation & underlay fading', () => {
     canvasMocks.drawImageAlphas.length = 0;
     fireEvent.keyDown(window, { key: 'c', metaKey: true });
     await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(1));
-    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
-    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.35);
+    expect(canvasMocks.drawImageSpy).not.toHaveBeenCalled();
 
-    // Hide screenshot with H key -> underlay fades to 0
+    // Toggle back to semi-transparent with O key -> composites at 0.4 alpha
+    fireEvent.keyDown(window, { key: 'o' });
+    expect(underlay.dataset.visible).toBe('true');
+    expect(underlay.style.opacity).toBe('0.4');
+    expect(semiBtn.getAttribute('aria-pressed')).toBe('true');
+
+    canvasMocks.drawImageSpy.mockClear();
+    canvasMocks.drawImageAlphas.length = 0;
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(2));
+    expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.4);
+
+    // Toggle to opaque with H key and back to semi-transparent with H
     fireEvent.keyDown(window, { key: 'h' });
     expect(underlay.dataset.visible).toBe('false');
     expect(underlay.style.opacity).toBe('0');
-    expect(screen.getByText('0%')).toBeTruthy();
-
-    // Copy while screenshot is hidden -> strokes-only export (no drawImage)
-    canvasMocks.drawImageSpy.mockClear();
-    fireEvent.keyDown(window, { key: 'c', metaKey: true });
-    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(2));
-    expect(canvasMocks.drawImageSpy).not.toHaveBeenCalled();
-
-    // Show screenshot again with H -> remembers previous 35% opacity
     fireEvent.keyDown(window, { key: 'h' });
     expect(underlay.dataset.visible).toBe('true');
-    expect(underlay.style.opacity).toBe('0.35');
+    expect(underlay.style.opacity).toBe('0.4');
 
-    // Drag slider all the way to 0 -> hides screenshot; H restores 35%
-    fireEvent.change(slider, { target: { value: '0' } });
-    expect(underlay.dataset.visible).toBe('false');
-    fireEvent.keyDown(window, { key: 'h' });
-    expect(underlay.style.opacity).toBe('0.35');
-
-    // Exit screen annotation mode via Escape -> copies composite to clipboard, hides, and restores floating strokes
-    const hideSpy = vi
-      .spyOn(nativeBridge, 'hideWindow')
-      .mockResolvedValue(undefined);
+    // Exit screen annotation mode via Escape -> copies composite to clipboard, hides, and clears strokes
     canvasMocks.drawImageSpy.mockClear();
     canvasMocks.drawImageAlphas.length = 0;
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(3));
     expect(canvasMocks.drawImageSpy).toHaveBeenCalledTimes(1);
-    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.35);
+    expect(canvasMocks.drawImageAlphas[0]).toBeCloseTo(0.4);
     await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(exitSpy).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
     expect(
       (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
         .disabled,
-    ).toBe(false);
+    ).toBe(true);
+
+    // Re-enter and close via X button -> hides without copying
+    fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
+    await screen.findByTestId('quick-ink-screen-underlay');
+    fireEvent.click(screen.getByRole('button', { name: '退出屏幕批注' }));
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(exitSpy).toHaveBeenCalledTimes(2));
+    expect(copySpy).toHaveBeenCalledTimes(3);
   });
 
   it('shows an error toast when screen capture fails', async () => {
@@ -569,6 +576,79 @@ describe('QuickInk screen annotation & underlay fading', () => {
     fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
     expect(await screen.findByText('需要「屏幕录制」权限')).toBeTruthy();
     expect(screen.queryByTestId('quick-ink-screen-underlay')).toBeNull();
+  });
+
+  it('snapshots non-empty dismissed annotation and restores it without being overwritten by empty dismiss', async () => {
+    const captureData = {
+      dataUrl: 'quickink://app/capture/test-1.png',
+      width: 1440,
+      height: 900,
+      pixelWidth: 2880,
+      pixelHeight: 1800,
+    };
+    const captureSpy = vi
+      .spyOn(nativeBridge, 'captureScreen')
+      .mockResolvedValue(captureData);
+    const hideSpy = vi
+      .spyOn(nativeBridge, 'hideWindow')
+      .mockResolvedValue(undefined);
+    vi.spyOn(nativeBridge, 'exitScreenMode').mockResolvedValue(undefined);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
+    await screen.findByTestId('quick-ink-screen-underlay');
+
+    // Switch to opaque mode and draw a stroke, then close via X
+    fireEvent.click(screen.getByRole('button', { name: '不透明' }));
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+    dispatchPen(surface, 'pointerdown', 60, 60, 0.6);
+    dispatchPen(surface, 'pointermove', 180, 130, 0.7);
+    dispatchPen(surface, 'pointerup', 180, 130, 0);
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '退出屏幕批注' }));
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledWith(true));
+
+    // Open and close an empty capture; it must NOT overwrite the saved snapshot
+    captureSpy.mockResolvedValue({
+      ...captureData,
+      dataUrl: 'quickink://app/capture/test-2.png',
+    });
+    fireEvent.click(screen.getByRole('button', { name: '屏幕批注' }));
+    await screen.findByTestId('quick-ink-screen-underlay');
+    fireEvent.click(screen.getByRole('button', { name: '退出屏幕批注' }));
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledWith(false));
+
+    // Restore last non-empty annotation via native event
+    act(() => {
+      window.__quickInkEmit?.('restoreLastAnnotation', {
+        dataUrl: 'quickink://app/capture/test-1.png',
+      });
+    });
+
+    const restored = (await screen.findByTestId(
+      'quick-ink-screen-underlay',
+    )) as HTMLImageElement;
+    expect(restored.getAttribute('src')).toBe(
+      'quickink://app/capture/test-1.png',
+    );
+    expect(restored.dataset.visible).toBe('false');
+    expect(
+      screen
+        .getByRole('button', { name: '不透明' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(await screen.findByText('已恢复上次批注')).toBeTruthy();
   });
 });
 
@@ -678,8 +758,8 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
       '[data-testid="ink-surface"]',
     ) as HTMLElement;
 
-    // Upper barrel button (middle-click): down -> fast flick left-up (slot 6 = pen-red) -> up
-    // Default 8 slots: index 0 = top (copy-image-hide), index 6 = left (-90 - 90 = left = pen-red)
+    // Upper barrel button (middle-click): down -> fast flick down (slot 3 = pen-red) -> up
+    // Default 6 slots: index 0 = top (copy-image-hide), 1..3 = colors, 4..5 = eraser/select
     act(() => {
       const down = new MouseEvent('pointerdown', {
         bubbles: true,
@@ -698,8 +778,8 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
       const move = new MouseEvent('pointermove', {
         bubbles: true,
         cancelable: true,
-        clientX: 170,
-        clientY: 200,
+        clientX: 240,
+        clientY: 260,
         button: 0,
         buttons: 4,
       });
@@ -712,8 +792,8 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
       const up = new MouseEvent('pointerup', {
         bubbles: true,
         cancelable: true,
-        clientX: 170,
-        clientY: 200,
+        clientX: 240,
+        clientY: 260,
         button: 1,
         buttons: 0,
       });
@@ -735,5 +815,217 @@ describe('QuickInk stylus barrel buttons & flick radial selection', () => {
         .getByRole('button', { name: '批注红' })
         .getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  it('includes box-select in the default 6-slot radial menu without OCR or undo, moves strokes with pen, clears on Escape, and deletes on Backspace', async () => {
+    render(<App />);
+    await act(async () => {});
+    const stage = screen.getByTestId('quick-ink-stage');
+    const surface = stage.querySelector(
+      '[data-testid="ink-surface"]',
+    ) as HTMLElement;
+
+    // Draw a stroke on the canvas
+    dispatchPen(surface, 'pointerdown', 60, 60, 0.6);
+    dispatchPen(surface, 'pointermove', 120, 100, 0.7);
+    dispatchPen(surface, 'pointerup', 120, 100, 0);
+
+    // Open pinned radial menu: OCR & Undo removed, 框选 present
+    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyUp(window, { key: 'Tab' });
+    const radial = await screen.findByTestId('quick-ink-radial-menu');
+    expect(radial.querySelectorAll('[role="menuitem"]')).toHaveLength(6);
+    expect(
+      radial.querySelector('[data-radial-action="ocr-copy-hide"]'),
+    ).toBeNull();
+    expect(radial.querySelector('[data-radial-action="undo"]')).toBeNull();
+    const selectBtn = radial.querySelector('[data-radial-action="select"]');
+    expect(selectBtn).toBeTruthy();
+    fireEvent.click(selectBtn!);
+    expect(
+      screen.getByRole('button', { name: '框选' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Box-select the stroke and drag it to a new position
+    dispatchPen(surface, 'pointerdown', 40, 40, 0.5);
+    dispatchPen(surface, 'pointermove', 140, 120, 0.5);
+    dispatchPen(surface, 'pointerup', 140, 120, 0);
+
+    dispatchPen(surface, 'pointerdown', 90, 80, 0.5);
+    dispatchPen(surface, 'pointermove', 220, 160, 0.5);
+    dispatchPen(surface, 'pointerup', 220, 160, 0);
+
+    // Escape clears selection without hiding QuickInk window
+    const hideSpy = vi
+      .spyOn(nativeBridge, 'hideWindow')
+      .mockResolvedValue(undefined);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(hideSpy).not.toHaveBeenCalled();
+
+    // Re-select at moved coordinates (old spot no longer hits) and delete via Backspace
+    dispatchPen(surface, 'pointerdown', 180, 130, 0.5);
+    dispatchPen(surface, 'pointermove', 280, 210, 0.5);
+    dispatchPen(surface, 'pointerup', 280, 210, 0);
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Undo restores the deleted stroke
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('pastes plain text onto the canvas and enables copy/clear even without strokes', async () => {
+    const copySpy = vi
+      .spyOn(nativeBridge, 'copyPng')
+      .mockResolvedValue(undefined);
+    render(<App />);
+    await act(async () => {});
+
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    const pasteEvent = new Event('paste', {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        getData: (type: string) =>
+          type === 'text/plain' ? '函数在闭区间连续' : '',
+      },
+    });
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    fireEvent.keyDown(window, { key: 'c', metaKey: true });
+    await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(1));
+
+    // Undo removes pasted text and disables Clear again
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    expect(
+      (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('shows contextual selection bar to resize, recolor, duplicate, and delete pasted text', async () => {
+    render(<App />);
+    await act(async () => {});
+    fireEvent.keyDown(window, { key: 'v' });
+
+    const pasteEvent = new Event('paste', {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        getData: (type: string) =>
+          type === 'text/plain' ? '线性代数特征值' : '',
+      },
+    });
+    act(() => {
+      window.dispatchEvent(pasteEvent);
+    });
+
+    const bar = await screen.findByTestId('ink-selection-bar');
+    expect(bar).toBeTruthy();
+    fireEvent.click(bar.querySelector('[aria-label="放大"]')!);
+    fireEvent.click(bar.querySelector('[aria-label="缩小"]')!);
+    fireEvent.click(bar.querySelector('[aria-label="改为推演蓝"]')!);
+    fireEvent.click(bar.querySelector('[aria-label="复制一份"]')!);
+    fireEvent.click(bar.querySelector('[aria-label="删除选区"]')!);
+  });
+
+  it('pastes clipboard images onto the canvas, enables copy/clear, and supports undo', async () => {
+    class MockImage {
+      complete = true;
+      naturalWidth = 400;
+      naturalHeight = 300;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      get src() {
+        return this._src;
+      }
+      set src(value: string) {
+        this._src = value;
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+    try {
+      const copySpy = vi
+        .spyOn(nativeBridge, 'copyPng')
+        .mockResolvedValue(undefined);
+      render(<App />);
+      await act(async () => {});
+
+      expect(
+        (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const imageFile = new File([pngBytes], 'clip.png', { type: 'image/png' });
+      const pasteEvent = new Event('paste', {
+        bubbles: true,
+        cancelable: true,
+      }) as ClipboardEvent;
+      Object.defineProperty(pasteEvent, 'clipboardData', {
+        value: {
+          items: [
+            {
+              kind: 'file',
+              type: 'image/png',
+              getAsFile: () => imageFile,
+            },
+          ],
+          files: [imageFile],
+          getData: () => '',
+        },
+      });
+      act(() => {
+        window.dispatchEvent(pasteEvent);
+      });
+
+      expect(pasteEvent.defaultPrevented).toBe(true);
+      await waitFor(() =>
+        expect(
+          (
+            screen.getByRole('button', {
+              name: '清空画布',
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
+      expect(await screen.findByTestId('ink-selection-bar')).toBeTruthy();
+
+      fireEvent.keyDown(window, { key: 'c', metaKey: true });
+      await waitFor(() => expect(copySpy).toHaveBeenCalledTimes(1));
+
+      // Undo removes pasted image and disables Clear again
+      fireEvent.keyDown(window, { key: 'z', metaKey: true });
+      expect(
+        (screen.getByRole('button', { name: '清空画布' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

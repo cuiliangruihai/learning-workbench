@@ -1,4 +1,5 @@
 import {
+  BoxSelect,
   Check,
   ClipboardCopy,
   Copy,
@@ -37,6 +38,8 @@ export function renderQuickInkActionIcon(id: QuickInkActionId, size = 15) {
       return <Highlighter size={Math.max(10, size - 4)} aria-hidden="true" />;
     case 'eraser':
       return <Eraser size={size} aria-hidden="true" />;
+    case 'select':
+      return <BoxSelect size={size} aria-hidden="true" />;
     case 'undo':
       return <Undo2 size={size} aria-hidden="true" />;
     case 'redo':

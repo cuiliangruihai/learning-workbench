@@ -944,12 +944,18 @@ class FrontmatterPillWidget extends WidgetType {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "mw-cm-frontmatter-pill";
-    btn.textContent = this.propCount > 0 ? `属性 (${this.propCount})` : "属性";
-    btn.title = "点击编辑 YAML frontmatter";
-    btn.addEventListener("mousedown", (ev) => {
-      ev.preventDefault();
+    btn.textContent = this.propCount > 0 ? `笔记属性（${this.propCount}）` : "笔记属性";
+    btn.title = "编辑属性源码";
+    const focusFrontmatter = () => {
       view.dispatch({ selection: { anchor: resolveWidgetPos(view, btn, this.from, 4) } });
       view.focus();
+    };
+    btn.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      focusFrontmatter();
+    });
+    btn.addEventListener("click", (ev) => {
+      if (ev.detail === 0) focusFrontmatter();
     });
     return btn;
   }

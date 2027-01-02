@@ -1,10 +1,14 @@
+import { drawImageItem } from './image';
 import { getInkPalette } from './palette';
 import { drawPaper, drawStroke, fillStrokeShape } from './renderer';
+import { drawTextItem } from './text';
 import type {
   InkDocumentV1,
+  InkImageItem,
   InkPage,
   InkPaperTemplate,
   InkStroke,
+  InkTextItem,
   InkTheme,
 } from './types';
 
@@ -25,10 +29,31 @@ export interface ExportInkPngResult {
   height: number;
 }
 
+/** Release temporary export surfaces immediately, even if WebKit rejects the readback. */
+export function encodeAndReleasePng(
+  canvas: HTMLCanvasElement,
+): ExportInkPngResult {
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    return { dataUrl, base64, width: canvas.width, height: canvas.height };
+  } finally {
+    canvas.width = 0;
+  }
+}
+
 export function computeStrokesBounds(
   strokes: readonly InkStroke[],
+  texts?: readonly InkTextItem[],
+  images?: readonly InkImageItem[],
 ): [number, number, number, number] | null {
-  if (strokes.length === 0) return null;
+  if (
+    strokes.length === 0 &&
+    (!texts || texts.length === 0) &&
+    (!images || images.length === 0)
+  ) {
+    return null;
+  }
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -39,8 +64,28 @@ export function computeStrokesBounds(
     if (stroke.bbox[2] > maxX) maxX = stroke.bbox[2];
     if (stroke.bbox[3] > maxY) maxY = stroke.bbox[3];
   }
+  for (const item of texts ?? []) {
+    if (item.bbox[0] < minX) minX = item.bbox[0];
+    if (item.bbox[1] < minY) minY = item.bbox[1];
+    if (item.bbox[2] > maxX) maxX = item.bbox[2];
+    if (item.bbox[3] > maxY) maxY = item.bbox[3];
+  }
+  for (const item of images ?? []) {
+    if (item.bbox[0] < minX) minX = item.bbox[0];
+    if (item.bbox[1] < minY) minY = item.bbox[1];
+    if (item.bbox[2] > maxX) maxX = item.bbox[2];
+    if (item.bbox[3] > maxY) maxY = item.bbox[3];
+  }
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
   return [minX, minY, maxX, maxY];
+}
+
+function pageHasContent(page: InkPage): boolean {
+  return (
+    page.strokes.length > 0 ||
+    (page.texts?.length ?? 0) > 0 ||
+    (page.images?.length ?? 0) > 0
+  );
 }
 
 function resolveTargetPage(
@@ -50,9 +95,9 @@ function resolveTargetPage(
   const requested = pageId
     ? doc.pages.find((p) => p.id === pageId)
     : doc.pages.find((p) => p.id === doc.activePageId);
-  if (requested && requested.strokes.length > 0) return requested;
+  if (requested && pageHasContent(requested)) return requested;
   if (!pageId) {
-    const nonEmpty = doc.pages.find((p) => p.strokes.length > 0);
+    const nonEmpty = doc.pages.find(pageHasContent);
     if (nonEmpty) return nonEmpty;
   }
   return requested ?? doc.pages[0] ?? null;
@@ -67,9 +112,9 @@ export function exportInkDocumentToPng(
   options: ExportInkPngOptions,
 ): ExportInkPngResult | null {
   const page = resolveTargetPage(doc, options.pageId);
-  if (!page || page.strokes.length === 0) return null;
+  if (!page || !pageHasContent(page)) return null;
 
-  const bounds = computeStrokesBounds(page.strokes);
+  const bounds = computeStrokesBounds(page.strokes, page.texts, page.images);
   if (!bounds) return null;
 
   const padding = Math.max(4, options.padding ?? 24);
@@ -134,15 +179,18 @@ export function exportInkDocumentToPng(
     -worldLeft * clampScale,
     -worldTop * clampScale,
   );
+  for (const item of page.images ?? []) {
+    drawImageItem(ctx, item);
+  }
+  for (const item of page.texts ?? []) {
+    drawTextItem(ctx, item, options.theme);
+  }
   for (const stroke of page.strokes) {
     drawStroke(ctx, stroke, options.theme);
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  const dataUrl = canvas.toDataURL('image/png');
-  const comma = dataUrl.indexOf(',');
-  const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  return { dataUrl, base64, width: pixelWidth, height: pixelHeight };
+  return encodeAndReleasePng(canvas);
 }
 
 /**
@@ -188,8 +236,5 @@ export function exportStrokesToOcrPng(
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  const dataUrl = canvas.toDataURL('image/png');
-  const comma = dataUrl.indexOf(',');
-  const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  return { dataUrl, base64, width: pixelWidth, height: pixelHeight };
+  return encodeAndReleasePng(canvas);
 }

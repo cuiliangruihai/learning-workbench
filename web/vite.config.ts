@@ -1,12 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
-
-import { createHandler } from "../server/index.mjs";
+import { lucideDirectImports } from "../scripts/vite-lucide-direct.mjs";
 
 export default defineConfig(({ mode }) => ({
   base: mode === "markdown" ? "./" : "/",
   plugins: [
+    lucideDirectImports(),
     react(),
     {
       name: "katex-woff2-only",
@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => ({
     {
       name: "learning-workbench-api",
       async configureServer(server) {
+        const { createHandler } = await import("../server/index.mjs");
         const handle = await createHandler({
           enableOtd: process.env.WORKBENCH_OTD_DISABLED !== "1",
         });
@@ -64,10 +65,20 @@ export default defineConfig(({ mode }) => ({
     },
   },
   clearScreen: false,
+  optimizeDeps: {
+    exclude: ["lucide-react"],
+    entries: ["index.html", "editor.html", "terminal.html"],
+  },
   server: {
     host: "127.0.0.1",
     port: 1420,
     strictPort: true,
+    warmup: {
+      clientFiles: ["./src/main.tsx", "./src/App.tsx", "./src/home/HomeView.tsx"],
+    },
+    watch: {
+      ignored: ["**/dist/**", "**/coverage/**"],
+    },
     fs: {
       allow: [
         import.meta.dirname,

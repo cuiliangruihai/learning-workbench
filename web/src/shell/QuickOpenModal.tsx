@@ -1,6 +1,7 @@
 import React, { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { queryLenBucket, smallCountBucket, trackEvent } from "@/analytics";
+import { isCoarsePointer } from "@/design-system";
 import type { WorkbenchBackend } from "@/contracts/ipc";
 import type { SearchHit, VaultStats } from "@/contracts/types";
 
@@ -27,6 +28,7 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
   const pending = status === "pending";
   const selected = pending ? undefined : hits[index];
   const listId = useId();
+  const modalRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
   const activeRef = useRef<HTMLButtonElement>(null);
@@ -63,7 +65,11 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
     }
     openedAtRef.current = performance.now();
     const previous = document.activeElement;
-    inputRef.current?.focus();
+    if (isCoarsePointer()) {
+      modalRef.current?.focus({ preventScroll: true });
+    } else {
+      inputRef.current?.focus();
+    }
     return () => {
       if (openedAtRef.current !== null && previous instanceof HTMLElement) {
         previous.focus({ preventScroll: true });
@@ -129,17 +135,22 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
   if (!open) return null;
 
   return (
-    <div
-      className="mw-modal-backdrop"
-      onClick={onDismiss}
-      role="dialog"
-      aria-modal="true"
-      aria-label="快速切换笔记"
-    >
+    <div className="mw-modal-backdrop" onClick={onDismiss}>
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="mw-quick-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="快速切换笔记"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            onDismiss();
+            return;
+          }
           if (e.key !== "Tab") return;
           e.preventDefault();
           if (e.target === inputRef.current && retryRef.current) retryRef.current.focus();
@@ -150,7 +161,8 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
           <Search size={15} className="mw-quick-input-icon" aria-hidden="true" />
           <input
             ref={inputRef}
-            type="text"
+            type="search"
+            enterKeyHint="search"
             role="combobox"
             aria-label="搜索笔记"
             aria-autocomplete="list"
@@ -179,7 +191,15 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
               }
             }}
           />
-          <kbd className="mw-kbd-hint">Esc</kbd>
+          <button
+            type="button"
+            tabIndex={-1}
+            className="mw-quick-close-btn"
+            aria-label="关闭快速切换"
+            onClick={onDismiss}
+          >
+            <kbd className="mw-kbd-hint">Esc</kbd>
+          </button>
         </div>
         <div
           className="mw-quick-list"
@@ -207,10 +227,10 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
           ))}
         </div>
         {!vaultStats ? (
-          <p className="mw-muted mw-pad">请先打开笔记目录</p>
+          <p className="mw-muted mw-pad">尚未打开笔记目录</p>
         ) : status === "failed" ? (
           <p className="mw-muted mw-pad" role="alert">
-            搜索失败
+            搜索笔记失败。{" "}
             <button
               ref={retryRef}
               type="button"
@@ -226,7 +246,7 @@ export const QuickOpenModal = React.memo(function QuickOpenModal({
         ) : (
           hits.length === 0 && (
             <p className="mw-muted mw-pad" role="status">
-              {pending ? "搜索中…" : "没有找到匹配结果"}
+              {pending ? "搜索中…" : "没有匹配的笔记"}
             </p>
           )
         )}

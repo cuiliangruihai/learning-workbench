@@ -2,8 +2,10 @@ mod support;
 
 use mw_core::{MwError, VaultPath};
 use mw_learn::fsrs7::{
+    calibrate_desired_retention, calibrate_personal_weights, evaluate_log_loss,
     format_interval_label, format_iso_utc_ms, parse_iso_utc_ms, CardState, Fsrs7Config,
-    Fsrs7Scheduler, ParsedSchedule, Rating,
+    Fsrs7Scheduler, ParsedSchedule, Rating, ReviewLogEntry, WeightCalibrationOptions,
+    FSRS7_DEFAULT_WEIGHTS,
 };
 use mw_learn::sr_md_store::{
     format_fsrs7_schedule, format_parsed_schedule, generate_sr_block_id,
@@ -681,4 +683,73 @@ fn preview_is_monotonic_and_multi_card_and_note_schedules_round_trip() {
         SrMdStore::load_from_str("```json\n{\"version\":1,\"cards\":{},\"notes\":{}}\n", None),
         Err(MwError::CorruptData(_))
     ));
+}
+
+#[test]
+fn golden_corpus_calibration_and_cross_runtime_reference_vectors_match_exactly() {
+    let raw = fs::read_to_string(fixture_path()).expect("read fsrs7_golden_1050.json");
+    let fixture: GoldenFixture = serde_json::from_str(&raw).expect("parse golden json");
+
+    // Verify exact multi-step lapse vector shared with Node FSRS-7 runtime (`golden-card-16`).
+    let card16 = fixture
+        .cases
+        .iter()
+        .find(|c| c.card_id == "golden-card-16")
+        .expect("golden-card-16 present");
+    let scheduler = Fsrs7Scheduler::new(Fsrs7Config {
+        desired_retention: card16.desired_retention,
+        maximum_interval: card16.maximum_interval,
+        ..Fsrs7Config::default()
+    })
+    .unwrap();
+    let mut state = scheduler.new_card(card16.init_now_ms, Some(card16.card_id.clone()));
+    for step in &card16.steps {
+        let out = scheduler
+            .review(&state, step.now_ms, Rating::from_u8(step.grade).unwrap())
+            .unwrap();
+        assert!((out.next_card.stability - step.expected.stability).abs() < 1e-6);
+        assert!((out.next_card.stability_fast - step.expected.stability_fast).abs() < 1e-6);
+        assert!((out.next_card.difficulty - step.expected.difficulty).abs() < 1e-6);
+        assert!((out.next_card.due_at_ms - step.expected.due_ms).abs() <= 2);
+        state = out.next_card;
+    }
+
+    // Convert the entire 1,050-transition golden corpus into ReviewLogEntry records and verify
+    // log-loss evaluation, desired retention calibration, and deterministic weight calibration.
+    let mut logs = Vec::with_capacity(fixture.total_transitions);
+    for case in &fixture.cases {
+        for step in &case.steps {
+            logs.push(ReviewLogEntry {
+                card_id: case.card_id.clone(),
+                review_at_ms: step.now_ms,
+                rating: Rating::from_u8(step.grade).unwrap(),
+            });
+        }
+    }
+
+    let metrics = evaluate_log_loss(&FSRS7_DEFAULT_WEIGHTS, &logs).unwrap();
+    assert_eq!(metrics.sample_count, fixture.total_transitions - fixture.cases.len());
+    assert!(metrics.log_loss.is_finite() && metrics.log_loss > 0.0);
+    assert!(metrics.rmse.is_finite() && metrics.rmse >= 0.0 && metrics.rmse <= 1.0);
+    assert!(metrics.observed_retention > 0.0 && metrics.observed_retention < 1.0);
+
+    let dr_cal = calibrate_desired_retention(&FSRS7_DEFAULT_WEIGHTS, &logs, 0.9, 20).unwrap();
+    assert!(dr_cal.sufficient_data);
+    assert!(
+        dr_cal.recommended_desired_retention >= 0.75
+            && dr_cal.recommended_desired_retention <= 0.96
+    );
+
+    let w_cal = calibrate_personal_weights(
+        &FSRS7_DEFAULT_WEIGHTS,
+        &logs,
+        WeightCalibrationOptions {
+            min_samples: 20,
+            max_iterations: 4,
+            regularization: 1e-3,
+        },
+    )
+    .unwrap();
+    assert!(w_cal.sufficient_data);
+    assert!(w_cal.after.log_loss <= w_cal.before.log_loss + 1e-9);
 }

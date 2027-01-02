@@ -22,12 +22,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { classifyErrorKind, smallCountBucket, trackEvent, trackException } from "@/analytics";
+import { isInteractiveTarget } from "@/design-system";
 import { getFrontendAdapter } from "../adapters";
 import { ChoiceRenderer, JudgeRenderer } from "../adapters/ChoiceJudgeRenderers";
 import { FillRenderer } from "../adapters/FillRenderer";
 import { QaMainRenderer, QaWorkspaceRenderer } from "../adapters/QaRenderer";
 import type { AdapterRenderProps } from "../adapters/types";
-import { practiceApi } from "../api";
+import { formatPracticeError, practiceApi } from "../api";
 import { formatDuration, formatRelativeTime, KIND_LABELS } from "../labels";
 import {
   clampSplitRatio,
@@ -54,6 +55,7 @@ import type { ProgressUpdate } from "../usePractice";
 import { MISTAKE_REASONS } from "../types";
 import { InkSnapshotPreview } from "./InkSnapshotPreview";
 import { MathInkBoard, type MathInkBoardHandle } from "./MathInkBoard";
+import { postStudyContext } from "./ProposalInbox";
 import { RichText } from "./RichText";
 import { useHandwrittenChoice } from "./useHandwrittenChoice";
 
@@ -504,6 +506,16 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     setDraftSketch(prog?.draftSketch || "");
   }, [current?.id, index, flushPendingTextDraft]);
 
+  useEffect(() => {
+    if (finished || !current) return;
+    void postStudyContext({
+      source,
+      view: "practice",
+      questionId: current.id,
+      phase: revealed || gradedOutcome ? "reviewing" : "answering",
+    });
+  }, [current, finished, gradedOutcome, revealed, source]);
+
   const handleDraftTextChange = useCallback(
     (nextText: string) => {
       setDraftText(nextText);
@@ -616,6 +628,9 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     }
   }, [index, queue.length, switchToIndex, finishSession]);
 
+  const submittingAttemptRef = useRef(false);
+  const bulkEnqueuingRef = useRef(false);
+
   const commitAttempt = useCallback(
     async (params: {
       outcome: Outcome;
@@ -624,7 +639,8 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       grade?: GradeResult;
       autoAdvance?: boolean;
     }) => {
-      if (!current) return;
+      if (!current || submittingAttemptRef.current) return;
+      submittingAttemptRef.current = true;
       setCommitError(null);
       const durationMs = Date.now() - questionStartRef.current;
       const inkDocument = inkBoardRef.current?.getInkDocument() ?? undefined;
@@ -648,8 +664,10 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       } catch (err) {
         trackEvent("review_rate_failed", { error_kind: classifyErrorKind(err) });
         trackException(err, { area: "review_rate" });
-        setCommitError(err instanceof Error ? err.message : "提交作答失败，请重试。");
+        setCommitError(formatPracticeError(err, "无法提交作答，重试一次。"));
         return;
+      } finally {
+        submittingAttemptRef.current = false;
       }
 
       metricsRef.current.cardsRated += 1;
@@ -710,7 +728,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
   );
 
   const handleOverrideOutcome = async (nextOutcome: Outcome) => {
-    if (!current || !lastAttemptId) return;
+    if (!current || !lastAttemptId || savingMeta) return;
     setSavingMeta(true);
     try {
       const res = await api.updateAttemptMeta({
@@ -732,7 +750,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
         },
       }));
     } catch (err) {
-      setCommitError(err instanceof Error ? err.message : "更新判分失败，请重试。");
+      setCommitError(formatPracticeError(err, "无法更新判分，重试一次。"));
     } finally {
       setSavingMeta(false);
     }
@@ -762,7 +780,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           },
         }));
       } catch (err) {
-        setCommitError(err instanceof Error ? err.message : "保存错因失败，请重试。");
+        setCommitError(formatPracticeError(err, "无法保存错因，重试一次。"));
       }
     }
   };
@@ -779,7 +797,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       });
       onProgressChange(current.id, res);
     } catch (err) {
-      setCommitError(err instanceof Error ? err.message : "保存备注失败，请重试。");
+      setCommitError(formatPracticeError(err, "无法保存备注，重试一次。"));
     } finally {
       setSavingMeta(false);
     }
@@ -923,7 +941,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     }
     if (!plain) return;
 
-    if (key === "enter" && gradedOutcome) {
+    if (key === "enter" && gradedOutcome && !isInteractiveTarget(event.target)) {
       event.preventDefault();
       goNext();
       return;
@@ -932,6 +950,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       if (
         (event.code === "Space" || key === " ") &&
         !revealed &&
+        !isInteractiveTarget(event.target) &&
         current.kind === "qa" &&
         !current.payload.subQuestions?.length
       ) {
@@ -1025,14 +1044,31 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
     }
 
     const handleBulkEnqueue = async () => {
+      if (bulkEnqueued || bulkEnqueuingRef.current) return;
+      bulkEnqueuingRef.current = true;
+      let okCount = 0;
+      let failCount = 0;
       try {
         for (const e of mistakeEntries) {
-          const res = await api.toggleFsrs(e.question.id, true);
-          onProgressChange(e.question.id, res);
+          try {
+            const res = await api.toggleFsrs(e.question.id, true);
+            onProgressChange(e.question.id, res);
+            okCount += 1;
+          } catch (err) {
+            console.warn("[SessionRunner] toggleFsrs failed:", err);
+            failCount += 1;
+          }
         }
-        setBulkEnqueued(true);
-      } catch (err) {
-        setCommitError(err instanceof Error ? err.message : "开启记忆卡失败，请重试。");
+        if (failCount === 0) {
+          setCommitError(null);
+          setBulkEnqueued(true);
+        } else if (okCount > 0) {
+          setCommitError(`已加入 ${okCount} 题，${failCount} 题未成功，重试以加入剩余题目。`);
+        } else {
+          setCommitError("无法加入 FSRS，检查工作台服务后重试。");
+        }
+      } finally {
+        bulkEnqueuingRef.current = false;
       }
     };
 
@@ -1045,8 +1081,8 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                 {session.skipAutoFsrs
                   ? "只练一次 · 已接受"
                   : session.mode === "fsrs"
-                    ? "记忆卡复习完成"
-                    : "刷题复盘结算"}
+                    ? "FSRS 复习完成"
+                    : "本轮练习完成"}
               </span>
               <h2>{session.label}</h2>
             </div>
@@ -1059,19 +1095,19 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           <div className="pw-summary-metrics">
             <div className="pw-metric-box">
               <strong>{accuracy}%</strong>
-              <span>独立正确率</span>
+              <span>正确率</span>
             </div>
             <div className="pw-metric-box">
               <strong className="is-good">{correct}</strong>
-              <span>掌握 / 答对</span>
+              <span>答对</span>
             </div>
             <div className="pw-metric-box">
               <strong className="is-warn">{partial}</strong>
-              <span>部分 / 较难</span>
+              <span>部分掌握</span>
             </div>
             <div className="pw-metric-box">
               <strong className="is-bad">{wrong}</strong>
-              <span>错题 / 不会</span>
+              <span>待巩固</span>
             </div>
           </div>
 
@@ -1093,7 +1129,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               <div className="pw-summary-mistakes-head">
                 <h4>
                   {session.skipAutoFsrs
-                    ? `本次未完全答对（${mistakeEntries.length}）· 已直接接受`
+                    ? `本次未完全答对（${mistakeEntries.length}）· 已接受`
                     : `待巩固题目（${mistakeEntries.length}）`}
                 </h4>
                 {!session.skipAutoFsrs ? (
@@ -1101,11 +1137,11 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                     <button
                       type="button"
                       className="pw-btn pw-btn-ghost pw-btn-sm"
-                      disabled={bulkEnqueued}
+                      aria-disabled={bulkEnqueued || undefined}
                       onClick={() => void handleBulkEnqueue()}
                     >
-                      <Flame size={14} />
-                      <span>{bulkEnqueued ? "已全部开启记忆卡" : "全部开启记忆卡"}</span>
+                      <Flame size={14} aria-hidden="true" />
+                      <span>{bulkEnqueued ? "已全部加入 FSRS" : "全部加入 FSRS"}</span>
                     </button>
                     <button
                       type="button"
@@ -1113,12 +1149,12 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                       onClick={() =>
                         onStartRetryMistakes(
                           mistakeEntries.map((e) => e.question),
-                          `${session.label} · 错题重刷`,
+                          `${session.label} · 错题重练`,
                         )
                       }
                     >
                       <RotateCcw size={14} />
-                      <span>立刻重刷错题</span>
+                      <span>重练错题</span>
                     </button>
                   </div>
                 ) : null}
@@ -1163,7 +1199,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           ) : (
             <div className="pw-all-clear">
               <CheckCircle2 size={22} />
-              <span>本轮全部独立通过！</span>
+              <span>{entries.length === 0 ? "本轮未作答" : "本轮全部答对"}</span>
             </div>
           )}
 
@@ -1175,7 +1211,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
 
           <div className="pw-summary-footer">
             <button type="button" className="pw-btn pw-btn-primary" onClick={onExit}>
-              返回工作台总览
+              返回题库
             </button>
           </div>
         </div>
@@ -1189,7 +1225,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
         <div className="pw-empty-box">
           <p>当前队列没有可练习的题目。</p>
           <button type="button" className="pw-btn pw-btn-primary" onClick={onExit}>
-            返回总览
+            返回题库
           </button>
         </div>
       </div>
@@ -1304,6 +1340,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               key={`${q.id}-${i}`}
               type="button"
               className={cls}
+              aria-current={i === index ? "step" : undefined}
               onClick={() => switchToIndex(i)}
               title={`第 ${i + 1} 题 · ${KIND_LABELS[q.kind]}`}
             >
@@ -1349,17 +1386,17 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                   <button
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-xs"
-                    disabled={savingMeta}
+                    aria-disabled={savingMeta || undefined}
                     onClick={() => void handleOverrideOutcome("correct")}
                   >
-                    <Check size={13} />
-                    <span>等价表述，算我对</span>
+                    <Check size={13} aria-hidden="true" />
+                    <span>标为答对</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     className="pw-btn pw-btn-ghost pw-btn-xs"
-                    disabled={savingMeta}
+                    aria-disabled={savingMeta || undefined}
                     onClick={() => void handleOverrideOutcome("wrong")}
                   >
                     标为错题
@@ -1393,7 +1430,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       {transferVariant ? (
         <div className="pw-transfer-banner">
           <div>
-            <strong>独立通过</strong>
+            <strong>同类变式</strong>
           </div>
           <button
             type="button"
@@ -1405,11 +1442,11 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               if (onStartTransferVariant) {
                 onStartTransferVariant(transferVariant);
               } else {
-                onStartRetryMistakes([transferVariant], `迁移检验 · ${transferVariant.deck}`);
+                onStartRetryMistakes([transferVariant], `同类变式 · ${transferVariant.deck}`);
               }
             }}
           >
-            同类变式 →
+            练同类变式 →
           </button>
         </div>
       ) : null}
@@ -1432,21 +1469,29 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                     key={reason}
                     type="button"
                     className={`pw-chip ${selectedReasons.includes(reason) ? "is-active" : ""}`}
+                    aria-pressed={selectedReasons.includes(reason)}
                     onClick={() => void handleToggleReason(reason)}
                   >
                     {reason}
                   </button>
                 ))}
               </div>
-              <div className="pw-note-input-row">
+              <form
+                className="pw-note-input-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveReflection();
+                }}
+              >
                 <input
                   type="text"
+                  aria-label="卡点备注"
                   value={reflectionNote}
                   onChange={(e) => setReflectionNote(e.target.value)}
                   onBlur={() => void handleSaveReflection()}
                   placeholder="卡点备注"
                 />
-              </div>
+              </form>
             </div>
           ) : null}
 
@@ -1455,6 +1500,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               <button
                 type="button"
                 className="pw-collapse-toggle"
+                aria-expanded={showReference}
                 onClick={() => setShowReference((v) => !v)}
               >
                 <span>提纲与核对依据</span>
@@ -1473,6 +1519,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               <button
                 type="button"
                 className="pw-collapse-toggle"
+                aria-expanded={showHistory}
                 onClick={() => setShowHistory((v) => !v)}
               >
                 <span>
@@ -1509,7 +1556,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                         ) : att.sketchDataUrl ? (
                           <img
                             src={att.sketchDataUrl}
-                            alt="上次手写草稿"
+                            alt="演草快照"
                             className="pw-history-sketch"
                           />
                         ) : null}
@@ -1531,7 +1578,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       {gradedOutcome ? (
         <div className="pw-next-bar">
           <button type="button" className="pw-btn pw-btn-primary pw-btn-lg" onClick={goNext}>
-            <span>{index + 1 < queue.length ? "下一题 (Enter)" : "查看复盘结算 (Enter)"}</span>
+            <span>{index + 1 < queue.length ? "下一题（Enter）" : "结算本轮（Enter）"}</span>
             <ArrowRight size={16} />
           </button>
         </div>
@@ -1551,22 +1598,22 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           type="button"
           className="pw-ink-hud-btn is-compact"
           onClick={toggleStem}
-          title="展开或收起题干 (Q)"
+          title={showTopStrip ? "收起题干（Q）" : "展开题干（Q）"}
         >
-          <span>{showTopStrip ? "收起题干 (Q)" : "展开题干 (Q)"}</span>
+          <span>{showTopStrip ? "收起题干（Q）" : "展开题干（Q）"}</span>
         </button>
         {!revealed ? (
           <button
             type="button"
             className="pw-ink-hud-btn is-compact"
             onClick={revealWithStem}
-            title="核对参考解答 (Tab)"
+            title="查看参考解答（Tab）"
           >
-            <span>参考解答 (Tab)</span>
+            <span>参考解答（Tab）</span>
           </button>
         ) : reviewDrawerCollapsed ? (
           <button type="button" className="pw-ink-hud-btn is-compact" onClick={revealWithStem}>
-            <span>展开解析</span>
+            <span>展开核对区</span>
           </button>
         ) : null}
         {focusMode ? (
@@ -1576,9 +1623,9 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               className="pw-ink-hud-btn is-compact"
               data-testid="focus-tools-toggle"
               onClick={() => inkBoardRef.current?.toggleFocusTools()}
-              title="显示或隐藏悬浮工具栏 (T)"
+              title="切换悬浮工具栏（T）"
             >
-              <span>工具 (T)</span>
+              <span>工具（T）</span>
             </button>
             <button
               type="button"
@@ -1586,7 +1633,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
               onClick={exitFocusMode}
             >
               <Minimize2 size={13} />
-              <span>退出专注 (F)</span>
+              <span>退出专注（F）</span>
             </button>
           </>
         ) : null}
@@ -1598,16 +1645,12 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
       <div className="pw-runner-left">
         <button type="button" className="pw-btn pw-btn-ghost pw-btn-sm" onClick={handleExit}>
           <ArrowLeft size={15} />
-          <span>退出</span>
+          <span>退出练习</span>
         </button>
         {!focusMode ? (
           <div className="pw-runner-title">
             <span className={`pw-mode-tag is-${session.mode}`}>
-              {session.skipAutoFsrs
-                ? "只练一次"
-                : session.mode === "fsrs"
-                  ? "记忆卡策略 (FSRS)"
-                  : "刷题"}
+              {session.skipAutoFsrs ? "只练一次" : session.mode === "fsrs" ? "FSRS" : "练习"}
             </span>
             <strong>{session.label}</strong>
           </div>
@@ -1641,11 +1684,12 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
             type="button"
             className="pw-btn pw-btn-ghost pw-btn-sm"
             data-testid="toggle-stem-btn"
+            aria-expanded={showSideColumn}
             onClick={toggleStem}
-            title="收起或展开侧栏 (Q)"
+            title={showSideColumn ? "收起侧栏（Q）" : "展开侧栏（Q）"}
           >
             {showSideColumn ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            <span>{showSideColumn ? "收起侧栏 (Q)" : "展开侧栏 (Q)"}</span>
+            <span>{showSideColumn ? "收起侧栏（Q）" : "展开侧栏（Q）"}</span>
           </button>
         ) : null}
         {showInkBoard && hasReviewContent ? (
@@ -1653,17 +1697,19 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
             type="button"
             className="pw-btn pw-btn-ghost pw-btn-sm"
             data-testid="toggle-review-drawer"
+            aria-expanded={!reviewDrawerCollapsed}
             onClick={() => setReviewDrawerCollapsed((v) => !v)}
           >
             <Eye size={14} />
-            <span>{reviewDrawerCollapsed ? "展开解析" : "收起解析"}</span>
+            <span>{reviewDrawerCollapsed ? "展开核对区" : "收起核对区"}</span>
           </button>
         ) : null}
         <button
           type="button"
           className={`pw-btn pw-btn-ghost pw-btn-sm ${showInkBoard ? "is-active-tool" : ""}`}
+          aria-pressed={showInkBoard}
           onClick={() => setInkOverride(!showInkBoard)}
-          title="开启或关闭演草纸"
+          title={showInkBoard ? "关闭演草纸" : "开启演草纸"}
         >
           <PenTool size={14} />
           <span>演草纸</span>
@@ -1673,16 +1719,17 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
             <button
               type="button"
               className={`pw-icon-btn ${isStarred ? "is-starred" : ""}`}
+              aria-pressed={isStarred}
               onClick={async () => {
                 try {
                   const res = await api.toggleStar(current.id, !isStarred);
                   onProgressChange(current.id, res);
                 } catch (err) {
-                  setCommitError(err instanceof Error ? err.message : "收藏状态更新失败。");
+                  setCommitError(formatPracticeError(err, "无法更新收藏状态，重试一次。"));
                 }
               }}
-              title="收藏重点题"
-              aria-label="收藏重点题"
+              title={isStarred ? "取消收藏" : "收藏重点题"}
+              aria-label={isStarred ? "取消收藏" : "收藏重点题"}
             >
               <Star size={16} fill={isStarred ? "currentColor" : "none"} />
             </button>
@@ -1702,8 +1749,9 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
           <button
             type="button"
             className="pw-icon-btn"
+            aria-pressed={focusMode}
             onClick={toggleFocusMode}
-            title={focusMode ? "退出专注模式 (F)" : "浏览器全屏独占演草纸 (F)"}
+            title={focusMode ? "退出专注模式（F）" : "进入专注模式（F）"}
             aria-label={focusMode ? "退出专注模式" : "进入专注模式"}
           >
             {focusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -1901,6 +1949,13 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
                 }}
                 onSheetMetricsChange={setSheetMetrics}
                 onHasInkChange={setInkHasStrokes}
+                onInsertOcrText={(recognized) => {
+                  const next = draftText.trim()
+                    ? `${draftText.trimEnd()}\n${recognized}`
+                    : recognized;
+                  handleDraftTextChange(next);
+                  setHasAttemptDraft(true);
+                }}
               />
             </section>
           </div>
@@ -1979,7 +2034,7 @@ export const SessionRunner: React.FC<SessionRunnerProps> = ({
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整题干与演草区比例"
+              aria-label="调整题干与工作区比例"
               aria-valuemin={22}
               aria-valuemax={60}
               aria-valuenow={stemPct}

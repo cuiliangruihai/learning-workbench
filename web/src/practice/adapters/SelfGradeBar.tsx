@@ -12,11 +12,11 @@ const options = {
   drill: [
     { ...good, label: "独立做出" },
     { ...hard, label: "部分做出" },
-    { ...again, label: "卡住 · 不会" },
+    { ...again, label: "不会" },
   ],
   two: [
-    { ...again, label: "没记住 · 重来" },
-    { ...good, label: "记住了" },
+    { ...again, label: "重来" },
+    { ...good, label: "记得" },
   ],
   four: [
     { ...again, label: "重来" },
@@ -54,7 +54,7 @@ export function SelfGradeBar({
   });
 
   return (
-    <div className="pw-rating-bar">
+    <div className="pw-rating-bar" role="group" aria-label="自评">
       {grades.map((grade, index) => (
         <button
           key={grade.fsrsRating}

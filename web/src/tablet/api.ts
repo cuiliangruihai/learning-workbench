@@ -8,7 +8,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw Object.assign(new Error(data.error || `请求失败 (${res.status})`), {
+    console.warn(`[Tablet] HTTP ${res.status} for ${url}`);
+    throw Object.assign(new Error(data.error || "数位板服务响应异常，稍后重试。"), {
       status: res.status,
     });
   }

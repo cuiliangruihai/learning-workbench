@@ -1,5 +1,9 @@
 import { adaptCardBlock, parseTableFillBlock } from '../adapters/index.mjs';
-import { extractWikiLinks, questionSource } from '../adapters/types.mjs';
+import {
+  computeQuestionFingerprint,
+  extractWikiLinks,
+  questionSource,
+} from '../adapters/types.mjs';
 import { isCodeFence, parseCalloutBlock } from './document.mjs';
 
 export function extractSyllabusReference(text) {
@@ -310,6 +314,9 @@ export function parseCardQuestions(document) {
   const items = [];
   for (const section of cardSections(document)) {
     for (const question of questionsForSection(section, document.ctx)) {
+      if (!question.contentFingerprint) {
+        question.contentFingerprint = computeQuestionFingerprint(question);
+      }
       items.push(question);
     }
   }

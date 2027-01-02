@@ -79,9 +79,9 @@ test('从目录打开笔记、保存并重读，右侧只保留反链面板', as
   await expect(reloadedDrawer.getByRole('textbox')).toHaveValue(expected);
 
   await reloadedDrawer.getByTestId('expand-editor-fullscreen').click();
-  await page.getByRole('button', { name: '切换反向链接面板' }).click();
+  await page.getByRole('button', { name: /反向链接面板/ }).click();
   await expect(page.getByRole('button', { name: '卡片预览' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /反链/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^反向链接（/ })).toBeVisible();
 });
 
 test('统一练习器完成答题与自评，刷新后在学习概览保留进度', async ({
@@ -106,10 +106,13 @@ test('统一练习器完成答题与自评，刷新后在学习概览保留进�
   await expect(page.getByTestId('insights-strategy-once')).toContainText(
     '已接受 1',
   );
-  await page
-    .getByTestId('insights-strategy-once')
-    .getByRole('button', { name: '开始练习' })
-    .click();
+  await expect(
+    page.getByTestId('insights-strategy-once').getByRole('button'),
+  ).toHaveCount(0);
+
+  await page.getByTestId('nav-practice').click();
+  await dashboard.getByLabel('筛选范围').selectOption('__all__');
+  await dashboard.getByRole('button', { name: /^积分与原函数/ }).click();
 
   await expect(page.getByTestId('ink-sheet')).toBeVisible();
   expect(scripts.filter((url) => url.includes('/SessionRunner-'))).toHaveLength(
@@ -117,8 +120,10 @@ test('统一练习器完成答题与自评，刷新后在学习概览保留进�
   );
   expect(scripts).toContainEqual(expect.stringMatching(/\/katex\.min-/));
   await page.getByRole('button', { name: 'T 对' }).click();
-  await expect(page.getByRole('button', { name: /下一题/ })).toBeVisible();
-  await page.getByRole('button', { name: '退出' }).click();
+  await expect(
+    page.getByRole('button', { name: /结算本轮（Enter）|下一题/ }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: '退出练习' }).click();
 
   await page.getByTestId('nav-insights').click();
   await expect(page.getByTestId('insights-strategy-once')).toContainText(
@@ -131,7 +136,7 @@ test('统一练习器完成答题与自评，刷新后在学习概览保留进�
   );
 });
 
-test('真实库录入新题后可在学习概览开始只练一次，学科和题组可留空', async ({
+test('真实库录入新题后可在练习面板开始，并在学习概览更新待练统计，学科和题组可留空', async ({
   page,
   connectEnglish,
 }) => {
@@ -140,18 +145,19 @@ test('真实库录入新题后可在学习概览开始只练一次，学科和�
   const dashboard = page.getByTestId('practice-dashboard');
   await dashboard.getByRole('button', { name: '真实题库' }).click();
   await dashboard.getByRole('button', { name: '录入新题' }).click();
-  const dialog = page.getByRole('dialog', { name: '录入新题目' });
+  const dialog = page.getByRole('dialog', { name: '录入新题' });
   await dialog.getByRole('button', { name: '选择题' }).click();
   await dialog.getByRole('button', { name: '对错判断' }).click();
   await expect(dialog.getByLabel('学科（可选）')).toBeEmpty();
   await dialog.getByLabel('题干').fill('引号可以标示直接引用的内容。');
   await dialog.getByRole('button', { name: '保存题目' }).click();
   await page.getByTestId('nav-insights').click();
-  const startBtn = page
-    .getByTestId('insights-strategy-once')
-    .getByRole('button', { name: '开始练习' });
-  await expect(startBtn).toBeEnabled();
-  await startBtn.click();
+  await expect(page.getByTestId('insights-strategy-once')).toContainText(
+    '1待练',
+  );
+  await page.getByTestId('nav-practice').click();
+  await dashboard.getByLabel('筛选范围').selectOption('__all__');
+  await dashboard.getByRole('button', { name: /^自定义练习/ }).click();
   await expect(page.getByText(/引号可以标示直接引用/)).toBeVisible();
 });
 
@@ -172,7 +178,7 @@ test('练习面板不再显示策略卡片、统计与多余列表标签', async
     dashboard.getByRole('region', { name: '当前范围复习' }),
   ).toHaveCount(0);
   await expect(dashboard.getByTestId('practice-strategies')).toHaveCount(0);
-  const nav = dashboard.getByRole('navigation', { name: '练习器导航' });
+  const nav = dashboard.getByRole('navigation', { name: '统一练习导航' });
   await expect(nav.getByRole('button', { name: '记忆卡 (FSRS)' })).toHaveCount(
     0,
   );

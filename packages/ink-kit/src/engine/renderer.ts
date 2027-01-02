@@ -2,13 +2,19 @@ import {
   buildStrokeOutline,
   bboxIntersects,
   type InkOutline,
+  type InkRect,
 } from './geometry';
-import { getInkPalette, resolveInkColor } from './palette';
+import { drawImageItem } from './image';
+import { resolveInkColor, resolveInkPalette, type InkPalette } from './palette';
+import type { SpatialIndex } from './spatialIndex';
+import { drawTextItem } from './text';
 import type {
   InkDocumentV1,
+  InkImageItem,
   InkPage,
   InkPaperTemplate,
   InkStroke,
+  InkTextItem,
   InkTheme,
 } from './types';
 
@@ -33,7 +39,15 @@ export interface InkViewport {
 export interface InkOverlayCursor {
   x: number;
   y: number;
-  mode: 'pen' | 'highlighter' | 'eraser' | 'pan';
+  mode:
+    | 'pen'
+    | 'highlighter'
+    | 'eraser'
+    | 'pan'
+    | 'select'
+    | 'move'
+    | 'resize-nwse'
+    | 'resize-nesw';
   /** World radius of the nib or eraser footprint. */
   radius: number;
   color: string;
@@ -41,6 +55,12 @@ export interface InkOverlayCursor {
   ruler: { x0: number; y0: number; x1: number; y1: number } | null;
   eraserKind?: 'eraser-stroke' | 'eraser-split';
   erasing?: boolean;
+  hideCursor?: boolean;
+  marqueeRect?: InkRect | null;
+  selectionRect?: InkRect | null;
+  showHandles?: boolean;
+  selectionHighlight?: readonly InkStroke[];
+  selectionTextHighlight?: readonly InkRect[];
 }
 
 /** Cache native paths when available, otherwise keep the polygon for replay. */
@@ -245,9 +265,13 @@ export function drawPaper(
   view: InkViewport,
   page: Pick<InkPage, 'paper' | 'width' | 'height'>,
   theme: InkTheme,
-  options?: { showExtensionCue?: boolean; fullBleed?: boolean },
+  options?: {
+    showExtensionCue?: boolean;
+    fullBleed?: boolean;
+    palette?: Partial<InkPalette>;
+  },
 ): void {
-  const palette = getInkPalette(theme);
+  const palette = resolveInkPalette(theme, options?.palette);
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
 
   const [wx0, wy0, wx1, wy1] = visibleWorldRect(view);
@@ -381,18 +405,62 @@ export function drawPaper(
   }
 }
 
-/** Full redraw of committed strokes with bbox frustum culling. Returns the number drawn. */
+export function drawImagesCulled(
+  ctx: CanvasRenderingContext2D,
+  images: readonly InkImageItem[] | undefined,
+  view: InkViewport,
+  excludeIds?: ReadonlySet<string>,
+  onLoad?: () => void,
+): number {
+  if (!images || images.length === 0) return 0;
+  const visible = visibleWorldRect(view);
+  applyWorldTransform(ctx, view);
+  let drawn = 0;
+  for (const item of images) {
+    if (excludeIds && excludeIds.has(item.id)) continue;
+    if (!bboxIntersects(item.bbox, visible)) continue;
+    drawImageItem(ctx, item, onLoad);
+    drawn++;
+  }
+  return drawn;
+}
+
+export function drawTextsCulled(
+  ctx: CanvasRenderingContext2D,
+  texts: readonly InkTextItem[] | undefined,
+  view: InkViewport,
+  theme: InkTheme,
+  excludeIds?: ReadonlySet<string>,
+): number {
+  if (!texts || texts.length === 0) return 0;
+  const visible = visibleWorldRect(view);
+  applyWorldTransform(ctx, view);
+  let drawn = 0;
+  for (const item of texts) {
+    if (excludeIds && excludeIds.has(item.id)) continue;
+    if (!bboxIntersects(item.bbox, visible)) continue;
+    drawTextItem(ctx, item, theme);
+    drawn++;
+  }
+  return drawn;
+}
+
+/** Full redraw of committed strokes with bbox/spatial-index frustum culling. Returns the number drawn. */
 export function drawStrokesCulled(
   ctx: CanvasRenderingContext2D,
   strokes: readonly InkStroke[],
   view: InkViewport,
   theme: InkTheme,
+  excludeIds?: ReadonlySet<string>,
+  spatialIndex?: SpatialIndex<InkStroke> | null,
 ): number {
   const visible = visibleWorldRect(view);
   applyWorldTransform(ctx, view);
+  const candidates = spatialIndex ? spatialIndex.queryRect(visible) : strokes;
   let drawn = 0;
-  for (const stroke of strokes) {
-    if (!bboxIntersects(stroke.bbox, visible)) continue;
+  for (const stroke of candidates) {
+    if (excludeIds && excludeIds.has(stroke.id)) continue;
+    if (!spatialIndex && !bboxIntersects(stroke.bbox, visible)) continue;
     drawStroke(ctx, stroke, theme);
     drawn++;
   }
@@ -420,10 +488,24 @@ function makeCanvas(name: string, zIndex: number): HTMLCanvasElement {
   return canvas;
 }
 
-function get2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+function get2d(
+  canvas: HTMLCanvasElement,
+  options?: CanvasRenderingContext2DSettings,
+): CanvasRenderingContext2D | null {
   try {
+    if (options) {
+      const ctx = canvas.getContext('2d', options);
+      if (ctx) return ctx;
+    }
     return canvas.getContext('2d');
   } catch {
+    if (options) {
+      try {
+        return canvas.getContext('2d');
+      } catch {
+        return null;
+      }
+    }
     return null;
   }
 }
@@ -433,6 +515,45 @@ export interface InkActiveStroke {
   color: InkStroke['color'];
   width: number;
   points: number[];
+}
+
+// Work in physical pixels, including the smoothed curve, predicted tip and caps.
+// Grow in blocks so ordinary pointer moves don't keep reallocating the canvas.
+function previewBounds(
+  outline: Exclude<InkOutline, { kind: 'empty' }>,
+  view: InkViewport,
+): InkRect {
+  let left: number, top: number, right: number, bottom: number;
+  if (outline.kind === 'dot') {
+    left = outline.x - outline.r;
+    right = outline.x + outline.r;
+    top = outline.y - outline.r;
+    bottom = outline.y + outline.r;
+  } else {
+    const points = outline.points;
+    left = right = points[0];
+    top = bottom = points[1];
+    for (let i = 2; i < points.length; i += 2) {
+      left = Math.min(left, points[i]);
+      top = Math.min(top, points[i + 1]);
+      right = Math.max(right, points[i]);
+      bottom = Math.max(bottom, points[i + 1]);
+    }
+  }
+  const scale = view.zoom * view.dpr;
+  const block = 256;
+  return [
+    Math.max(0, Math.floor(((left - view.panX) * scale - 2) / block) * block),
+    Math.max(0, Math.floor(((top - view.panY) * scale - 2) / block) * block),
+    Math.min(
+      Math.round(view.width * view.dpr),
+      Math.ceil(((right - view.panX) * scale + 2) / block) * block,
+    ),
+    Math.min(
+      Math.round(view.height * view.dpr),
+      Math.ceil(((bottom - view.panY) * scale + 2) / block) * block,
+    ),
+  ];
 }
 
 /**
@@ -455,6 +576,8 @@ export class InkRenderer {
   private dpr = 1;
   private cursorKey: string | null = null;
   private activeVisible = false;
+  private activeLeft = 0;
+  private activeTop = 0;
 
   constructor(container: HTMLElement, onResize: () => void) {
     this.root = document.createElement('div');
@@ -485,7 +608,7 @@ export class InkRenderer {
     container.appendChild(this.root);
     this.bg = get2d(this.bgCanvas);
     this.committed = get2d(this.committedCanvas);
-    this.active = get2d(this.activeCanvas);
+    this.active = get2d(this.activeCanvas, { desynchronized: true });
     this.overlay = get2d(this.overlayCanvas);
     this.measure();
     if (typeof ResizeObserver !== 'undefined') {
@@ -506,6 +629,15 @@ export class InkRenderer {
 
   get pixelRatio(): number {
     return this.dpr;
+  }
+
+  /** Whether the active-stroke canvas acquired a low-latency desynchronized 2D context. */
+  get isDesynchronized(): boolean {
+    try {
+      return Boolean(this.active?.getContextAttributes?.()?.desynchronized);
+    } catch {
+      return false;
+    }
   }
 
   /** Re-measure the surface; returns true when the backing store size changed. */
@@ -544,16 +676,13 @@ export class InkRenderer {
     this.cssWidth = width;
     this.cssHeight = height;
     this.dpr = dpr;
-    this.activeVisible = false;
     this.resetOverlay();
-    for (const canvas of [
-      this.bgCanvas,
-      this.committedCanvas,
-      this.activeCanvas,
-    ]) {
+    for (const canvas of [this.bgCanvas, this.committedCanvas]) {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
     }
+    this.positionActive(0, 0, this.bgCanvas.width, this.bgCanvas.height);
+    this.activeCanvas.style.width = this.activeCanvas.style.height = '100%';
     return true;
   }
 
@@ -572,21 +701,51 @@ export class InkRenderer {
     view: InkViewport,
     page: InkPage,
     theme: InkTheme,
-    options?: { showExtensionCue?: boolean; fullBleed?: boolean },
+    options?: {
+      showExtensionCue?: boolean;
+      fullBleed?: boolean;
+      palette?: Partial<InkPalette>;
+    },
   ): void {
     if (!this.bg) return;
     clearCanvas(this.bg, this.bgCanvas);
     drawPaper(this.bg, view, page, theme, options);
   }
 
+  getMeasureContext(): CanvasRenderingContext2D | null {
+    return this.committed;
+  }
+
   renderCommitted(
     view: InkViewport,
     strokes: readonly InkStroke[],
     theme: InkTheme,
+    excludeIds?: ReadonlySet<string>,
+    texts?: readonly InkTextItem[],
+    excludeTextIds?: ReadonlySet<string>,
+    images?: readonly InkImageItem[],
+    excludeImageIds?: ReadonlySet<string>,
+    onImageLoad?: () => void,
+    spatialIndex?: SpatialIndex<InkStroke> | null,
   ): number {
     if (!this.committed) return 0;
     clearCanvas(this.committed, this.committedCanvas);
-    return drawStrokesCulled(this.committed, strokes, view, theme);
+    drawImagesCulled(
+      this.committed,
+      images,
+      view,
+      excludeImageIds,
+      onImageLoad,
+    );
+    drawTextsCulled(this.committed, texts, view, theme, excludeTextIds);
+    return drawStrokesCulled(
+      this.committed,
+      strokes,
+      view,
+      theme,
+      excludeIds,
+      spatialIndex,
+    );
   }
 
   /** O(1) incremental append of a freshly committed stroke. */
@@ -594,6 +753,34 @@ export class InkRenderer {
     if (!this.committed) return;
     applyWorldTransform(this.committed, view);
     drawStroke(this.committed, stroke, theme);
+  }
+
+  private positionActive(
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+  ): void {
+    const canvas = this.activeCanvas;
+    if (canvas.width !== width || canvas.height !== height) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      canvas.style.width =
+        width === this.bgCanvas.width ? '100%' : `${width / this.dpr}px`;
+      canvas.style.height =
+        height === this.bgCanvas.height ? '100%' : `${height / this.dpr}px`;
+      this.activeVisible = false;
+    } else {
+      this.clearActive();
+    }
+    if (this.activeLeft !== left || this.activeTop !== top) {
+      this.activeLeft = left;
+      this.activeTop = top;
+      canvas.style.transform =
+        left || top
+          ? `translate3d(${left / this.dpr}px, ${top / this.dpr}px, 0)`
+          : '';
+    }
   }
 
   /** In-progress stroke plus an optional predicted nib tail (discarded on the next frame). */
@@ -604,20 +791,99 @@ export class InkRenderer {
     predicted: number[] = [],
   ): void {
     if (!this.active) return;
-    this.clearActive();
-    if (!stroke || stroke.points.length < 3) return;
+    if (!stroke || stroke.points.length < 3) return this.clearActive();
     const outline = buildStrokeOutline(
       stroke.points,
       stroke.width,
       stroke.tool,
       predicted.length > 0 ? predicted : undefined,
     );
+    if (outline.kind === 'empty') return this.clearActive();
+    const [left, top, right, bottom] = previewBounds(outline, view);
+    if (right <= left || bottom <= top) return this.clearActive();
+    this.positionActive(left, top, right - left, bottom - top);
     const { fill, alpha } = strokeFillStyle(stroke.tool, stroke.color, theme);
-    applyWorldTransform(this.active, view);
+    const s = view.dpr * view.zoom;
+    this.active.setTransform(
+      s,
+      0,
+      0,
+      s,
+      -view.panX * s - left,
+      -view.panY * s - top,
+    );
     this.active.fillStyle = fill;
     this.active.globalAlpha = alpha;
     fillOutline(this.active, outline);
     this.active.globalAlpha = 1;
+    this.activeVisible = true;
+  }
+
+  /** Renders selected strokes and text items translated by `(dx, dy)` (or uniformly scaled around `anchor`) onto L2 without mutating geometry. */
+  renderActiveTransformed(
+    view: InkViewport,
+    strokes: readonly InkStroke[],
+    dx: number,
+    dy: number,
+    theme: InkTheme,
+    texts?: readonly InkTextItem[],
+    anchor?: { x: number; y: number },
+    scale = 1,
+    images?: readonly InkImageItem[],
+  ): void {
+    if (!this.active) return;
+    if (
+      strokes.length === 0 &&
+      (!texts || texts.length === 0) &&
+      (!images || images.length === 0)
+    ) {
+      return this.clearActive();
+    }
+    this.positionActive(0, 0, this.bgCanvas.width, this.bgCanvas.height);
+    const s = view.dpr * view.zoom;
+    if (anchor && scale !== 1) {
+      const k = s * scale;
+      const tx = (anchor.x * (1 - scale) - view.panX) * s;
+      const ty = (anchor.y * (1 - scale) - view.panY) * s;
+      this.active.setTransform(k, 0, 0, k, tx, ty);
+      for (const item of images ?? []) {
+        drawImageItem(this.active, item);
+      }
+      for (const item of texts ?? []) {
+        drawTextItem(this.active, item, theme);
+      }
+      for (const stroke of strokes) {
+        drawStroke(this.active, stroke, theme);
+      }
+      this.activeVisible = true;
+      return;
+    }
+    this.active.setTransform(
+      s,
+      0,
+      0,
+      s,
+      (dx - view.panX) * s,
+      (dy - view.panY) * s,
+    );
+    const visible: InkRect = [
+      view.panX - dx,
+      view.panY - dy,
+      view.panX - dx + view.width / view.zoom,
+      view.panY - dy + view.height / view.zoom,
+    ];
+    for (const item of images ?? []) {
+      if (!bboxIntersects(item.bbox, visible)) continue;
+      drawImageItem(this.active, item);
+    }
+    for (const item of texts ?? []) {
+      if (!bboxIntersects(item.bbox, visible)) continue;
+      drawTextItem(this.active, item, theme);
+    }
+    for (const stroke of strokes) {
+      if (!bboxIntersects(stroke.bbox, visible)) continue;
+      drawStroke(this.active, stroke, theme);
+    }
     this.activeVisible = true;
   }
 
@@ -636,16 +902,30 @@ export class InkRenderer {
     view: InkViewport,
     cursor: InkOverlayCursor | null,
     theme: InkTheme,
+    paletteOverride?: Partial<InkPalette>,
   ): void {
     const ctx = this.overlay;
     if (!ctx) return;
     if (!cursor) return this.resetOverlay();
+    const palette = resolveInkPalette(theme, paletteOverride);
     const canvas = this.overlayCanvas;
     let sx = (cursor.x - view.panX) * view.zoom;
     let sy = (cursor.y - view.panY) * view.zoom;
     const radiusPx = Math.max(1, cursor.radius * view.zoom);
-    if (cursor.ruler || cursor.targets.length) {
-      // Ruler lines and stroke previews share the full paper transform.
+    const needsFullOverlay = Boolean(
+      cursor.ruler ||
+      cursor.targets.length ||
+      cursor.marqueeRect ||
+      cursor.selectionRect ||
+      cursor.selectionHighlight?.length ||
+      cursor.selectionTextHighlight?.length ||
+      cursor.mode === 'select' ||
+      cursor.mode === 'move' ||
+      cursor.mode === 'resize-nwse' ||
+      cursor.mode === 'resize-nesw',
+    );
+    if (needsFullOverlay) {
+      // Ruler lines, selections, and stroke previews share the full paper transform.
       this.cursorKey = null;
       canvas.style.transform = '';
       canvas.style.width = canvas.style.height = '100%';
@@ -660,7 +940,7 @@ export class InkRenderer {
       const half = Math.ceil((radius + 2) * view.dpr);
       const center = half / view.dpr;
       canvas.style.transform = `translate3d(${sx - center}px, ${sy - center}px, 0)`;
-      const key = `${theme}:${cursor.mode}:${cursor.color}:${radiusPx}:${cursor.eraserKind}:${cursor.erasing}`;
+      const key = `${theme}:${palette.paper}:${palette.ink}:${cursor.mode}:${cursor.color}:${radiusPx}:${cursor.eraserKind}:${cursor.erasing}`;
       if (this.cursorKey === key) return;
       this.cursorKey = key;
       canvas.style.width = canvas.style.height = `${2 * center}px`;
@@ -669,7 +949,6 @@ export class InkRenderer {
       sx = sy = center;
     }
     clearCanvas(ctx, canvas);
-    const palette = getInkPalette(theme);
 
     if (cursor.targets.length > 0) {
       applyWorldTransform(ctx, view);
@@ -677,7 +956,102 @@ export class InkRenderer {
       for (const stroke of cursor.targets) fillStrokeShape(ctx, stroke);
     }
 
+    if (
+      cursor.selectionTextHighlight &&
+      cursor.selectionTextHighlight.length > 0
+    ) {
+      applyWorldTransform(ctx, view);
+      ctx.fillStyle = palette.blue;
+      ctx.globalAlpha = 0.14;
+      for (const rect of cursor.selectionTextHighlight) {
+        ctx.fillRect(
+          rect[0] - 2,
+          rect[1] - 1,
+          rect[2] - rect[0] + 4,
+          rect[3] - rect[1] + 2,
+        );
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (cursor.selectionHighlight && cursor.selectionHighlight.length > 0) {
+      applyWorldTransform(ctx, view);
+      ctx.fillStyle = palette.blue;
+      ctx.globalAlpha = 0.24;
+      for (const stroke of cursor.selectionHighlight) {
+        fillStrokeShape(ctx, stroke);
+      }
+      ctx.globalAlpha = 1;
+    }
+
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+
+    if (cursor.selectionRect) {
+      const [x0, y0, x1, y1] = cursor.selectionRect;
+      const pad = 6;
+      const rx = (x0 - view.panX) * view.zoom - pad;
+      const ry = (y0 - view.panY) * view.zoom - pad;
+      const rw = (x1 - x0) * view.zoom + pad * 2;
+      const rh = (y1 - y0) * view.zoom + pad * 2;
+      ctx.fillStyle = palette.blue;
+      ctx.globalAlpha = 0.05;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = palette.blue;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(
+        Math.round(rx) + 0.5,
+        Math.round(ry) + 0.5,
+        Math.max(1, Math.round(rw)),
+        Math.max(1, Math.round(rh)),
+      );
+      ctx.setLineDash([]);
+      // Tactile corner resize knobs indicate both drag-to-resize and drag-to-move.
+      if (cursor.showHandles !== false) {
+        const knobR = 4.5;
+        const corners = [
+          [rx, ry],
+          [rx + rw, ry],
+          [rx, ry + rh],
+          [rx + rw, ry + rh],
+        ];
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1.6;
+        for (const [kx, ky] of corners) {
+          ctx.fillStyle = palette.paper;
+          ctx.beginPath();
+          ctx.arc(kx, ky, knobR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = palette.blue;
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (cursor.marqueeRect) {
+      const [x0, y0, x1, y1] = cursor.marqueeRect;
+      const rx = (x0 - view.panX) * view.zoom;
+      const ry = (y0 - view.panY) * view.zoom;
+      const rw = (x1 - x0) * view.zoom;
+      const rh = (y1 - y0) * view.zoom;
+      ctx.fillStyle = palette.blue;
+      ctx.globalAlpha = 0.08;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = palette.blue;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(
+        Math.round(rx) + 0.5,
+        Math.round(ry) + 0.5,
+        Math.round(rw),
+        Math.round(rh),
+      );
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
 
     if (cursor.ruler) {
       const r = cursor.ruler;
@@ -697,6 +1071,99 @@ export class InkRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
+    }
+
+    if (cursor.hideCursor) return;
+
+    if (cursor.mode === 'resize-nwse' || cursor.mode === 'resize-nesw') {
+      const d = 6;
+      const sgn = cursor.mode === 'resize-nwse' ? 1 : -1;
+      const ax = sx - d;
+      const ay = sy - d * sgn;
+      const bx = sx + d;
+      const by = sy + d * sgn;
+      ctx.strokeStyle = palette.paper;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.strokeStyle = palette.blue;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.moveTo(ax, ay + 3.5 * sgn);
+      ctx.lineTo(ax, ay);
+      ctx.lineTo(ax + 3.5, ay);
+      ctx.moveTo(bx, by - 3.5 * sgn);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx - 3.5, by);
+      ctx.stroke();
+      return;
+    }
+
+    if (cursor.mode === 'move') {
+      const arm = 7;
+      ctx.strokeStyle = palette.paper;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx - arm, sy);
+      ctx.lineTo(sx + arm, sy);
+      ctx.moveTo(sx, sy - arm);
+      ctx.lineTo(sx, sy + arm);
+      ctx.stroke();
+      ctx.strokeStyle = palette.blue;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx - arm, sy);
+      ctx.lineTo(sx + arm, sy);
+      ctx.moveTo(sx, sy - arm);
+      ctx.lineTo(sx, sy + arm);
+      ctx.moveTo(sx - arm + 2.5, sy - 2.5);
+      ctx.lineTo(sx - arm, sy);
+      ctx.lineTo(sx - arm + 2.5, sy + 2.5);
+      ctx.moveTo(sx + arm - 2.5, sy - 2.5);
+      ctx.lineTo(sx + arm, sy);
+      ctx.lineTo(sx + arm - 2.5, sy + 2.5);
+      ctx.moveTo(sx - 2.5, sy - arm + 2.5);
+      ctx.lineTo(sx, sy - arm);
+      ctx.lineTo(sx + 2.5, sy - arm + 2.5);
+      ctx.moveTo(sx - 2.5, sy + arm - 2.5);
+      ctx.lineTo(sx, sy + arm);
+      ctx.lineTo(sx + 2.5, sy + arm - 2.5);
+      ctx.stroke();
+      return;
+    }
+
+    if (cursor.mode === 'select') {
+      const arm = 6.5;
+      const gap = 2;
+      ctx.strokeStyle = palette.paper;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(sx - arm, sy);
+      ctx.lineTo(sx - gap, sy);
+      ctx.moveTo(sx + gap, sy);
+      ctx.lineTo(sx + arm, sy);
+      ctx.moveTo(sx, sy - arm);
+      ctx.lineTo(sx, sy - gap);
+      ctx.moveTo(sx, sy + gap);
+      ctx.lineTo(sx, sy + arm);
+      ctx.stroke();
+      ctx.strokeStyle = palette.blue;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(sx - arm, sy);
+      ctx.lineTo(sx - gap, sy);
+      ctx.moveTo(sx + gap, sy);
+      ctx.lineTo(sx + arm, sy);
+      ctx.moveTo(sx, sy - arm);
+      ctx.lineTo(sx, sy - gap);
+      ctx.moveTo(sx, sy + gap);
+      ctx.lineTo(sx, sy + arm);
+      ctx.stroke();
+      return;
     }
 
     if (cursor.mode === 'eraser') {
@@ -770,9 +1237,13 @@ export function renderInkDocumentToCanvas(
   const requestedPage = options.pageId
     ? doc.pages.find((p) => p.id === options.pageId)
     : doc.pages.find((p) => p.id === doc.activePageId);
+  const pageHasContent = (p: InkPage) =>
+    p.strokes.length > 0 ||
+    (p.texts?.length ?? 0) > 0 ||
+    (p.images?.length ?? 0) > 0;
   const page =
-    (!options.pageId && requestedPage && requestedPage.strokes.length === 0
-      ? doc.pages.find((p) => p.strokes.length > 0)
+    (!options.pageId && requestedPage && !pageHasContent(requestedPage)
+      ? doc.pages.find(pageHasContent)
       : undefined) ??
     requestedPage ??
     doc.pages[0] ??
@@ -789,6 +1260,18 @@ export function renderInkDocumentToCanvas(
     contentTop = Math.min(contentTop, stroke.bbox[1]);
     contentBottom = Math.max(contentBottom, stroke.bbox[3]);
     contentRight = Math.max(contentRight, stroke.bbox[2]);
+  }
+  for (const item of page?.images ?? []) {
+    contentLeft = Math.min(contentLeft, item.bbox[0]);
+    contentTop = Math.min(contentTop, item.bbox[1]);
+    contentBottom = Math.max(contentBottom, item.bbox[3]);
+    contentRight = Math.max(contentRight, item.bbox[2]);
+  }
+  for (const item of page?.texts ?? []) {
+    contentLeft = Math.min(contentLeft, item.bbox[0]);
+    contentTop = Math.min(contentTop, item.bbox[1]);
+    contentBottom = Math.max(contentBottom, item.bbox[3]);
+    contentRight = Math.max(contentRight, item.bbox[2]);
   }
   const panX = contentLeft < 0 ? contentLeft - 16 : 0;
   const panY = contentTop < 0 ? contentTop - 16 : 0;
@@ -836,6 +1319,10 @@ export function renderInkDocumentToCanvas(
     },
     options.theme,
   );
-  if (page) drawStrokesCulled(ctx, page.strokes, view, options.theme);
+  if (page) {
+    drawImagesCulled(ctx, page.images, view);
+    drawTextsCulled(ctx, page.texts, view, options.theme);
+    drawStrokesCulled(ctx, page.strokes, view, options.theme);
+  }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }

@@ -113,6 +113,8 @@ export interface ArticleRailProps {
   activeHeadingIndex: number;
   progress: number | null;
   minimal?: boolean;
+  isOverlay?: boolean;
+  railRef?: React.RefObject<HTMLElement | null>;
   onScrollTop: () => void;
   onSelectHeading: (heading: HeadingEntry, index: number) => void;
   onRename?: () => void;
@@ -129,6 +131,8 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
   activeHeadingIndex,
   progress,
   minimal,
+  isOverlay,
+  railRef,
   onScrollTop,
   onSelectHeading,
   onRename,
@@ -304,8 +308,13 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
 
   return (
     <aside
+      ref={railRef}
+      tabIndex={isOverlay ? -1 : undefined}
+      role={isOverlay ? "dialog" : undefined}
+      aria-modal={isOverlay ? true : undefined}
       className={className ? `ce-rail ${className}` : "ce-rail"}
       aria-labelledby={title ? titleId : undefined}
+      aria-label={!title && isOverlay ? "目录和属性" : undefined}
       data-testid="article-rail"
     >
       {title && (
@@ -314,7 +323,7 @@ export const ArticleRail: React.FC<ArticleRailProps> = React.memo(function Artic
             id={titleId}
             type="button"
             className="ce-rail-title"
-            title={onRename ? `${title}（点击返回顶部，双击重命名）` : "返回顶部"}
+            title={onRename ? `${title}（返回顶部；双击重命名）` : `${title}（返回顶部）`}
             onClick={handleTitleClick}
             onDoubleClick={handleTitleDoubleClick}
           >

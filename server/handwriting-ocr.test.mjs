@@ -17,6 +17,9 @@ import test from 'node:test';
 import {
   createHandwritingOcr,
   normalizeEnglishSpelling,
+  normalizeMathLatex,
+  normalizeMultilingualText,
+  normalizeOcrMode,
 } from './english/handwriting-ocr.mjs';
 import { startWorkbench } from './testing/http.mjs';
 
@@ -353,3 +356,321 @@ for word in CommandLine.arguments.dropFirst() {
     assert.ok(accentDot.latencyMs < 2000, JSON.stringify(accentDot));
   },
 );
+
+test('normalizeMathLatex 将常见数学符号、上下标、根号与分式规范化为 LaTeX', () => {
+  assert.equal(normalizeOcrMode(undefined), 'english');
+  assert.equal(normalizeOcrMode('MATH'), 'math');
+  assert.equal(normalizeOcrMode('multilingual'), 'multilingual');
+  assert.equal(normalizeOcrMode('unknown'), 'english');
+
+  assert.equal(normalizeMathLatex(null), '');
+  assert.equal(normalizeMathLatex('   '), '');
+  assert.equal(normalizeMultilingualText(null), '');
+  assert.equal(normalizeMathLatex('$x^{12}$'), 'x^{12}');
+  assert.equal(normalizeMathLatex('\\[a + b\\]'), 'a + b');
+  assert.equal(normalizeMathLatex('\\(a - b\\)'), 'a - b');
+  assert.equal(normalizeMathLatex('x²³ + y₁₂'), 'x^{23} + y_{12}');
+  assert.equal(
+    normalizeMathLatex('(a+b)/c + d/(e+f)'),
+    '\\frac{a+b}{c} + \\frac{d}{e+f}',
+  );
+  assert.equal(normalizeMathLatex('x^10 + a_12'), 'x^{10} + a_{12}');
+  assert.equal(
+    normalizeMathLatex('xα + √x + √'),
+    'x \\alpha + \\sqrt{x} + \\sqrt{}',
+  );
+  assert.equal(
+    normalizeMathLatex('∫₀¹ x² dx = 1/3'),
+    '\\int_0^1 x^2 dx = \\frac{1}{3}',
+  );
+  assert.equal(normalizeMathLatex('∑ αᵢ ≤ ∞'), '\\sum \\alpha_i \\le \\infty');
+  assert.equal(
+    normalizeMathLatex('√(a² + b²) ≠ 0'),
+    '\\sqrt{a^2 + b^2} \\ne 0',
+  );
+  assert.equal(
+    normalizeMathLatex('(x+1)/(x-1) >= 0'),
+    '\\frac{x+1}{x-1} \\ge 0',
+  );
+  assert.equal(
+    normalizeMathLatex('sin(θ) + cos(φ) = ½'),
+    '\\sin(\\theta) + \\cos(\\phi) = \\frac{1}{2}',
+  );
+  assert.equal(
+    normalizeMathLatex('$$\\frac{1}{2} + \\pi$$'),
+    '\\frac{1}{2} + \\pi',
+  );
+  assert.equal(
+    normalizeMathLatex('```latex\n\\lim_{n\\to\\infty} a_n\n```'),
+    '\\lim_{n\\to\\infty} a_n',
+  );
+  assert.equal(
+    normalizeMultilingualText('  矩阵   特征值\r\n\r\n\r\n推导 '),
+    '矩阵 特征值\n\n推导',
+  );
+});
+
+test('multi-mode OCR 在 math/multilingual 模式下启用 Neural Engine、中英语言与本地 VLM 回退', async (t) => {
+  const sentPayloads = [];
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+    queueMicrotask(() => child.stdout.write('{"type":"ready"}\n'));
+    child.stdin.on('data', (chunk) => {
+      const payload = JSON.parse(chunk);
+      sentPayloads.push(payload);
+      if (payload.pngBase64 === 'empty-math') {
+        child.stdout.write(
+          JSON.stringify({
+            type: 'result',
+            id: payload.id,
+            rawText: '',
+            candidates: [],
+          }) + '\n',
+        );
+        return;
+      }
+      const rawText =
+        payload.mode === 'math'
+          ? '∫ x² dx ≤ ∞'
+          : payload.mode === 'multilingual'
+            ? '特征值 λ = 2'
+            : 'aproach';
+      child.stdout.write(
+        JSON.stringify({
+          type: 'result',
+          id: payload.id,
+          rawText,
+          candidates: [rawText],
+          confidence: 0.92,
+          latencyMs: 14,
+        }) + '\n',
+      );
+    });
+    return child;
+  };
+
+  // 1. Local VLM hook supports OpenAI string/array choices, direct latex/text payloads, non-ok & empty fallbacks.
+  let vlmCalls = 0;
+  const vlmPayloads = [
+    {
+      ok: true,
+      json: async () => ({
+        choices: [
+          { message: { content: '$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$' } },
+        ],
+        confidence: 0.99,
+      }),
+    },
+    {
+      ok: true,
+      json: async () => ({ latex: '\\alpha + \\beta' }),
+    },
+    {
+      ok: true,
+      json: async () => ({ text: 'x² + 1' }),
+    },
+    {
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: [{ text: '∑' }, { type: 'x' }, { text: 'aᵢ' }],
+            },
+          },
+        ],
+      }),
+    },
+  ];
+  const vlmOcr = createHandwritingOcr({
+    platform: 'linux',
+    mathOcrUrl: 'http://127.0.0.1:11434/v1/chat/completions',
+    mathOcrModel: 'qwen2.5-vl-math',
+    mathOcrApiKey: 'local-key',
+    mathOcrTimeoutMs: 5000,
+    fetch: async (url, init) => {
+      const idx = vlmCalls++;
+      assert.equal(url, 'http://127.0.0.1:11434/v1/chat/completions');
+      assert.equal(init.headers.authorization, 'Bearer local-key');
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, 'qwen2.5-vl-math');
+      return vlmPayloads[idx];
+    },
+  });
+  assert.equal(vlmOcr.isSupported('math'), true);
+  assert.equal(vlmOcr.isSupported('english'), false);
+  const vlmRes = await vlmOcr.recognizeHandwriting('AAAA', { mode: 'math' });
+  assert.equal(vlmCalls, 1);
+  assert.equal(vlmRes.engine, 'local-vlm');
+  assert.equal(vlmRes.mode, 'math');
+  assert.equal(vlmRes.confidence, 0.99);
+  assert.equal(vlmRes.latex, '\\int_0^1 x^2 \\, dx = \\frac{1}{3}');
+  assert.equal(vlmRes.text, '\\int_0^1 x^2 \\, dx = \\frac{1}{3}');
+
+  const vlmLatex = await vlmOcr.recognizeHandwriting(
+    'data:image/png;base64,BBBB',
+    { mode: 'math' },
+  );
+  assert.equal(vlmLatex.latex, '\\alpha + \\beta');
+  const vlmText = await vlmOcr.recognizeHandwriting('CCCC', { mode: 'math' });
+  assert.equal(vlmText.latex, 'x^2 + 1');
+  const vlmParts = await vlmOcr.recognizeHandwriting('DDDD', { mode: 'math' });
+  assert.equal(vlmParts.latex, '\\sum a_i');
+
+  // 2. When local VLM returns non-ok, empty, null, or throws, math mode falls back to Apple Vision.
+  let fbStep = 0;
+  const fallbackOcr = createHandwritingOcr({
+    platform: 'darwin',
+    existsSync: () => true,
+    statSync: () => ({ mtimeMs: 1 }),
+    spawnProcess,
+    mathOcrUrl: 'http://127.0.0.1:11434/v1/chat/completions',
+    fetch: async () => {
+      const step = fbStep++;
+      if (step === 0) throw new Error('connection refused');
+      if (step === 1) return { ok: false };
+      if (step === 2) return { ok: true, json: async () => null };
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: '   ' } }] }),
+      };
+    },
+  });
+  t.after(() => fallbackOcr.close());
+
+  const mathRes = await fallbackOcr.recognizePngBase64('img-math', {
+    mode: 'math',
+    languages: ['en-US'],
+    usesLanguageCorrection: true,
+  });
+  assert.equal(mathRes.engine, 'apple-vision');
+  assert.equal(mathRes.mode, 'math');
+  assert.equal(mathRes.latex, '\\int x^2 dx \\le \\infty');
+  assert.equal(mathRes.text, '\\int x^2 dx \\le \\infty');
+  assert.deepEqual(sentPayloads[0].languages, ['en-US']);
+  assert.equal(sentPayloads[0].usesLanguageCorrection, true);
+  assert.equal(sentPayloads[0].preferCpuOnly, false);
+
+  const mathDefaultOpts = await fallbackOcr.recognizePngBase64('empty-math', {
+    mode: 'math',
+  });
+  assert.equal(mathDefaultOpts.text, '');
+  assert.deepEqual(sentPayloads[1].languages, ['zh-Hans', 'en-US']);
+  assert.equal(sentPayloads[1].usesLanguageCorrection, false);
+
+  await fallbackOcr.recognizePngBase64('img-math-3', { mode: 'math' });
+  await fallbackOcr.recognizePngBase64('img-math-4', { mode: 'math' });
+
+  const multiRes = await fallbackOcr.recognizePngBase64('img-zh', {
+    mode: 'multilingual',
+  });
+  assert.equal(multiRes.mode, 'multilingual');
+  assert.equal(multiRes.text, '特征值 λ = 2');
+  assert.equal(sentPayloads[4].usesLanguageCorrection, true);
+  assert.equal(sentPayloads[4].preferCpuOnly, false);
+
+  const multiEmpty = await fallbackOcr.recognizePngBase64('empty-math', {
+    mode: 'multilingual',
+  });
+  assert.equal(multiEmpty.text, '');
+
+  const enRes = await fallbackOcr.recognizePngBase64('img-en');
+  assert.equal(enRes.mode, 'english');
+  assert.equal(enRes.text, 'aproach');
+  assert.equal(sentPayloads[6].mode, undefined);
+  assert.equal(sentPayloads[6].preferCpuOnly, undefined);
+});
+
+test('swift-service 内容哈希缓存支持命中复用、源码变更失效、缓存还原与强制重编译', async (t) => {
+  const dir = join(tmpdir(), `swift-cache-test-${process.pid}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const sourcePath = join(dir, 'mac-demo.swift');
+  const binaryPath = join(dir, 'bin', 'mac-demo');
+  const cacheDir = join(dir, 'cache');
+  writeFileSync(sourcePath, '// v1\n');
+
+  let compiles = 0;
+  let lastStagedBasename = '';
+  const makeChild = () => {
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+    queueMicrotask(() => child.stdout.write('{"type":"ready"}\n'));
+    child.stdin.on('data', () => {
+      child.stdout.write('{"rawText":"cached"}\n');
+    });
+    return child;
+  };
+  const makeOcr = () =>
+    createHandwritingOcr({
+      platform: 'darwin',
+      sourcePath,
+      binaryPath,
+      cacheDir,
+      runCompile: async (args) => {
+        compiles += 1;
+        const outPath = args.at(-1);
+        lastStagedBasename = outPath.split('/').at(-1);
+        writeFileSync(outPath, `binary-v${compiles}`);
+      },
+      spawnProcess: makeChild,
+    });
+
+  // 1. Cold build compiles into staging dir with clean basename and mirrors into cacheDir.
+  const first = makeOcr();
+  assert.equal((await first.recognizePngBase64('a')).text, 'cached');
+  first.close();
+  assert.equal(compiles, 1);
+  assert.equal(lastStagedBasename, 'mac-demo');
+  assert.equal(existsSync(`${binaryPath}.stamp.json`), true);
+
+  // 2. Warm hit skips compilation completely.
+  const second = makeOcr();
+  assert.equal((await second.recognizePngBase64('b')).text, 'cached');
+  second.close();
+  assert.equal(compiles, 1);
+
+  // 3. Deleting binaryPath restores directly from cacheDir without recompiling.
+  rmSync(binaryPath);
+  const restored = makeOcr();
+  assert.equal((await restored.recognizePngBase64('c')).text, 'cached');
+  restored.close();
+  assert.equal(compiles, 1);
+  assert.equal(readFileSync(binaryPath, 'utf8'), 'binary-v1');
+
+  // 4. Editing source invalidates stamp & cache and triggers recompile.
+  writeFileSync(sourcePath, '// v2\n');
+  const edited = makeOcr();
+  assert.equal((await edited.recognizePngBase64('d')).text, 'cached');
+  edited.close();
+  assert.equal(compiles, 2);
+
+  // 5. Existing up-to-date binary without stamp is adopted in place without recompile.
+  rmSync(`${binaryPath}.stamp.json`);
+  const adopted = makeOcr();
+  assert.equal((await adopted.recognizePngBase64('e')).text, 'cached');
+  adopted.close();
+  assert.equal(compiles, 2);
+  assert.equal(existsSync(`${binaryPath}.stamp.json`), true);
+
+  // 6. WORKBENCH_FORCE_BUILD=1 bypasses both stamp and cacheDir.
+  const prevForce = process.env.WORKBENCH_FORCE_BUILD;
+  process.env.WORKBENCH_FORCE_BUILD = '1';
+  try {
+    const forced = makeOcr();
+    assert.equal((await forced.recognizePngBase64('f')).text, 'cached');
+    forced.close();
+    assert.equal(compiles, 3);
+  } finally {
+    if (prevForce === undefined) delete process.env.WORKBENCH_FORCE_BUILD;
+    else process.env.WORKBENCH_FORCE_BUILD = prevForce;
+  }
+});

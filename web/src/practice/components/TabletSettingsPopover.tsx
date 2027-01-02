@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Copy, Maximize2, Minimize2, Minus, Plus, RotateCcw, Scissors, X } from "lucide-react";
+import { useDialogFocus } from "@/design-system";
 import type { InkPortraitRotation, InkSheetMode, InkTabletOrientation } from "@/practice/ink";
 import {
   applyScreenOffset,
@@ -10,7 +11,7 @@ import {
 } from "@/tablet";
 
 const OTD_PRESETS: Array<{ label: string; value: number }> = [
-  { label: "自动识别", value: 0 },
+  { label: "自动", value: 0 },
   { label: 'Air 13.6"', value: 5.06 },
   { label: 'Pro 14"', value: 5.01 },
   { label: "外接 4K", value: 4.3 },
@@ -79,6 +80,20 @@ export function TabletSettingsPopover({
   const [otdRect, setOtdRect] = useState<OtdRect | null>(null);
   const [otdCopied, setOtdCopied] = useState(false);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const baseId = useId();
+  const offsetRangeId = `${baseId}-offset`;
+  const calibRangeId = `${baseId}-calib`;
+  const calibHintId = `${baseId}-calib-hint`;
+
+  useDialogFocus({
+    open,
+    containerRef: popoverRef,
+    onClose,
+    trapFocus: false,
+    closeOnEscape: true,
+    closeOnOutsidePointerDown: true,
+  });
 
   const computeOtdRect = useCallback(() => {
     const measured = tablet.measureRect();
@@ -144,14 +159,16 @@ export function TabletSettingsPopover({
 
   return (
     <div
+      ref={popoverRef}
+      tabIndex={-1}
       className="pw-ink-otd-popover"
       data-testid="ink-otd-popover"
       role="dialog"
-      aria-label="手绘板设置与校准"
+      aria-label="数位板设置"
     >
       <div className="pw-ink-otd-head">
         <div className="pw-ink-otd-title-wrap">
-          <strong>手绘板设置</strong>
+          <strong>数位板设置</strong>
           {otdStatus?.tablet ? (
             <span className="pw-ink-otd-device-tag">
               {otdStatus.tablet}
@@ -163,9 +180,9 @@ export function TabletSettingsPopover({
           type="button"
           className="pw-ink-hud-btn is-icon"
           onClick={onClose}
-          aria-label="关闭手绘板设置面板"
+          aria-label="关闭数位板设置"
         >
-          <X size={13} />
+          <X size={13} aria-hidden="true" />
         </button>
       </div>
 
@@ -173,38 +190,43 @@ export function TabletSettingsPopover({
         {isOtdLocked ? (
           <span>
             <span className="pw-otd-dot" aria-hidden="true" />
-            已锁在演草纸内
+            已锁定到演草纸
           </span>
         ) : otdAvailable ? (
-          <span>已连接 · 未锁纸面</span>
+          <span>已连接 · 未锁定区域</span>
         ) : (
           <div className="pw-ink-otd-unavailable">
-            <span>{syncError || "未检测到手绘板"}</span>
+            <span>{syncError || "未检测到数位板"}</span>
             <button
               type="button"
               className="pw-ink-hud-btn is-compact"
               onClick={() => void tablet.refresh(true)}
             >
-              <RotateCcw size={11} />
+              <RotateCcw size={11} aria-hidden="true" />
               <span>重新检测</span>
             </button>
           </div>
         )}
-        {otdAvailable && syncError ? <span className="pw-ink-otd-error">{syncError}</span> : null}
+        {otdAvailable && syncError ? (
+          <div className="pw-ink-otd-unavailable">
+            <span className="pw-ink-otd-error">{syncError}</span>
+            <button
+              type="button"
+              className="pw-ink-hud-btn is-compact"
+              onClick={() => tablet.triggerSync(0)}
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+              <span>重试</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="pw-ink-otd-section">
         <div className="pw-ink-otd-label">
-          <span>1. 板子怎么放的？</span>
-          <code>
-            {effectiveOrientation === "landscape"
-              ? "正常横放 (0°)"
-              : effectivePortraitRotation === 270
-                ? "竖放·线朝下 (270°)"
-                : "竖放·线朝上 (90°)"}
-          </code>
+          <span>摆放方向</span>
         </div>
-        <div className="pw-ink-placement-grid" role="group" aria-label="手绘板摆放方向">
+        <div className="pw-ink-placement-grid" role="group" aria-label="数位板摆放方向">
           <button
             type="button"
             data-testid="ink-placement-landscape"
@@ -244,7 +266,7 @@ export function TabletSettingsPopover({
                 fillOpacity="0.14"
               />
             </svg>
-            <strong>正常横放</strong>
+            <strong>横放</strong>
           </button>
           <button
             type="button"
@@ -287,7 +309,7 @@ export function TabletSettingsPopover({
                 fillOpacity="0.14"
               />
             </svg>
-            <strong>竖放·线朝上</strong>
+            <strong>竖放 · 线朝上</strong>
             <span>90°</span>
           </button>
           <button
@@ -331,7 +353,7 @@ export function TabletSettingsPopover({
                 strokeLinecap="round"
               />
             </svg>
-            <strong>竖放·线朝下</strong>
+            <strong>竖放 · 线朝下</strong>
             <span>270°</span>
           </button>
         </div>
@@ -339,11 +361,12 @@ export function TabletSettingsPopover({
 
       <div className="pw-ink-otd-section">
         <div className="pw-ink-otd-label">
-          <span>2. 演草纸大小与比例</span>
+          <span>演草纸大小与映射</span>
         </div>
         <div className="pw-ink-otd-actions">
           <button
             type="button"
+            aria-pressed={sheetMode === "fit"}
             className={`pw-btn pw-btn-xs ${
               sheetMode === "fit" ? "pw-btn-primary" : "pw-btn-ghost"
             }`}
@@ -353,12 +376,13 @@ export function TabletSettingsPopover({
           </button>
           <button
             type="button"
+            aria-pressed={sheetMode === "physical"}
             className={`pw-btn pw-btn-xs ${
               sheetMode === "physical" ? "pw-btn-primary" : "pw-btn-ghost"
             }`}
             onClick={() => onSheetModeChange?.("physical")}
           >
-            <span>{layout.isLowDpiDisplay ? "舒适等比纸面" : "1:1 实体尺寸"}</span>
+            <span>1:1 实体尺寸</span>
           </button>
         </div>
         <div className="pw-ink-otd-actions">
@@ -368,21 +392,22 @@ export function TabletSettingsPopover({
             aria-pressed={otdAspectLock}
             className={`pw-ink-hud-btn is-compact ${otdAspectLock ? "is-active" : ""}`}
             onClick={onToggleOtdAspectLock}
-            title="按演草纸长宽比自动裁剪手绘板有效区"
+            title="按演草纸长宽比裁剪数位板有效区"
           >
-            <span>{otdAspectLock ? "✓ 1:1 等比" : "拉伸铺满"}</span>
+            <span>保持等比映射</span>
           </button>
         </div>
       </div>
 
       <div className="pw-ink-otd-section">
         <div className="pw-ink-otd-label">
-          <span>3. 笔身上侧键（点按）</span>
+          <span>笔身上侧键</span>
         </div>
         <div className="pw-ink-otd-actions">
           <button
             type="button"
             data-testid="ink-btn2-radial"
+            aria-pressed={secondaryBarrelMode === "radial"}
             className={`pw-btn pw-btn-xs ${
               secondaryBarrelMode === "radial" ? "pw-btn-primary" : "pw-btn-ghost"
             }`}
@@ -393,12 +418,13 @@ export function TabletSettingsPopover({
           <button
             type="button"
             data-testid="ink-btn2-undo"
+            aria-pressed={secondaryBarrelMode === "undo"}
             className={`pw-btn pw-btn-xs ${
               secondaryBarrelMode === "undo" ? "pw-btn-primary" : "pw-btn-ghost"
             }`}
             onClick={() => onSecondaryBarrelModeChange("undo")}
           >
-            <span>一键撤销</span>
+            <span>撤销</span>
           </button>
         </div>
       </div>
@@ -406,7 +432,7 @@ export function TabletSettingsPopover({
       {otdAvailable || otdStatus?.daemonRunning ? (
         <div className="pw-ink-otd-section">
           <div className="pw-ink-otd-label">
-            <span>4. 区域锁定与双屏同步</span>
+            <span>{otdStatus?.daemonRunning ? "区域锁定与驱动" : "区域锁定"}</span>
           </div>
           <div className="pw-ink-otd-actions">
             {otdAvailable ? (
@@ -418,7 +444,7 @@ export function TabletSettingsPopover({
                   }`}
                   onClick={onToggleOtdAutoLock}
                 >
-                  <span>{effectiveOtdAutoLock ? "暂停锁纸面 (L)" : "开启锁纸面 (L)"}</span>
+                  <span>{effectiveOtdAutoLock ? "关闭区域锁定（L）" : "开启区域锁定（L）"}</span>
                 </button>
                 <button
                   type="button"
@@ -426,7 +452,7 @@ export function TabletSettingsPopover({
                   data-testid="ink-otd-restore-btn"
                   onClick={onRestoreFull}
                 >
-                  <span>恢复全屏</span>
+                  <span>恢复全屏映射</span>
                 </button>
               </>
             ) : null}
@@ -435,12 +461,20 @@ export function TabletSettingsPopover({
                 type="button"
                 className="pw-btn pw-btn-ghost pw-btn-xs"
                 data-testid="ink-otd-restart-btn"
-                disabled={tablet.restarting}
-                onClick={() => void tablet.restartDaemon()}
-                title="重启 OTD 以重新对齐双屏坐标"
+                aria-disabled={tablet.restarting || undefined}
+                aria-busy={tablet.restarting || undefined}
+                onClick={() => {
+                  if (!tablet.restarting) void tablet.restartDaemon();
+                }}
+                title="重启数位板驱动并重新对齐屏幕坐标"
               >
-                <RotateCcw size={11} />
-                <span>{tablet.restarting ? "同步中…" : "同步双屏"}</span>
+                <span className={`wb-btn-label-stack${tablet.restarting ? " is-pending" : ""}`}>
+                  <span className="wb-btn-label-idle pw-btn-inline-content">
+                    <RotateCcw size={11} aria-hidden="true" />
+                    <span>重启驱动</span>
+                  </span>
+                  {tablet.restarting && <span className="wb-btn-spinner" aria-hidden="true" />}
+                </span>
               </button>
             ) : null}
           </div>
@@ -448,84 +482,86 @@ export function TabletSettingsPopover({
       ) : null}
 
       <details className="pw-ink-otd-advanced">
-        <summary>高级校准（橡皮 / 缩放 / 坐标 / 比例）</summary>
+        <summary>高级设置与校准</summary>
         <div className="pw-ink-otd-advanced-body">
           <div className="pw-ink-otd-section">
             <div className="pw-ink-otd-label">
-              <span>橡皮擦模式与画布缩放</span>
+              <span>橡皮与画布缩放</span>
             </div>
             <div className="pw-ink-otd-actions">
               <button
                 type="button"
+                aria-pressed={eraserKind === "eraser-split"}
                 className={`pw-ink-hud-btn is-compact ${
                   eraserKind === "eraser-split" ? "is-active" : ""
                 }`}
                 onClick={onToggleEraserKind}
-                title="切换整笔擦除 / 局部擦除 (X)"
+                title="切换整笔擦除与局部擦除（X）"
               >
-                <Scissors size={12} />
-                <span>{eraserKind === "eraser-split" ? "局部擦除 (X)" : "整笔擦除 (X)"}</span>
+                <Scissors size={12} aria-hidden="true" />
+                <span>{eraserKind === "eraser-split" ? "局部擦除（X）" : "整笔擦除（X）"}</span>
               </button>
               <button
                 type="button"
                 className="pw-ink-hud-btn is-icon"
                 onClick={onZoomOut}
-                title="缩小画布 (-)"
+                title="缩小画布（-）"
                 aria-label="缩小画布"
               >
-                <Minus size={12} />
+                <Minus size={12} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 className="pw-ink-hud-btn is-compact pw-ink-zoom-btn"
                 onClick={onResetView}
-                title="重置缩放与平移 (0)"
+                title="重置缩放和平移（0）"
+                aria-label={`重置缩放和平移（当前 ${Math.round(zoom * 100)}%）`}
               >
-                <RotateCcw size={11} />
+                <RotateCcw size={11} aria-hidden="true" />
                 <span>{Math.round(zoom * 100)}%</span>
               </button>
               <button
                 type="button"
                 className="pw-ink-hud-btn is-icon"
                 onClick={onZoomIn}
-                title="放大画布 (=)"
+                title="放大画布（=）"
                 aria-label="放大画布"
               >
-                <Plus size={12} />
+                <Plus size={12} aria-hidden="true" />
               </button>
             </div>
           </div>
 
           <div className="pw-ink-otd-section">
             <div className="pw-ink-otd-label">
-              <span>Display Area（逻辑像素）</span>
+              <span>映射区域（逻辑像素）</span>
               <button type="button" className="pw-ink-hud-btn is-compact" onClick={computeOtdRect}>
-                <RotateCcw size={11} />
-                <span>刷新</span>
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>重新测量</span>
               </button>
             </div>
             {otdDisplayRect ? (
               <div className="pw-ink-otd-grid">
                 <div>
-                  <span>Width</span>
+                  <span>宽度</span>
                   <code>{otdDisplayRect.width}</code>
                 </div>
                 <div>
-                  <span>Height</span>
+                  <span>高度</span>
                   <code>{otdDisplayRect.height}</code>
                 </div>
                 <div>
-                  <span>Center X</span>
+                  <span>中心 X</span>
                   <code>{otdDisplayRect.centerX}</code>
                 </div>
                 <div>
-                  <span>Center Y</span>
+                  <span>中心 Y</span>
                   <code>{otdDisplayRect.centerY}</code>
                 </div>
               </div>
             ) : (
               <p className="pw-muted" style={{ margin: 0, fontSize: 12 }}>
-                正在测量纸面屏幕坐标…
+                测量纸面坐标中…
               </p>
             )}
             <button
@@ -534,28 +570,30 @@ export function TabletSettingsPopover({
               disabled={!otdDisplayRect}
               onClick={() => void handleCopyOtdCoords()}
             >
-              <Copy size={12} />
-              <span>{otdCopied ? "已复制坐标" : "复制 OTD 坐标"}</span>
+              <Copy size={12} aria-hidden="true" />
+              <span>{otdCopied ? "已复制映射坐标" : "复制映射坐标"}</span>
             </button>
           </div>
 
           <div className="pw-ink-otd-section pw-ink-otd-offset">
             <div className="pw-ink-otd-label">
-              <span>Y 偏移微调 (px)</span>
+              <label htmlFor={offsetRangeId}>Y 偏移微调（px）</label>
               <code>{safeOffsetY} px</code>
             </div>
             <input
+              id={offsetRangeId}
               type="range"
               min={-60}
               max={60}
               step={2}
               value={Math.min(60, Math.max(-60, safeOffsetY))}
-              aria-label="Y 偏移微调"
+              aria-valuetext={`${safeOffsetY} px`}
               onChange={(e) => onOffsetYChange(Number(e.target.value))}
             />
             <div className="pw-ink-otd-presets">
               <button
                 type="button"
+                aria-pressed={safeOffsetY === 0}
                 className={`pw-ink-hud-btn is-compact ${safeOffsetY === 0 ? "is-active" : ""}`}
                 onClick={() => onOffsetYChange(0)}
               >
@@ -564,12 +602,13 @@ export function TabletSettingsPopover({
               {notchOffsetCandidate !== null ? (
                 <button
                   type="button"
+                  aria-pressed={safeOffsetY === notchOffsetCandidate}
                   className={`pw-ink-hud-btn is-compact ${
                     safeOffsetY === notchOffsetCandidate ? "is-active" : ""
                   }`}
                   onClick={() => onOffsetYChange(notchOffsetCandidate)}
                 >
-                  刘海补偿 ({notchOffsetCandidate}px)
+                  刘海补偿（{notchOffsetCandidate} px）
                 </button>
               ) : null}
             </div>
@@ -577,7 +616,7 @@ export function TabletSettingsPopover({
 
           <div className="pw-ink-otd-section">
             <div className="pw-ink-otd-label">
-              <span>1:1 实体尺寸校准（px/mm）</span>
+              <label htmlFor={calibRangeId}>1:1 实体尺寸校准（px/mm）</label>
               <code>
                 {layout.isAutoPxPerMm
                   ? `自动 ${layout.effectivePxPerMm.toFixed(2)} px/mm`
@@ -585,36 +624,37 @@ export function TabletSettingsPopover({
               </code>
             </div>
             <input
+              id={calibRangeId}
               type="range"
               min={3.0}
               max={7.0}
               step={0.05}
               value={layout.effectivePxPerMm}
-              aria-label="1:1 实体尺寸校准"
+              aria-describedby={calibHintId}
+              aria-valuetext={`${layout.effectivePxPerMm.toFixed(2)} px/mm`}
               onChange={(e) => onTabletPxPerMmChange?.(Number(e.target.value))}
             />
             <div className="pw-ink-otd-presets">
-              {OTD_PRESETS.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  className={`pw-ink-hud-btn is-compact ${
-                    p.value === 0
-                      ? layout.isAutoPxPerMm
-                        ? "is-active"
-                        : ""
-                      : !layout.isAutoPxPerMm && Math.abs(layout.effectivePxPerMm - p.value) < 0.03
-                        ? "is-active"
-                        : ""
-                  }`}
-                  onClick={() => onTabletPxPerMmChange?.(p.value)}
-                >
-                  {p.value === 0 ? p.label : `${p.label} (${p.value})`}
-                </button>
-              ))}
+              {OTD_PRESETS.map((p) => {
+                const active =
+                  p.value === 0
+                    ? layout.isAutoPxPerMm
+                    : !layout.isAutoPxPerMm && Math.abs(layout.effectivePxPerMm - p.value) < 0.03;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    aria-pressed={active}
+                    className={`pw-ink-hud-btn is-compact ${active ? "is-active" : ""}`}
+                    onClick={() => onTabletPxPerMmChange?.(p.value)}
+                  >
+                    {p.value === 0 ? p.label : `${p.label}（${p.value}）`}
+                  </button>
+                );
+              })}
             </div>
-            <span className="pw-muted" style={{ fontSize: 11.5 }}>
-              {`目标 1:1 尺寸：${layout.targetW} × ${layout.targetH} px（对应板面 ${Math.round(layout.tabletWidthMm)}×${Math.round(layout.tabletHeightMm)} mm${layout.activeDisplayPhysical ? `，已按屏幕 ${layout.activeDisplayPhysical.mmWidth}×${layout.activeDisplayPhysical.mmHeight} mm 自动计算` : ""}）`}
+            <span id={calibHintId} className="pw-muted pw-ink-otd-hint">
+              {`目标 1:1 尺寸：${layout.targetW}×${layout.targetH} px（对应数位板 ${Math.round(layout.tabletWidthMm)}×${Math.round(layout.tabletHeightMm)} mm${layout.activeDisplayPhysical ? `，按屏幕 ${layout.activeDisplayPhysical.mmWidth}×${layout.activeDisplayPhysical.mmHeight} mm 自动计算` : ""}）`}
             </span>
           </div>
 
@@ -624,8 +664,12 @@ export function TabletSettingsPopover({
               className="pw-btn pw-btn-primary pw-btn-xs"
               onClick={() => void handleToggleBrowserFullscreen()}
             >
-              {isBrowserFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-              <span>{isBrowserFullscreen ? "退出浏览器全屏" : "浏览器全屏独占"}</span>
+              {isBrowserFullscreen ? (
+                <Minimize2 size={12} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={12} aria-hidden="true" />
+              )}
+              <span>{isBrowserFullscreen ? "退出浏览器全屏" : "进入浏览器全屏"}</span>
             </button>
           </div>
         </div>
