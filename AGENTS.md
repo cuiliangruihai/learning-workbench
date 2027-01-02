@@ -15,7 +15,8 @@
 - 截图失败时，按[截图排查流程](docs/agents/browser-capture.md)处理。
 - 改埋点时，按[统计与隐私约定](docs/analytics.md#修改埋点)核对事件和字段。
 - 改桌面命令时，按[桌面端测试](docs/testing.md#桌面端测试)同步请求样例和两端断言。
-- 改工作台前端（`web/`）或桌面壳（`src-tauri/` / `crates/`）并通过验证后，在 macOS 上同步运行 `npm run install:desktop` 重新打包更新 `/Applications/MyWorld.app`，保证 Web 版与桌面版保持一致（桌面版保留 `tauri://localhost` 原生 IPC，同时连接 `http://127.0.0.1:5188` 练习与实时服务）；若旧版 `MyWorld.app` 仍在运行，直接退出并重开。
+- 改工作台前端（`web/`）、桌面壳（`src-tauri/` / `crates/`）或[桌面打包脚本](scripts/build-desktop.mjs)并通过验证后，在 macOS 上无需询问，直接运行 `npm run install:desktop` 重新打包更新 `/Applications/MyWorld.app`，保证 Web 版与桌面版保持一致（桌面版保留 `tauri://localhost` 原生 IPC，同时连接 `http://127.0.0.1:5188` 练习与实时服务）；若旧版 `MyWorld.app` 仍在运行，直接退出并重开。
+- 改 QuickInk（`apps/quick-ink/`）、共享手写包（`packages/ink-kit/`）、共享 WebView 模块（`packages/mac-webview/`）或[QuickInk 打包脚本](scripts/build-quick-ink.mjs) / [WebView 打包脚本](scripts/build-webview-app.mjs)并通过验证后，在 macOS 上无需询问，直接运行 `npm run install:quick-ink` 重新打包更新 `/Applications/QuickInk.app`。
 - 改后端（`server/`）或启动脚本（`scripts/start-workbench.mjs`）并通过验证后，若本机 `127.0.0.1:5188` 已在运行旧进程（早于本次改动或未启用 `--watch-path`），直接重启 `npm start` 并请求 `/api/health` 与受影响接口确认新代码生效。
 - 改文档、导航或项目技能时，按[文档维护指南](docs/agents/documentation.md)选择更新位置，运行 `npm run check:docs`。
 - 同步本地改动到云端、处理依赖 PR 或排查 CI 时，按[云端维护流程](docs/agents/cloud-maintenance.md)执行。
@@ -28,5 +29,6 @@
 
 ## 同步云端
 
-- 完成本地代码或文档改动并通过上述验证后，除非用户明确要求暂不提交或仅保留本地，否则按[本地改动同步云端](docs/agents/cloud-maintenance.md#本地改动同步云端)用 `npm run sync:cloud` 只提交本次任务文件并推送到 `origin/main`。
-- 同步完成后在回复中附上已推送的短提交哈希、同步文件范围与云端检查链接；遇到范围外暂存、快照前同文件混改、检查失败或冲突时停下汇报原因与后续动作。
+- 完成本地代码或文档改动并通过上述验证后，除非用户明确要求暂不提交或仅保留本地，否则无需停下询问，直接按[本地改动同步云端](docs/agents/cloud-maintenance.md#本地改动同步云端)运行 `npm run sync:cloud` 提交并推送到 `origin/main`。
+- 若工作区存在快照前同文件混改或依赖的未提交项目文件，先核对 `git status` 与 `git diff`，排除敏感文件与无关杂项文件后直接用 `--allow-mixed` 或显式 `--file` 清单同步。
+- 同步完成后在回复中附上已推送的短提交哈希、同步文件范围与云端检查链接；仅在遇到敏感文件、无法判断归属的杂项文件、检查失败或变基冲突时停下汇报原因与后续动作。
