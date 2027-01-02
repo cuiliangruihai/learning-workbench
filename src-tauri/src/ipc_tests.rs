@@ -1,12 +1,56 @@
-use super::{with_commands, AppState};
+use super::{
+    service::{ServiceSupervisor, SupervisorConfig},
+    with_commands, AppState,
+};
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::BTreeSet, fs};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tauri::{
     ipc::{CallbackFn, InvokeBody},
     test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
     webview::InvokeRequest,
     Manager, WebviewWindowBuilder,
 };
+
+fn start_mock_service() -> (u16, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let body = r#"{"ok":true,"app":"learning-workbench"}"#;
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, stop, handle)
+}
 
 #[test]
 fn desktop_commands_round_trip_through_the_registered_handler() {
@@ -22,8 +66,16 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
         cache_root: tmp.path().join("cache"),
         ..AppState::new()
     };
+    let (mock_port, mock_stop, mock_handle) = start_mock_service();
+    let supervisor = ServiceSupervisor::new(SupervisorConfig {
+        port: mock_port,
+        probe_timeout: Duration::from_millis(250),
+        ready_timeout: Duration::from_secs(2),
+        explicit_root: None,
+        explicit_launch: None,
+    });
     // Skip native menus and production setup (which opens the user's default vault).
-    let app = with_commands(mock_builder())
+    let app = with_commands(mock_builder(), supervisor)
         .manage(state)
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -59,6 +111,23 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
             .unwrap_or_else(|| panic!("missing fixture: {cmd}"));
         send(cmd, args.clone()).unwrap_or_else(|err| panic!("{cmd}: {err}"))
     };
+
+    // Desktop service supervisor commands return structured status over IPC.
+    let svc_status = call("get_service_status");
+    assert_eq!(svc_status["running"], json!(true));
+    assert_eq!(svc_status["managed"], json!(false));
+    assert_eq!(svc_status["port"], json!(mock_port));
+    assert_eq!(
+        svc_status["origin"],
+        json!(format!("http://127.0.0.1:{mock_port}"))
+    );
+    assert!(svc_status["error"].is_null());
+
+    let ensured_status = call("ensure_service_running");
+    assert_eq!(ensured_status["running"], json!(true));
+    assert_eq!(ensured_status["managed"], json!(false));
+    assert_eq!(ensured_status["port"], json!(mock_port));
+    assert!(ensured_status["error"].is_null());
 
     // The main workbench may arrange the panel but must never drive its shell.
     assert_eq!(call("terminal_panel"), Value::Null);
@@ -183,4 +252,6 @@ fn desktop_commands_round_trip_through_the_registered_handler() {
     );
     let active = app.state::<AppState>().inner.lock().unwrap().take();
     drop(active);
+    mock_stop.store(true, Ordering::Relaxed);
+    mock_handle.join().unwrap();
 }

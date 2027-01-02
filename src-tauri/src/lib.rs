@@ -1,4 +1,5 @@
 mod macos;
+mod service;
 mod state;
 mod terminal;
 
@@ -11,6 +12,7 @@ use mw_core::{
     ReviewQueueResponse, ReviewSessionSettings, SearchHit, SearchQuery, VaultStats,
 };
 use mw_learn::learning_loop::ReviewSettingsPatch;
+use service::{ServiceStatus, ServiceSupervisor};
 use state::{
     create_learning_attempt_op, create_note_doc, default_vault_candidate, get_backlinks_enriched,
     get_review_queue_op, list_folder_enriched, list_notes, list_review_decks_op, move_vault_path,
@@ -26,6 +28,24 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[tauri::command]
 fn get_default_vault_path() -> Option<String> {
     default_vault_candidate().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn get_service_status(state: State<'_, ServiceSupervisor>) -> Result<ServiceStatus, String> {
+    let supervisor = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || supervisor.status())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ensure_service_running(
+    state: State<'_, ServiceSupervisor>,
+) -> Result<ServiceStatus, String> {
+    let supervisor = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || supervisor.ensure_running())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -222,9 +242,13 @@ fn build_macos_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&app_menu, &edit_menu])
 }
 
-fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+fn with_commands<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    supervisor: ServiceSupervisor,
+) -> tauri::Builder<R> {
     builder
         .manage(terminal::Terminals::default())
+        .manage(supervisor)
         .on_page_load(|view, load| {
             if load.event() == tauri::webview::PageLoadEvent::Started {
                 match view.label() {
@@ -251,6 +275,8 @@ fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            get_service_status,
+            ensure_service_running,
             get_default_vault_path,
             open_vault,
             get_vault_stats,
@@ -286,10 +312,13 @@ pub fn run() {
 
 pub fn run_with_context(context: tauri::Context<tauri::Wry>) {
     let app_state = AppState::new();
+    let supervisor = ServiceSupervisor::default();
+    let startup_supervisor = supervisor.clone();
+    let exit_supervisor = supervisor.clone();
 
-    with_commands(tauri::Builder::default())
+    let app = with_commands(tauri::Builder::default(), supervisor)
         .manage(app_state)
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "macos")]
             {
                 if let Ok(menu) = build_macos_menu(app) {
@@ -299,6 +328,13 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) {
             if let Some(window) = app.get_webview_window("main") {
                 macos::apply_minimal_macos_chrome(&window);
             }
+            let service_app_handle = app.handle().clone();
+            let _ = std::thread::Builder::new()
+                .name("service-supervisor-startup".into())
+                .spawn(move || {
+                    let status = startup_supervisor.ensure_running();
+                    let _ = service_app_handle.emit("service://status", &status);
+                });
             let app_handle = app.handle().clone();
             let startup_state = app.state::<AppState>().inner().clone();
             let worker_state = startup_state.clone();
@@ -327,6 +363,12 @@ pub fn run_with_context(context: tauri::Context<tauri::Wry>) {
             }
             Ok(())
         })
-        .run(context)
-        .expect("error while running MyWorld Editor");
+        .build(context)
+        .expect("error while building MyWorld Editor");
+
+    app.run(move |_app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            exit_supervisor.shutdown();
+        }
+    });
 }
